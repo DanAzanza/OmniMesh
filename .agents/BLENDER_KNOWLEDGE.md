@@ -1,15 +1,15 @@
 # Blender Platform & Runtime Knowledge Base
 
-> **Scope**: Universally applicable to Blender 5.0+ and 5.2 LTS add-on development, headless automation, and C-API bindings.
+> **Scope**: Universally applicable to Blender 5.0+ (5.2 LTS / 5.3+) add-on development, headless automation, and C-API bindings.
 > **Rule**: Persistent memory strictly for **non-obvious runtime quirks, C-API memory management, RNA lifecycle traps, and `fake-bpy-module` stub defects** that cannot be inferred from reading standard Python documentation or type annotations alone.
 
 ---
 
-## 1. Blender 5.0+ & 5.2 LTS Shading, Enums & Rendering
+## 1. Blender 5.x Shading, Enums & Rendering
 
 ### 1.1 Shading, Enums & EEVEE Next
 * **EEVEE Next Shading**: `material.shadow_method` does not exist and `mat.blend_method = 'CLIP'` is dead code. Transparency for cutouts/impostors strictly requires `mat.surface_render_method = 'DITHERED'` (or `'BLENDED'`).
-* **glTF 2.0 Export Format**: Use `export_format='GLTF_SEPARATE'` for `.gltf` + `.bin` export in Blender 5.2 LTS (`GLTF_EMBEDDED` was deprecated).
+* **glTF 2.0 Export Format & Scene Isolation**: Use `export_format='GLTF_SEPARATE'` for `.gltf` + `.bin` export in Blender 5.2+ (`GLTF_EMBEDDED` was deprecated), and pass `use_active_scene=True` in multi-scene `.blend` files so objects from inactive scenes do not leak into the export.
 * **`DATA_TRANSFER` Loop Mapping & `ray_radius` BVH Traversal Trap**: `dt_mod.loop_mapping = 'POLYINTERP_LNORPROJ'` is the only valid projected normal loop mapping enum in Blender 5.2 LTS (`POLYINTERP_NEAREST_CORNER` was removed). Keep `dt_mod.ray_radius = 0.0` and `use_max_distance = False`: a non-zero `ray_radius` forces `BLI_bvhtree_ray_cast` to perform cylindrical radius overlap checks ($O(N \cdot K)$ instead of $O(N \log M)$), degrading 100k-triangle normal reprojection from ~1.2s to ~14.8s.
 * **Native `mathutils.geometry.delaunay_2d_cdt` Return Length**: Unlike standard 2D triangulation routines returning 3 items, Blender's native C-routine returns a 6-item tuple: `(verts, edges, faces, orig_verts, orig_edges, orig_faces)`.
 
@@ -53,7 +53,7 @@
   * Assigning a newly added dynamic enum item inside `Operator.execute()` can fail if items were cached at invocation; defer assignment via `bpy.app.timers.register(..., first_interval=0.005)`.
 * **Operator Error Reporting in Python Calls**: Invoking a `bpy.ops.*` operator from Python that calls `self.report({"ERROR"}, ...)` and returns `{"CANCELLED"}` raises a `RuntimeError` in the Python caller rather than returning `{"CANCELLED"}`.
 * **`fake-bpy-module` Stub Defects & Strict Pyright Patterns**:
-  * **Read-Only / Incomplete Setters**: `Panel.layout`, `Modifier.object`, `Material.msfs_material_type`, and `RenderSettings.engine` (typed solely as `Literal['BLENDER_EEVEE']`, omitting `'CYCLES'`) trigger Pyright errors on direct assignment, while `setattr(...)` triggers Ruff `B010`. Use `cast(Any, target).attr = value` (paired with `getattr(scene, "cycles", None)` for optional add-on properties).
+  * **Read-Only / Incomplete Setters**: `Panel.layout`, `Modifier.object`, `Material.<dynamic_addon_prop>`, and `RenderSettings.engine` (typed solely as `Literal['BLENDER_EEVEE']`, omitting `'CYCLES'`) trigger Pyright errors on direct assignment, while `setattr(...)` triggers Ruff `B010`. Use `cast(Any, target).attr = value` (paired with `getattr(scene, "cycles", None)` for optional add-on properties).
   * **Optional Return Types**: `.copy()` on Objects/Meshes, `eval_obj.to_mesh()`, `armature.animation_data_create()`, `UILayout.operator()`, `mesh_data.uv_layers.new()`, and `NodeSocket.get()` return `T | None` in recent stubs; always guard with `if res is not None:` before chaining attributes.
   * **Dynamic `bpy.ops` Submodules**: Custom add-on namespaces (`bpy.ops.<custom>`) are absent from static stubs; use `cast(Any, bpy.ops).<custom>` in tests or encapsulate dispatch in a compatibility helper.
 
@@ -108,7 +108,8 @@
 * **Impostor UV & Billboard Shader Traps**:
   * Exclude single-card and octahedral proxy meshes from `bpy.ops.uv.pack_islands()` so normalized $[0, 1]^2$ UVs are not displaced.
   * Per-fragment `Geometry.Incoming` on billboard quads causes perspective fanning across octahedral tile boundaries at close range; compute a uniform view vector `normalize(CamWorldPos - ObjWorldPos)` via `ShaderNodeVectorTransform`.
-  * Billboard `TRACK_TO` constraints targeting an animated turntable camera get overwritten by depsgraph F-curve evaluation during viewport navigation; target a dedicated Empty (`Preview_Tracker_Target`) updated by an epsilon-gated `bpy.app.timers` callback.
+  * Billboard `TRACK_TO` constraints targeting an animated turntable camera get overwritten by depsgraph F-curve evaluation during viewport navigation; target a dedicated Empty (`{base_name}_Preview_Tracker_Target`) updated by an epsilon-gated `bpy.app.timers` callback.
+  * Capture pre-operation world transforms (`matrix_world` / Euler rotation) *before* muting `TRACK_TO` constraints or zeroing billboard rotation during export, otherwise `finally:` restoration overwrites the original orientation with the muted/zeroed state.
 * **Windows UNC `//` Freeze on Unsaved Scenes**: In unsaved scenes (`filepath == ""`), relative paths starting with `"//"` resolve as Windows UNC network paths (`\\Textures`), causing a 30s NetBIOS timeout (`[WinError 53]`). Fall back to `tempfile.gettempdir()`.
 * **Blender 5.x `colorspace_settings` ImBuf Reset & Scanline Orientation**:
   * Setting `image.colorspace_settings.name = "Non-Color"` in Blender 5.x zeroes any unsaved in-memory float buffer (`ImBuf`). Always set `colorspace_settings.name` *before* calling `image.pixels.foreach_set(...)`.

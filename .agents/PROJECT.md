@@ -23,10 +23,12 @@ python scripts/verify_ci.py
 ### 0.2 Git Commit Scope Mapping
 Repository-specific component scopes required by `AGENTS.md` Section 6:
 * `[Core]`: Core LOD decimation engine, modifier pipeline, impostor baking, property groups (`core/`).
+* `[Impostor]`: Specialized octahedral/ortho impostor baking and repacking changes (or `[Core]` when cross-cutting).
 * `[Exporters]`: Target engine exporters (MSFS 2024, Unreal Engine 5, Unity 6) (`exporters/`).
 * `[UI]`: 3D Viewport N-Panels, custom UILists, modal operators, popovers (`ui/`).
 * `[Tests]`: Test suite, test fixtures, headless Blender test runners (`tests/`, `scripts/test_engine_exports.py`).
 * `[CI]`: Quality gate scripts, GitHub Actions workflows (`scripts/`, `.github/`).
+* `[Docs]`: Repository documentation and agent knowledge specifications (`README.md`, `CONTRIBUTING.md`, `.agents/`).
 
 ### 0.3 Architecture Audit (`scripts/audit_architecture.py`) & Type Checking Contracts
 * **Single Source of Truth for Ratchet Baselines**: Monotonic ceilings for `bpy.data` (locked at `0`), `hasattr`/`getattr` calls, log-only exception handlers in domain modules (`core/` & `exporters/`), local `: Any` assignments (locked at `0`), and the scoped `ALLOWED_CAST_ANY` allowlist are maintained exclusively in `scripts/audit_architecture.py`.
@@ -59,10 +61,11 @@ Repository-specific component scopes required by `AGENTS.md` Section 6:
   * `context`/`scene` and `blend_data: BlendData` must be injected explicitly from the presentation/CLI boundary.
   * Any function in `core/` declaring `blend_data` must require it as a non-optional parameter (`blend_data: BlendData` without `= None` or `| None`, enforced by `optional_blend_data_in_core` in `scripts/audit_architecture.py`) and fail fast with `ValueError` if `None` is passed at runtime.
 * **UI Layout, Popover & Persistence Conventions**:
-  * **Engine-Agnostic Pre-Export Workflow**: Asset preparation stages (`Import`, `Add`, `Modify`, `LODs`) remain engine-agnostic; `target_engine` is scoped strictly to Export presets (`OMNIMESH_PT_popover_export_preset` / `ui/properties/callbacks.py`) so assets are prepared once and targeted at export time (domain-specific configuration helpers such as the MSFS 2024 suite live under `Vehicle & Asset Configurator` in `Modify`).
+  * **Engine-Agnostic Pre-Export Workflow**: Asset preparation stages (`Import`, `Modify`, `LODs`) remain engine-agnostic; `target_engine` is scoped strictly to Export presets (`OMNIMESH_PT_popover_export_preset` / `ui/properties/callbacks.py`) so assets are prepared once and targeted at export time (generic vehicle helpers and MSFS CFG Sync live under `Vehicle & Asset Helpers` inside `Vehicle & Asset Configurator` in `Modify`).
+  * **Canonical Impostor Bake vs. Export-Time Repacking**: `LOD_OT_generate_impostor` always bakes a neutral Metalness/OpenGL master texture set independent of `pbr_export_preset` or `target_engine`; engine-specific channel repacking and normal conventions (DirectX vs. OpenGL) run exclusively at export time or via `Pack PBR Textures`.
   * **Preset Row Layout**: Across all preset controls (Model Import, PBR Import, Configurator, LOD, Export), order buttons strictly as `[row.prop(..., "preset")] [row.popover(..., icon="PREFERENCES")] [DUPLICATE] [DELETE]`.
   * **Popover Space & Options-Only Rule**: Popovers (`OMNIMESH_PT_popover_*`, including `ui/popover_presets.py`) manage configuration properties and toggles only—never embedding mutating `.operator(...)` buttons, destructive execution buttons, or `bpy.app.timers.register` side effects inside `draw()`. Action rows paired with a popover in narrow N-Panels must hold at most **one** primary operator button so the gear icon is never clipped.
-  * **Centralized RNA Class Lifecycle**: UI modules register and unregister Blender RNA classes exclusively via `register_classes` / `unregister_classes` in `ui/rna_helpers.py`.
+  * **Centralized RNA Lifecycle & Reentrancy Guards**: UI modules register and unregister Blender RNA classes exclusively via `register_classes` / `unregister_classes` (`ui/rna_helpers.py`), and bidirectional preset/property callbacks or state restorations must execute under `PresetSyncGuard` / `StateRestorationGuard` (`ui/properties/guards.py`) to prevent recursive RNA update cascades.
   * **Clean Path Initialization & Auto-Persistence**: Path properties (`DIR_PATH`, `FILE_PATH`) default to `""` (avoiding dummy `//Textures/` paths and Windows NetBIOS delays) and auto-synchronize via `_PERSISTENT_PIPELINE_KEYS` in `ui/properties/callbacks.py` to `pipeline_settings.json`.
 
 ### 1.2 Vehicle & Interactive Asset Scene-Graph Invariants
@@ -89,6 +92,7 @@ Repository-specific component scopes required by `AGENTS.md` Section 6:
 
 ### 2.2 Exporter Hierarchy, Rollback & Sockets
 * **Transactional Scene-Graph Rollback (`try...finally`)**: Exporters mutating object names (`UCX_`) or parenting meshes to temporary `LODGroup` empties must record original state in dictionaries, run export in `try:`, raise `ExportPipelineError` on deep failures, and restore original hierarchy and names in `finally:`. The public facade (`ExporterManager.export_asset`) catches `ExportPipelineError`, logs structured context, and returns `(False, str(e))`.
+* **Export Visibility & Multi-Scene Isolation**: All exporters must wrap collection/layer visibility restoration and billboard constraint muting in `scoped_export_visibility` (`exporters/base.py`), capture pre-export world transforms prior to constraint muting or billboard rotation resets, and pass `use_active_scene=True` to `bpy.ops.export_scene.gltf` (`exporters/msfs_export.py`) to prevent cross-scene object leakage.
 * **Multi-LOD Pivot & Origin Parity on Impostors**: All engine LOD parsers require all tiers to share the exact same pivot translation (`(obj.matrix_world.translation - lod0_pivot).length <= 1e-4`). Center impostors in local BMesh space rather than offsetting object location.
 * **MSFS XML `minSize` Lower-Bound Invariance**: In MSFS XML, `<LOD minSize="X">` is the lower-bound exit threshold, whereas OmniMesh `tier.screen_size_pct` is the upper-bound entry threshold. LOD0 is always 100%, and LOD $i$ receives `lod_infos[i - 1].min_size`.
 * **MSFS 2024 `attached_objects.cfg` CST Serialization Invariants**:
