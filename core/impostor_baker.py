@@ -12,18 +12,11 @@ Provides:
 
 from __future__ import annotations
 
-from contextlib import nullcontext
 import logging
 import math
 import os
 import tempfile
-from typing import TYPE_CHECKING, Any, Optional, Protocol, cast
-
-
-class _CyclesSettingsProtocol(Protocol):
-    samples: int
-    use_denoising: bool
-
+from typing import TYPE_CHECKING, Any, Optional, cast
 
 import numpy as np
 
@@ -46,7 +39,6 @@ else:
         from .impostor_math import Vector
     BlendData = object
 
-from .compat import set_colorspace_name, set_image_generated_color
 from .exceptions import ImpostorBakeError
 from .impostor_harness import ImpostorShaderHarness
 from .impostor_math import ImpostorMath, normalize_impostor_grid_size
@@ -56,7 +48,8 @@ from .impostor_ortho_baker import (
     load_rendered_tile_u8,
     restore_override_materials,
 )
-from .impostor_rig import EphemeralBakeSceneGuard, ImpostorCameraRig, _restore_impostor_bake_state
+from .impostor_rig import EphemeralBakeSceneGuard, ImpostorCameraRig
+from .impostor_selected_baker import bake_selected_to_active_impostor
 from .png_writer import write_png_direct
 
 
@@ -487,7 +480,6 @@ class ImpostorAtlasBaker:
         from .impostor import resolve_impostor_export_dir
 
         output_dir = resolve_impostor_export_dir(output_dir, blend_data=bdata)
-        results: dict[str, str] = {}
 
         bdata_objs = bdata.objects if bdata else None
         target_impostor = impostor_obj or (bdata_objs.get(f"{base_name}_LOD_Impostor") if bdata_objs else None)
@@ -533,204 +525,19 @@ class ImpostorAtlasBaker:
                 blend_data=bdata,
             )
 
-        ctx = context
-        bdata_scenes = bdata.scenes if bdata else None
-        scene = (ctx.scene if ctx else None) or (bdata_scenes[0] if bdata_scenes and len(bdata_scenes) > 0 else None)
-        if not scene:
-            return {}
-        bdata_imgs = bdata.images if bdata else None
-        if not bdata_imgs:
-            return {}
-
-        orig_engine = scene.render.engine
-        orig_film_transparent = scene.render.film_transparent
-        cycles = cast("_CyclesSettingsProtocol | None", getattr(scene, "cycles", None))
-        orig_samples = cycles.samples if cycles else None
-        orig_denoising = cycles.use_denoising if cycles else None
-        bk = scene.render.bake
-        orig_bk_state = (
-            bk.use_selected_to_active,
-            bk.margin,
-            bk.target,
-            bk.cage_extrusion,
-            bk.max_ray_distance,
-            bk.use_pass_direct,
-            bk.use_pass_indirect,
-            bk.use_pass_color,
-            bk.normal_space,
+        return bake_selected_to_active_impostor(
+            mesh_objs=mesh_objs,
+            target_impostor=target_impostor,
+            base_name=base_name,
+            output_dir=output_dir,
+            atlas_resolution=atlas_resolution,
+            max_span=max_span,
+            configure_cycles_fn=cls.configure_cycles_compute_device,
+            set_render_engine_fn=_set_render_engine,
+            context=context,
+            blend_data=bdata,
+            bpy_mod=bpy,
         )
-
-        vl = ctx.view_layer if ctx else None
-        if not vl and scene and scene.view_layers and len(scene.view_layers) > 0:
-            vl = scene.view_layers[0]
-        orig_active_obj = vl.objects.active if (vl and vl.objects is not None) else None
-        orig_selected = [o for o in scene.objects if vl is not None and o.select_get(view_layer=vl)]
-
-        orig_vis: list[tuple[bpy.types.Object, bool]] = []
-        bake_slot: bpy.types.Node | None = None
-        orig_active_node: bpy.types.Node | None = None
-        nodes: bpy.types.Nodes | None = None
-        muted_unbound_nodes: list[tuple[bpy.types.Node, bool]] = []
-        temp_images: list[bpy.types.Image] = []
-
-        def _restore_render() -> None:
-            (
-                bk.use_selected_to_active,
-                bk.margin,
-                bk.target,
-                bk.cage_extrusion,
-                bk.max_ray_distance,
-                bk.use_pass_direct,
-                bk.use_pass_indirect,
-                bk.use_pass_color,
-                bk.normal_space,
-            ) = orig_bk_state
-            if cycles:
-                if orig_samples is not None:
-                    cycles.samples = orig_samples
-                if orig_denoising is not None:
-                    cycles.use_denoising = orig_denoising
-            scene.render.film_transparent = orig_film_transparent
-            _set_render_engine(scene, orig_engine)
-
-        try:
-            _set_render_engine(scene, "CYCLES")
-
-            # Automatically probe and configure best compute device (NVIDIA OptiX/CUDA, Apple Metal, AMD HIP, Intel oneAPI, or CPU)
-            cls.configure_cycles_compute_device(scene, context=ctx)
-
-            is_bg = bool(bpy.app.background) if (bpy and bpy.app) else False
-            if cycles:
-                cycles.samples = 1 if is_bg else 16
-                cycles.use_denoising = not is_bg
-            scene.render.film_transparent = True
-
-            # Ensure objects are visible in view layer
-            for o in mesh_objs + [target_impostor]:
-                orig_vis.append((o, o.hide_viewport))
-                o.hide_viewport = False
-
-            # Prepare selection
-            bpy.ops.object.select_all(action="DESELECT")
-            for o in mesh_objs:
-                o.select_set(True)
-            target_impostor.select_set(True)
-            if vl and vl.objects is not None:
-                vl.objects.active = target_impostor
-
-            # Bake configuration & temporary bake images
-            bk.use_selected_to_active, bk.margin, bk.target = True, 4, "IMAGE_TEXTURES"
-            bk.cage_extrusion, bk.max_ray_distance = max(1.0, max_span * 1.0), max(4.0, max_span * 2.5)
-            res = atlas_resolution
-            img_diff = bdata_imgs.new(f"__om_diff_{base_name}", width=res, height=res, alpha=True)
-            set_colorspace_name(img_diff.colorspace_settings, "sRGB")
-            set_image_generated_color(img_diff, (0.0, 0.0, 0.0, 0.0))
-            img_norm = bdata_imgs.new(f"__om_norm_{base_name}", width=res, height=res, alpha=True)
-            set_colorspace_name(img_norm.colorspace_settings, "Non-Color")
-            set_image_generated_color(img_norm, (0.5, 0.5, 1.0, 0.0))
-            img_rough = bdata_imgs.new(f"__om_rough_{base_name}", width=res, height=res, alpha=True)
-            set_colorspace_name(img_rough.colorspace_settings, "Non-Color")
-            img_ao = bdata_imgs.new(f"__om_ao_{base_name}", width=res, height=res, alpha=True)
-            set_colorspace_name(img_ao.colorspace_settings, "Non-Color")
-            temp_images.extend([img_diff, img_norm, img_rough, img_ao])
-
-            imp_data = cast("bpy.types.Mesh | None", target_impostor.data)
-            mat = imp_data.materials[0] if (imp_data and imp_data.materials) else None
-            bdata_mats = bdata.materials if bdata else None
-            if not mat and bdata_mats:
-                mat = bdata_mats.new(name=f"M_{base_name}_Impostor")
-                if imp_data and imp_data.materials is not None:
-                    imp_data.materials.append(mat)
-
-            if not mat:
-                raise ImpostorBakeError(f"Failed creating target impostor material for '{base_name}'.")
-
-            mat.use_nodes = True
-            if not mat.node_tree:
-                raise ImpostorBakeError("Target impostor material has no node tree.")
-            nodes = mat.node_tree.nodes
-            orig_active_node = nodes.active
-            bake_slot = cast("bpy.types.ShaderNodeTexImage", nodes.new("ShaderNodeTexImage"))
-            nodes.active = bake_slot
-
-            for n in nodes:
-                if n != bake_slot and n.type == "TEX_IMAGE" and cast("bpy.types.ShaderNodeTexImage", n).image is None:
-                    muted_unbound_nodes.append((n, bool(n.mute)))
-                    n.mute = True
-
-            # 1. Bake BaseColor (Diffuse Color pass)
-            override_ctx = (
-                ctx.temp_override(
-                    active_object=target_impostor,
-                    selected_objects=[*mesh_objs, target_impostor],
-                    selected_editable_objects=[*mesh_objs, target_impostor],
-                )
-                if ctx is not None
-                else nullcontext()
-            )
-            with override_ctx:
-                bake_slot.image = img_diff
-                bk.use_pass_direct, bk.use_pass_indirect, bk.use_pass_color = False, False, True
-                bpy.ops.object.bake(type="DIFFUSE")
-                base_path = os.path.join(output_dir, f"T_{base_name}_Impostor_BaseColor.png")
-                img_diff.filepath_raw, img_diff.file_format = base_path, "PNG"
-                img_diff.save()
-                results["BaseColor"] = base_path
-
-                # 2. Bake Tangent Normal
-                bake_slot.image, bk.normal_space = img_norm, "TANGENT"
-                bpy.ops.object.bake(type="NORMAL")
-                norm_path = os.path.join(output_dir, f"T_{base_name}_Impostor_Normal.png")
-                img_norm.filepath_raw, img_norm.file_format = norm_path, "PNG"
-                img_norm.save()
-                results["Normal"] = norm_path
-
-                # 3. Bake Roughness
-                bake_slot.image = img_rough
-                bpy.ops.object.bake(type="ROUGHNESS")
-
-                # 4. Bake AO
-                bake_slot.image = img_ao
-                bpy.ops.object.bake(type="AO")
-
-            # 5. Pack ORM (AO=Red, Roughness=Green, Metallic=Blue, Alpha=Alpha)
-            base_pix, rough_pix, ao_pix = (np.empty(res * res * 4, dtype=np.float32) for _ in range(3))
-            img_diff.pixels.foreach_get(base_pix)
-            img_rough.pixels.foreach_get(rough_pix)
-            img_ao.pixels.foreach_get(ao_pix)
-
-            orm_pix = np.zeros((res, res, 4), dtype=np.float32)
-            orm_pix[:, :, 0] = ao_pix.reshape((res, res, 4))[:, :, 0]
-            orm_pix[:, :, 1] = rough_pix.reshape((res, res, 4))[:, :, 0]
-            orm_pix[:, :, 3] = base_pix.reshape((res, res, 4))[:, :, 3]
-
-            img_orm = bdata_imgs.new(f"__om_orm_{base_name}", width=res, height=res, alpha=True)
-            temp_images.append(img_orm)
-            set_colorspace_name(img_orm.colorspace_settings, "Non-Color")
-            cast(Any, img_orm.pixels).foreach_set(orm_pix.flatten())
-            orm_path = os.path.join(output_dir, f"T_{base_name}_Impostor_ORM.png")
-            img_orm.filepath_raw, img_orm.file_format = orm_path, "PNG"
-            img_orm.save()
-            results["ORM"] = orm_path
-        except (RuntimeError, ValueError, OSError) as b_err:
-            raise ImpostorBakeError(f"Selected-to-active impostor bake failed for '{base_name}': {b_err}") from b_err
-        finally:
-            _restore_impostor_bake_state(
-                muted_unbound_nodes=muted_unbound_nodes,
-                nodes=nodes,
-                bake_slot=bake_slot,
-                orig_active_node=orig_active_node,
-                temp_images=temp_images,
-                bdata_imgs=bdata_imgs,
-                orig_vis=orig_vis,
-                vl=vl,
-                scene=scene,
-                orig_selected=orig_selected,
-                orig_active_obj=orig_active_obj,
-                restore_render_fn=_restore_render,
-            )
-
-        return results
 
 
 __all__ = ["EphemeralBakeSceneGuard", "ImpostorCameraRig", "ImpostorShaderHarness", "ImpostorAtlasBaker"]

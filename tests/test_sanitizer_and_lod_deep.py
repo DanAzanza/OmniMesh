@@ -12,6 +12,7 @@ else:
     _MockBase = object
 
 import core.lod_generator as lg_mod
+import core.lod_setup as lod_setup_mod
 import core.sanitizer as san_mod
 from core.lod_generator import (
     _compute_lod0_stats,
@@ -455,7 +456,7 @@ def test_generate_all_lods_guards_and_full_pipeline() -> None:
 
         with (
             patch.object(lg_mod, "bmesh", fake_bmesh_mod),
-            patch.object(lg_mod, "Vector", lambda b: FakeVec(b[0], b[1], b[2])),
+            patch.object(lod_setup_mod, "Vector", lambda b: FakeVec(b[0], b[1], b[2])),
             patch.object(
                 lg_mod.CollectionCloneDAG,
                 "wrap_loose_objects_into_root_collection",

@@ -16,13 +16,16 @@ from .exceptions import OmniMeshError
 from .hierarchy import CollectionCloneDAG, LayerCollectionGuard, MeshMergeEngine
 from .lod_protocols import LODSettingsProtocol, LODTierProtocol
 from .lod_stats import _compute_lod0_stats, _count_triangles
+from .lod_setup import (
+    cleanup_shared_reference_mesh,
+    compute_scene_camera_fov_and_bounds,
+    is_tier_in_sync,
+    resolve_source_collection_and_pivot,
+    update_lod_summary_metrics,
+)
 from .material_analyzer import MSFSMaterialAnalyzer, MSFSMaterialKind
 from .materials import MaterialOptimizer
-from .metrics import (
-    compute_bounding_sphere,
-    compute_coupled_tolerances,
-    compute_vertical_fov,
-)
+from .metrics import compute_coupled_tolerances
 from .modifiers import ModifierManager
 from .normals import NormalManager
 from .occlusion import HardenedOcclusionCuller
@@ -37,18 +40,15 @@ if TYPE_CHECKING:
     import bmesh
     import bpy
     from bpy.types import BlendData
-    from mathutils import Vector
 else:
     try:
         import bmesh
         import bpy
         from bpy.types import BlendData
-        from mathutils import Vector
     except ImportError:
         bpy = None
         bmesh = None
         BlendData = object
-        Vector = None
 
 
 def _mark_lod_metadata(obj: bpy.types.Object, root_obj: bpy.types.Object | None, tier_idx: int) -> None:
@@ -400,6 +400,110 @@ def _process_unmerged_tier(
     return tier_tris, tier_mats, culled_slender_count, first_generated_obj
 
 
+def _create_shared_ref_merged(
+    mesh_objs: list[bpy.types.Object],
+    armature_obj: bpy.types.Object | None,
+    root_pivot: bpy.types.Object | None,
+    *,
+    blend_data: BlendData,
+) -> bpy.types.Object | None:
+    """Builds a temporary merged LOD0 reference object for normal reprojection across merged tiers."""
+    try:
+        return MeshMergeEngine.consolidate_and_merge_meshes(
+            mesh_objs,
+            "__OM_Ref_Merged_LOD0_Shared__",
+            armature_obj=armature_obj,
+            pivot_obj=root_pivot,
+            blend_data=blend_data,
+        )
+    except (RuntimeError, ValueError, AttributeError) as exc:
+        logger.warning("Failed creating shared ref_merged_obj: %s", exc)
+        return None
+
+
+def _dispatch_cloned_tier(
+    tier_coll: bpy.types.Collection | None,
+    tier_pivot: bpy.types.Object | None,
+    tier: LODTierProtocol,
+    tier_idx: int,
+    base_name: str,
+    mesh_objs: list[bpy.types.Object],
+    armature_obj: bpy.types.Object | None,
+    root_pivot: bpy.types.Object | None,
+    props: LODSettingsProtocol,
+    render: bpy.types.RenderSettings,
+    radius: float,
+    fov_v: float,
+    max_influences: int,
+    shared_ref_merged_obj: bpy.types.Object | None,
+    context: bpy.types.Context,
+    *,
+    blend_data: BlendData,
+) -> bpy.types.Object | None:
+    """Selects merged vs. unmerged decimation for a cloned tier and updates tier metrics."""
+    s_frac = tier.screen_size_pct / 100.0
+    tolerances = compute_coupled_tolerances(radius, s_frac, float(props.tau_sse), render.resolution_y)
+    hierarchy_mode = str(props.hierarchy_mode)
+    should_merge = tier_idx >= 1 and (
+        bool(props.consolidate_hierarchy)
+        or hierarchy_mode == "MERGE_ALL"
+        or (hierarchy_mode == "MERGE_AT_TIER" and tier_idx >= int(props.merge_start_tier))
+    )
+
+    if should_merge and len(mesh_objs) > 1:
+        if shared_ref_merged_obj is None:
+            shared_ref_merged_obj = _create_shared_ref_merged(
+                mesh_objs, armature_obj, root_pivot, blend_data=blend_data
+            )
+        tris, mats, slender_cull, gen_obj = _process_merged_tier(
+            tier_coll=tier_coll,
+            tier_in=tier,
+            tier_idx=tier_idx,
+            base_name=base_name,
+            mesh_objs=mesh_objs,
+            armature_obj=armature_obj,
+            tier_pivot=tier_pivot,
+            tolerances=tolerances,
+            props_in=props,
+            render_in=render,
+            radius=radius,
+            fov_v=fov_v,
+            max_influences=max_influences,
+            ref_merged_obj=shared_ref_merged_obj,
+            context=context,
+            blend_data=blend_data,
+        )
+    else:
+        tris, mats, slender_cull, gen_obj = _process_unmerged_tier(
+            tier_coll=tier_coll,
+            tier_in=tier,
+            tier_idx=tier_idx,
+            base_name=base_name,
+            mesh_objs=mesh_objs,
+            armature_obj=armature_obj,
+            tier_pivot=tier_pivot,
+            root_pivot=root_pivot,
+            tolerances=tolerances,
+            props_in=props,
+            render_in=render,
+            radius=radius,
+            fov_v=fov_v,
+            max_influences=max_influences,
+            context=context,
+            blend_data=blend_data,
+        )
+
+    props.last_culled_slender_count = int(props.last_culled_slender_count) + slender_cull
+    tier.actual_tris = tris
+    tier.actual_triangles = tris
+    tier.mat_slots_count = mats
+    tier.generated_obj = gen_obj
+    tier.last_baked_target_pct = tier.target_tris_pct
+    tier.last_baked_screen_pct = tier.screen_size_pct
+    tier.state = "BAKED"
+    return shared_ref_merged_obj
+
+
 def generate_all_lods(
     context: bpy.types.Context | None,
     props: LODSettingsProtocol | None,
@@ -411,20 +515,11 @@ def generate_all_lods(
     blend_data: BlendData,
     impostor_callback: Callable[[bpy.types.Context], object] | None = None,
 ) -> tuple[bool, str]:
-    """
-    Execute the full multi-tier LOD generation pipeline across selected meshes.
-
-    Performs modifier evaluation, bounding sphere calculation, hierarchical sibling
-    collection cloning, mesh merging, geometry sanitization, slender feature culling,
-    occlusion face culling, QEM decimation, material slot consolidation, normal
-    reprojection, and kinematic bone pruning.
-    """
+    """Execute the full multi-tier LOD generation pipeline across selected meshes."""
     if not bpy or not context:
         return True, "Blender context not available."
-
     if not mesh_objs:
         return False, f"No mesh objects found for asset '{base_name}'."
-
     if not props:
         return False, "LOD tool settings not provided."
 
@@ -434,67 +529,28 @@ def generate_all_lods(
         orig_pose_pos = arm_data.pose_position
         arm_data.pose_position = "REST"
 
-    bdata = blend_data
-    shared_ref_merged_obj = None
+    shared_ref_merged_obj: bpy.types.Object | None = None
     shared_ref_cleanup_err: str | None = None
     try:
         base_name = base_name.split("_LOD")[0]
-
-        # 1. Resolve Root Collection or Auto-Wrap Loose Objects
-        src_coll = None
-        if (
-            context.collection
-            and context.collection != context.scene.collection
-            and context.collection.name == base_name
-        ):
-            src_coll = context.collection
-        elif mesh_objs and mesh_objs[0].users_collection:
-            for c in mesh_objs[0].users_collection:
-                if c.name in (base_name, f"{base_name}_LOD0") and c != context.scene.collection:
-                    src_coll = c
-                    break
-
-        if not src_coll or src_coll.name not in (base_name, f"{base_name}_LOD0"):
-            wrap_objs = list(mesh_objs)
-            if armature_obj and armature_obj not in wrap_objs:
-                wrap_objs.append(armature_obj)
-            src_coll, root_pivot = CollectionCloneDAG.wrap_loose_objects_into_root_collection(
-                wrap_objs, base_name, scene=context.scene, context=context, blend_data=bdata
-            )
-        else:
-            root_pivot, _, _, _ = PivotPreservationEngine.identify_pivots_and_sockets(src_coll)
-
-        all_coords = []
-        for obj in mesh_objs:
-            obj_data = cast("bpy.types.Mesh | None", obj.data)
-            if obj.bound_box and Vector is not None:
-                all_coords.extend([obj.matrix_world @ Vector(b) for b in obj.bound_box])
-            elif obj_data and obj_data.vertices:
-                all_coords.extend([obj.matrix_world @ v.co for v in obj_data.vertices])
-        _, radius = compute_bounding_sphere(all_coords)
-
+        src_coll, root_pivot = resolve_source_collection_and_pivot(
+            context, mesh_objs, armature_obj, base_name, blend_data=blend_data
+        )
+        radius, fov_v = compute_scene_camera_fov_and_bounds(context.scene, mesh_objs)
         render = context.scene.render
-        cam = context.scene.camera
-        cam_angle = cam.data.angle if cam and cam.type == "CAMERA" else math.radians(60.0)
-        sensor_fit = cam.data.sensor_fit if cam and cam.type == "CAMERA" else "AUTO"
-        aspect_ratio = render.resolution_x / max(1, render.resolution_y)
-        fov_v = compute_vertical_fov(cam_angle, aspect_ratio, sensor_fit)
-
         lods_list = list(props.lods)
         max_influences = int(props.max_bone_influences)
 
-        # Build Sibling Collections list
         all_tier_collections: list[bpy.types.Collection | None] = [src_coll]
         for i in range(1, len(lods_list)):
-            tier_c = CollectionCloneDAG.get_or_create_sibling_collection(
-                src_coll, i, base_name, scene=context.scene, blend_data=bdata
+            all_tier_collections.append(
+                CollectionCloneDAG.get_or_create_sibling_collection(
+                    src_coll, i, base_name, scene=context.scene, blend_data=blend_data
+                )
             )
-            all_tier_collections.append(tier_c)
 
         updated_tier_count = 0
         valid_tier_collections = [c for c in all_tier_collections if c is not None]
-
-        # Safe View Layer Scoper
         with LayerCollectionGuard(context.view_layer, valid_tier_collections):
             for i, tier in enumerate(lods_list):
                 if i == 0:
@@ -506,17 +562,11 @@ def generate_all_lods(
                     tier.state = "SOURCE"
                     continue
 
-                # Check if tier is already baked and in sync when only_out_of_sync is requested
-                last_target = float(tier.last_baked_target_pct)
                 tier_coll = all_tier_collections[i]
-                has_mesh_in_scene = bool(tier_coll and tier_coll.objects)
-                is_in_sync = has_mesh_in_scene and last_target > 0.0 and abs(tier.target_tris_pct - last_target) <= 0.01
-                if only_out_of_sync and is_in_sync:
+                if only_out_of_sync and is_tier_in_sync(tier, tier_coll):
                     continue
-
                 updated_tier_count += 1
 
-                # Sibling Collection Tier (LOD1..k)
                 dag_info = CollectionCloneDAG.clone_collection_hierarchy(
                     src_coll,
                     tier_coll,
@@ -525,96 +575,33 @@ def generate_all_lods(
                     armature_obj=armature_obj,
                     pivot_obj=root_pivot,
                     context=context,
-                    blend_data=bdata,
+                    blend_data=blend_data,
                 )
-                tier_pivot = dag_info.get("pivot")
-
-                s_frac = tier.screen_size_pct / 100.0
-                tolerances = compute_coupled_tolerances(radius, s_frac, float(props.tau_sse), render.resolution_y)
-                hierarchy_mode = str(props.hierarchy_mode)
-                should_merge = i >= 1 and (
-                    bool(props.consolidate_hierarchy)
-                    or hierarchy_mode == "MERGE_ALL"
-                    or (hierarchy_mode == "MERGE_AT_TIER" and i >= int(props.merge_start_tier))
+                shared_ref_merged_obj = _dispatch_cloned_tier(
+                    tier_coll,
+                    dag_info.get("pivot"),
+                    tier,
+                    i,
+                    base_name,
+                    mesh_objs,
+                    armature_obj,
+                    root_pivot,
+                    props,
+                    render,
+                    radius,
+                    fov_v,
+                    max_influences,
+                    shared_ref_merged_obj,
+                    context,
+                    blend_data=blend_data,
                 )
 
-                if should_merge and len(mesh_objs) > 1:
-                    if shared_ref_merged_obj is None:
-                        try:
-                            shared_ref_merged_name = "__OM_Ref_Merged_LOD0_Shared__"
-                            shared_ref_merged_obj = MeshMergeEngine.consolidate_and_merge_meshes(
-                                mesh_objs,
-                                shared_ref_merged_name,
-                                armature_obj=armature_obj,
-                                pivot_obj=root_pivot,
-                                blend_data=bdata,
-                            )
-                        except (RuntimeError, ValueError, AttributeError) as exc:
-                            logger.warning("Failed creating shared ref_merged_obj: %s", exc)
-                            shared_ref_merged_obj = None
-
-                    tris, mats, slender_cull, gen_obj = _process_merged_tier(
-                        tier_coll=tier_coll,
-                        tier_in=tier,
-                        tier_idx=i,
-                        base_name=base_name,
-                        mesh_objs=mesh_objs,
-                        armature_obj=armature_obj,
-                        tier_pivot=tier_pivot,
-                        tolerances=tolerances,
-                        props_in=props,
-                        render_in=render,
-                        radius=radius,
-                        fov_v=fov_v,
-                        max_influences=max_influences,
-                        ref_merged_obj=shared_ref_merged_obj,
-                        context=context,
-                        blend_data=bdata,
-                    )
-                else:
-                    tris, mats, slender_cull, gen_obj = _process_unmerged_tier(
-                        tier_coll=tier_coll,
-                        tier_in=tier,
-                        tier_idx=i,
-                        base_name=base_name,
-                        mesh_objs=mesh_objs,
-                        armature_obj=armature_obj,
-                        tier_pivot=tier_pivot,
-                        root_pivot=root_pivot,
-                        tolerances=tolerances,
-                        props_in=props,
-                        render_in=render,
-                        radius=radius,
-                        fov_v=fov_v,
-                        max_influences=max_influences,
-                        context=context,
-                        blend_data=bdata,
-                    )
-
-                if props is not None:
-                    props.last_culled_slender_count = int(props.last_culled_slender_count) + slender_cull
-                tier.actual_tris = tris
-                tier.actual_triangles = tris
-                tier.mat_slots_count = mats
-                tier.generated_obj = gen_obj
-                tier.last_baked_target_pct = tier.target_tris_pct
-                tier.last_baked_screen_pct = tier.screen_size_pct
-                tier.state = "BAKED"
-
-        if len(lods_list) > 0 and props is not None:
-            base_tris_val = lods_list[0].actual_tris or lods_list[0].target_tris or 1
-            final_tris_val = lods_list[-1].actual_tris or lods_list[-1].target_tris or 1
-            reduction_pct = max(0.0, (1.0 - final_tris_val / float(base_tris_val)) * 100.0)
-
-            props.last_generated_base_tris = base_tris_val
-            props.last_generated_final_tris = final_tris_val
-            props.last_generated_reduction_pct = reduction_pct
-            props.last_generated_tier_count = len(lods_list)
-
-        if only_out_of_sync:
-            msg = f"Successfully updated {updated_tier_count} out-of-sync LOD tier(s) for '{base_name}'"
-        else:
-            msg = f"Successfully generated {len(lods_list)} Sibling LOD Collections for '{base_name}'"
+        update_lod_summary_metrics(props, lods_list)
+        msg = (
+            f"Successfully updated {updated_tier_count} out-of-sync LOD tier(s) for '{base_name}'"
+            if only_out_of_sync
+            else f"Successfully generated {len(lods_list)} Sibling LOD Collections for '{base_name}'"
+        )
 
         if bool(props.enable_impostor_lod) and impostor_callback is not None:
             try:
@@ -642,21 +629,9 @@ def generate_all_lods(
         return False, f"LOD generation failed: {exc}"
 
     finally:
-        bdata_objs = bdata.objects if bdata else None
-        if shared_ref_merged_obj and bdata_objs:
-            ref_mesh = cast("bpy.types.Mesh | None", shared_ref_merged_obj.data)
-            try:
-                bdata_objs.remove(shared_ref_merged_obj, do_unlink=True)
-                bdata_meshes = bdata.meshes if bdata else None
-                if ref_mesh and ref_mesh.users == 0 and bdata_meshes:
-                    bdata_meshes.remove(ref_mesh)
-            except (RuntimeError, ReferenceError, AttributeError) as exc:
-                shared_ref_cleanup_err = f"{shared_ref_merged_obj.name}: {exc}"
-                logger.error("Cleanup shared_ref_merged_obj exception: %s", exc)
-
+        shared_ref_cleanup_err = cleanup_shared_reference_mesh(shared_ref_merged_obj, blend_data=blend_data)
         if arm_data and orig_pose_pos:
             cast("bpy.types.Armature", arm_data).pose_position = orig_pose_pos
-
         if shared_ref_cleanup_err:
             logger.warning(
                 "generate_all_lods completed with shared reference cleanup warning: %s",

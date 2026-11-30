@@ -72,6 +72,7 @@ _SUBMODULE_NAMES: tuple[str, ...] = (
     "core.impostor_repacker",
     "core.impostor_preview_material",
     "core.impostor_preview",
+    "core.impostor_selected_baker",
     "core.impostor_baker",
     "core.impostor",
     # 5. Core MSFS subsystem
@@ -96,6 +97,7 @@ _SUBMODULE_NAMES: tuple[str, ...] = (
     "core.config_presets",
     "core.engine_import_presets",
     "core.lod_presets",
+    "core.lod_setup",
     "core.lod_generator",
     "core.simulator",
     "core",

@@ -238,6 +238,12 @@ class _BuffersFreeableProto(Protocol):
     def buffers_free(self) -> None: ...
 
 
+class MutableDeformVertProtocol(Protocol):
+    """Typed structural protocol for Blender BMDeformVert item assignment."""
+
+    def __setitem__(self, key: int, value: float) -> None: ...
+
+
 class _FreeableBmeshProto(Protocol):
     def free(self) -> None: ...
 

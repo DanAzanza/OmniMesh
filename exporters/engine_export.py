@@ -72,6 +72,218 @@ class AssetMeshResolver:
     - Provides a headless fallback to tier.generated_obj for CLI/mock test environments.
     """
 
+    @staticmethod
+    def _is_in_active_scene(obj: bpy.types.Object | None, scene_objs: object | None) -> bool:
+        if obj is None:
+            return False
+        if scene_objs is None:
+            return True
+        return obj.name in cast("bpy.types.SceneObjects", scene_objs)
+
+    @classmethod
+    def _is_valid_lod_mesh(cls, obj: bpy.types.Object | None, scene_objs: object | None) -> bool:
+        if not obj or obj.type != "MESH" or not cls._is_in_active_scene(obj, scene_objs):
+            return False
+        name = obj.name
+        if (
+            obj.get("_is_collider", False)
+            or obj.get("_is_impostor", False)
+            or obj.get("_is_trigger", False)
+            or obj.get("_omnimesh_role", "") == "INTERACTION_VOLUME"
+            or name.startswith("UCX_")
+            or "_Collider_" in name
+        ):
+            return False
+        excluded_roles = {
+            "SPATIAL",
+            "LIGHTS",
+            "CAMERAS",
+            "CONFIG",
+            "HELPERS",
+            "INTERACTIONS",
+            "ATTACHMENTS",
+            "PREVIEW",
+        }
+        for col in obj.users_collection:
+            if col.get("_omnimesh_role", "") in excluded_roles or col.name.endswith(TECHNICAL_COLLECTION_SUFFIXES):
+                return False
+        return True
+
+    @staticmethod
+    def _find_collection_by_aliases(
+        root_col: bpy.types.Collection,
+        effective_bdata: BlendData | None,
+        aliases: tuple[str, ...],
+    ) -> bpy.types.Collection | None:
+        if root_col.children is not None:
+            for alias in aliases:
+                found = root_col.children.get(alias)
+                if found:
+                    return found
+        if effective_bdata:
+            for alias in aliases:
+                found = effective_bdata.collections.get(alias)
+                if found:
+                    return found
+        return None
+
+    @classmethod
+    def _collect_lod_tiers(
+        cls,
+        root_col: bpy.types.Collection,
+        effective_bdata: BlendData | None,
+        clean_name: str,
+        max_tiers: int,
+        scene_objs: object | None,
+    ) -> dict[int, list[bpy.types.Object]]:
+        lod_tiers: dict[int, list[bpy.types.Object]] = {}
+        lod0_col = cls._find_collection_by_aliases(
+            root_col,
+            effective_bdata,
+            (f"{clean_name}_LOD0", f"{clean_name}_Mesh", "x0", f"x0_{clean_name}"),
+        )
+        lod0_source = lod0_col.objects if lod0_col else (root_col.objects if root_col.name == clean_name else ())
+        lod0_objs: list[bpy.types.Object] = []
+        for obj in lod0_source:
+            if cls._is_valid_lod_mesh(obj, scene_objs) and obj not in lod0_objs:
+                lod0_objs.append(obj)
+        if lod0_objs:
+            lod_tiers[0] = lod0_objs
+
+        for i in range(1, max_tiers + 1):
+            aliases = (
+                f"{clean_name}_LOD{i}",
+                f"{clean_name}_HLOD_LOD{i}",
+                f"{clean_name}_Chunks_LOD{i}",
+                f"x{i}",
+                f"x{i}_{clean_name}",
+            )
+            tier_col = cls._find_collection_by_aliases(root_col, effective_bdata, aliases)
+            if not tier_col:
+                continue
+            tier_objs = [obj for obj in tier_col.objects if cls._is_valid_lod_mesh(obj, scene_objs)]
+            # Deduplicate preserving order
+            unique_tier_objs = list(dict.fromkeys(tier_objs))
+            if unique_tier_objs:
+                lod_tiers[i] = unique_tier_objs
+        return lod_tiers
+
+    @classmethod
+    def _discover_impostor_object(
+        cls,
+        root_col: bpy.types.Collection,
+        effective_bdata: BlendData | None,
+        clean_name: str,
+        scene_objs: object | None,
+    ) -> bpy.types.Object | None:
+        imp_col = cls._find_collection_by_aliases(root_col, effective_bdata, (f"{clean_name}_LOD_Impostor",))
+        if imp_col:
+            for obj in imp_col.objects:
+                if obj.type == "MESH" and cls._is_in_active_scene(obj, scene_objs):
+                    return obj
+        if not effective_bdata:
+            return None
+        for obj in effective_bdata.objects:
+            o_name = obj.name
+            matches_asset = (
+                o_name == clean_name or o_name.startswith(f"{clean_name}_") or obj.get("_omnimesh_parent") == clean_name
+            )
+            if obj.get("_is_impostor", False) and matches_asset and cls._is_in_active_scene(obj, scene_objs):
+                return obj
+        return None
+
+    @classmethod
+    def _discover_collider_objects(
+        cls,
+        root_col: bpy.types.Collection,
+        effective_bdata: BlendData | None,
+        clean_name: str,
+        scene_objs: object | None,
+    ) -> list[bpy.types.Object]:
+        collider_objects: list[bpy.types.Object] = []
+        coll_col = cls._find_collection_by_aliases(root_col, effective_bdata, (f"{clean_name}_Colliders",))
+        if coll_col:
+            for obj in coll_col.objects:
+                if obj.type == "MESH" and cls._is_in_active_scene(obj, scene_objs) and obj not in collider_objects:
+                    collider_objects.append(obj)
+            return collider_objects
+        if not effective_bdata:
+            return collider_objects
+        for obj in effective_bdata.objects:
+            is_col = bool(obj.get("_is_collider", False))
+            o_name = obj.name
+            matches_asset = (
+                o_name == clean_name
+                or o_name.startswith((f"{clean_name}_", f"UCX_{clean_name}_"))
+                or obj.get("_omnimesh_parent") == clean_name
+            )
+            if (is_col or o_name.startswith("UCX_")) and matches_asset and cls._is_in_active_scene(obj, scene_objs):
+                if obj not in collider_objects:
+                    collider_objects.append(obj)
+        return collider_objects
+
+    @staticmethod
+    def _detect_armature(lod_tiers: dict[int, list[bpy.types.Object]]) -> bpy.types.Object | None:
+        for objs in lod_tiers.values():
+            for obj in objs:
+                if obj.parent and obj.parent.type == "ARMATURE":
+                    return obj.parent
+                for mod in obj.modifiers:
+                    if mod.type == "ARMATURE":
+                        mod_obj = cast("bpy.types.ArmatureModifier", mod).object
+                        if mod_obj:
+                            return mod_obj
+        return None
+
+    @staticmethod
+    def _resolve_asset_role_and_parent(
+        root_col: bpy.types.Collection | None,
+        effective_bdata: BlendData | None,
+        clean_name: str,
+    ) -> tuple[str, str | None]:
+        role = str(root_col.get("_omnimesh_role", "") or "") if root_col else ""
+        parent_asset = cast("str | None", root_col.get("_omnimesh_parent", None)) if root_col else None
+        if role and role != "MODEL_ROOT":
+            return role, parent_asset
+        if clean_name.endswith("_Interior"):
+            return "INTERIOR", clean_name[:-9]
+        if "_" in clean_name and not any(clean_name.endswith(sfx) for sfx in ("_LOD0", "_Mesh")):
+            cand_parent = clean_name.rsplit("_", 1)[0]
+            if effective_bdata and (
+                effective_bdata.collections.get(cand_parent) or effective_bdata.collections.get(f"{cand_parent}_LOD0")
+            ):
+                return "VARIANT", cand_parent
+        return "MODEL_ROOT", parent_asset
+
+    @classmethod
+    def _discover_attachment_nodes(
+        cls,
+        root_col: bpy.types.Collection,
+        effective_bdata: BlendData | None,
+        clean_name: str,
+        scene_objs: object | None,
+    ) -> list[bpy.types.Object]:
+        candidate_cols: list[bpy.types.Collection] = []
+        for col_name in (f"{clean_name}_Helpers", f"{clean_name}_LOD0"):
+            found = cls._find_collection_by_aliases(root_col, effective_bdata, (col_name,))
+            if found:
+                candidate_cols.append(found)
+        candidate_cols.append(root_col)
+
+        attachment_nodes: list[bpy.types.Object] = []
+        for col in candidate_cols:
+            for obj in col.objects:
+                o_name = obj.name.upper()
+                is_attach = o_name.startswith(("ATTACH_", "FX_", "SOCKET_", "EYE_")) or "ATTACH_POINT" in o_name
+                if (
+                    is_attach
+                    and obj.type == "EMPTY"
+                    and cls._is_in_active_scene(obj, scene_objs)
+                    and obj not in attachment_nodes
+                ):
+                    attachment_nodes.append(obj)
+        return attachment_nodes
+
     @classmethod
     def resolve_payload(
         cls,
@@ -82,257 +294,44 @@ class AssetMeshResolver:
     ) -> AssetExportPayload:
         clean_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", str(asset_name)).strip() or "SM_Asset"
         props = _get_lod_tool_props(context.scene if context else None)
-
         effective_bdata = blend_data or (context.blend_data if context else None)
-        has_collections = bool(effective_bdata)
-
-        root_col = None
-        if has_collections and effective_bdata:
-            root_col = effective_bdata.collections.get(clean_name) or effective_bdata.collections.get(
-                f"{clean_name}_LOD0"
-            )
+        root_col = (
+            effective_bdata.collections.get(clean_name) or effective_bdata.collections.get(f"{clean_name}_LOD0")
+            if effective_bdata
+            else None
+        )
+        scene_objs = context.scene.objects if (context and context.scene) else None
 
         lod_tiers: dict[int, list[bpy.types.Object]] = {}
         collider_objects: list[bpy.types.Object] = []
-        impostor_object = None
-        armature_obj = None
+        impostor_object: bpy.types.Object | None = None
         has_impostor_tier = False
+        attachment_nodes: list[bpy.types.Object] = []
 
-        scene_objs = context.scene.objects if (context and context.scene) else None
-
-        def is_in_active_scene(obj: bpy.types.Object | None) -> bool:
-            if obj is None:
-                return False
-            if scene_objs is None:
-                return True
-            return obj.name in scene_objs
-
-        def is_valid_lod_mesh(obj: bpy.types.Object | None) -> bool:
-            if not obj or obj.type != "MESH" or not is_in_active_scene(obj):
-                return False
-            name = obj.name
-            if obj.get("_is_collider", False):
-                return False
-            if obj.get("_is_impostor", False):
-                return False
-            if obj.get("_is_trigger", False):
-                return False
-            if obj.get("_omnimesh_role", "") == "INTERACTION_VOLUME":
-                return False
-            if name.startswith("UCX_") or "_Collider_" in name:
-                return False
-            # Exclude objects residing in technical auxiliary collections
-            users = obj.users_collection
-            for c in users:
-                c_name = c.name
-                if c.get("_omnimesh_role", "") in (
-                    "SPATIAL",
-                    "LIGHTS",
-                    "CAMERAS",
-                    "CONFIG",
-                    "HELPERS",
-                    "INTERACTIONS",
-                    "ATTACHMENTS",
-                    "PREVIEW",
-                ):
-                    return False
-                if c_name.endswith(TECHNICAL_COLLECTION_SUFFIXES):
-                    return False
-            return True
-
-        if has_collections and root_col:
+        if effective_bdata and root_col:
             max_tiers = len(props.lods) if (props and len(props.lods) > 0) else 10
-
-            # LOD0: inspect child collection, then sibling, then direct objects
-            lod0_col = None
-            if root_col.children is not None:
-                lod0_col = (
-                    root_col.children.get(f"{clean_name}_LOD0")
-                    or root_col.children.get(f"{clean_name}_Mesh")
-                    or root_col.children.get("x0")
-                    or root_col.children.get(f"x0_{clean_name}")
-                )
-            if not lod0_col and has_collections and effective_bdata:
-                lod0_col = (
-                    effective_bdata.collections.get(f"{clean_name}_LOD0")
-                    or effective_bdata.collections.get(f"{clean_name}_Mesh")
-                    or effective_bdata.collections.get("x0")
-                    or effective_bdata.collections.get(f"x0_{clean_name}")
-                )
-
-            lod0_objs: list[bpy.types.Object] = []
-            if lod0_col:
-                for obj in lod0_col.objects:
-                    if is_valid_lod_mesh(obj) and obj not in lod0_objs:
-                        lod0_objs.append(obj)
-            elif root_col.name == clean_name:
-                for obj in root_col.objects:
-                    if is_valid_lod_mesh(obj) and obj not in lod0_objs:
-                        lod0_objs.append(obj)
-
-            if lod0_objs:
-                lod_tiers[0] = lod0_objs
-
-            # LOD1..max_tiers (supporting both _LOD{i}, _HLOD_LOD{i}, _Chunks_LOD{i}, and x{i} aliases)
-            for i in range(1, max_tiers + 1):
-                tier_col = None
-                aliases = (
-                    f"{clean_name}_LOD{i}",
-                    f"{clean_name}_HLOD_LOD{i}",
-                    f"{clean_name}_Chunks_LOD{i}",
-                    f"x{i}",
-                    f"x{i}_{clean_name}",
-                )
-                if root_col.children is not None:
-                    for alias in aliases:
-                        tier_col = root_col.children.get(alias)
-                        if tier_col:
-                            break
-                if not tier_col and has_collections and effective_bdata:
-                    for alias in aliases:
-                        tier_col = effective_bdata.collections.get(alias)
-                        if tier_col:
-                            break
-                if tier_col:
-                    tier_objs: list[bpy.types.Object] = []
-                    for obj in tier_col.objects:
-                        if is_valid_lod_mesh(obj) and obj not in tier_objs:
-                            tier_objs.append(obj)
-                    if tier_objs:
-                        lod_tiers[i] = tier_objs
-
-            # Impostor
-            imp_col = None
-            if root_col.children is not None:
-                imp_col = root_col.children.get(f"{clean_name}_LOD_Impostor")
-            if not imp_col and has_collections and effective_bdata:
-                imp_col = effective_bdata.collections.get(f"{clean_name}_LOD_Impostor")
-            if imp_col:
-                for obj in imp_col.objects:
-                    if obj.type == "MESH" and is_in_active_scene(obj):
-                        impostor_object = obj
-                        break
-            if not impostor_object and effective_bdata:
-                for obj in effective_bdata.objects:
-                    o_name = obj.name
-                    matches_asset = (
-                        o_name == clean_name
-                        or o_name.startswith(f"{clean_name}_")
-                        or obj.get("_omnimesh_parent") == clean_name
-                    )
-                    if obj.get("_is_impostor", False) and matches_asset and is_in_active_scene(obj):
-                        impostor_object = obj
-                        break
+            lod_tiers = cls._collect_lod_tiers(root_col, effective_bdata, clean_name, max_tiers, scene_objs)
+            impostor_object = cls._discover_impostor_object(root_col, effective_bdata, clean_name, scene_objs)
             if impostor_object:
                 has_impostor_tier = True
                 next_tier_idx = max(lod_tiers.keys()) + 1 if lod_tiers else 1
                 lod_tiers[next_tier_idx] = [impostor_object]
+            collider_objects = cls._discover_collider_objects(root_col, effective_bdata, clean_name, scene_objs)
+            attachment_nodes = cls._discover_attachment_nodes(root_col, effective_bdata, clean_name, scene_objs)
 
-            # Colliders
-            coll_col = None
-            if root_col.children is not None:
-                coll_col = root_col.children.get(f"{clean_name}_Colliders")
-            if not coll_col and has_collections and effective_bdata:
-                coll_col = effective_bdata.collections.get(f"{clean_name}_Colliders")
-            if coll_col:
-                for obj in coll_col.objects:
-                    if obj.type == "MESH" and is_in_active_scene(obj) and obj not in collider_objects:
-                        collider_objects.append(obj)
-            elif effective_bdata:
-                for obj in effective_bdata.objects:
-                    is_col = bool(obj.get("_is_collider", False))
-                    o_name = obj.name
-                    matches_asset = (
-                        o_name == clean_name
-                        or o_name.startswith((f"{clean_name}_", f"UCX_{clean_name}_"))
-                        or obj.get("_omnimesh_parent") == clean_name
-                    )
-                    if (is_col or o_name.startswith("UCX_")) and matches_asset and is_in_active_scene(obj):
-                        if obj not in collider_objects:
-                            collider_objects.append(obj)
-
-        # Headless mock / procedural fallback (vital for test_preflight_validator and procedural scenes)
         if not lod_tiers and props and len(props.lods) > 0:
             bdata_objects = effective_bdata.objects if effective_bdata else None
             for i, tier in enumerate(props.lods):
                 obj = tier.generated_obj
                 if (
                     obj
-                    and is_in_active_scene(obj)
+                    and cls._is_in_active_scene(obj, scene_objs)
                     and (not bpy or bdata_objects is None or (isinstance(obj.name, str) and obj.name in bdata_objects))
                 ):
                     lod_tiers[i] = [obj]
 
-        # Detect Armature / Rig
-        all_export_objs = [o for objs in lod_tiers.values() for o in objs]
-        for obj in all_export_objs:
-            parent = obj.parent
-            if parent and parent.type == "ARMATURE":
-                armature_obj = parent
-                break
-            for mod in obj.modifiers:
-                if mod.type == "ARMATURE":
-                    mod_obj = cast("bpy.types.ArmatureModifier", mod).object
-                    if mod_obj:
-                        armature_obj = mod_obj
-                        break
-            if armature_obj:
-                break
-
-        role = ""
-        parent_asset = None
-        if root_col:
-            role = str(root_col.get("_omnimesh_role", "") or "")
-            parent_asset = root_col.get("_omnimesh_parent", None)
-
-        if not role or role == "MODEL_ROOT":
-            if clean_name.endswith("_Interior"):
-                role = "INTERIOR"
-                parent_asset = clean_name[:-9]
-            elif "_" in clean_name and not any(clean_name.endswith(sfx) for sfx in ("_LOD0", "_Mesh")):
-                cand_parent = clean_name.rsplit("_", 1)[0]
-                if (
-                    has_collections
-                    and effective_bdata
-                    and (
-                        effective_bdata.collections.get(cand_parent)
-                        or effective_bdata.collections.get(f"{cand_parent}_LOD0")
-                    )
-                ):
-                    role = "VARIANT"
-                    parent_asset = cand_parent
-                else:
-                    role = "MODEL_ROOT"
-            else:
-                role = "MODEL_ROOT"
-
-        # Discover Attachment Nodes (ATTACH_POINT_, ATTACH_FX_, eye_, socket_)
-        # Vital for MSFS glTF LOD0 runtime attachments, cameras, and effect positioning
-        attachment_nodes: list[bpy.types.Object] = []
-        if has_collections and root_col:
-            candidate_cols = []
-            if root_col.children is not None:
-                h_col = root_col.children.get(f"{clean_name}_Helpers")
-                if h_col:
-                    candidate_cols.append(h_col)
-                l0_col = root_col.children.get(f"{clean_name}_LOD0")
-                if l0_col:
-                    candidate_cols.append(l0_col)
-            if not candidate_cols and effective_bdata:
-                h_col = effective_bdata.collections.get(f"{clean_name}_Helpers")
-                if h_col:
-                    candidate_cols.append(h_col)
-                l0_col = effective_bdata.collections.get(f"{clean_name}_LOD0")
-                if l0_col:
-                    candidate_cols.append(l0_col)
-            candidate_cols.append(root_col)
-
-            for col in candidate_cols:
-                for obj in col.objects:
-                    o_name = obj.name.upper()
-                    if o_name.startswith(("ATTACH_", "FX_", "SOCKET_", "EYE_")) or "ATTACH_POINT" in o_name:
-                        if obj.type == "EMPTY" and is_in_active_scene(obj) and obj not in attachment_nodes:
-                            attachment_nodes.append(obj)
+        armature_obj = cls._detect_armature(lod_tiers)
+        role, parent_asset = cls._resolve_asset_role_and_parent(root_col, effective_bdata, clean_name)
 
         return AssetExportPayload(
             asset_name=clean_name,

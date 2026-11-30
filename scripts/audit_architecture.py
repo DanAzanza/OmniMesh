@@ -54,7 +54,6 @@ ALLOWED_CAST_ANY: dict[str, dict[str, tuple[int, str]]] = {
         "bake_scene.view_settings": (1, "Blender stub defect: Scene.view_settings attributes"),
         "ctx": (1, "Blender stub defect: Context.temp_override callable return type"),
         "scene.render": (1, "Blender stub defect: RenderSettings.engine read-only setter"),
-        "img_orm.pixels": (1, "Blender stub defect: Image.pixels lacks foreach_set"),
     },
     "core/impostor_preview.py": {
         "cam_obj.animation_data.action": (1, "Blender stub defect: Action.fcurves legacy/layered action attribute"),

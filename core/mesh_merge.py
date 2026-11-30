@@ -12,6 +12,8 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, cast
 
+from .compat import MutableDeformVertProtocol
+
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
@@ -84,7 +86,170 @@ def get_rest_world_matrix_for_static(
 
 class MeshMergeEngine:
     @staticmethod
+    def _build_unified_palettes(
+        valid_objs: list[bpy.types.Object],
+    ) -> tuple[list[bpy.types.Material | None], dict[bpy.types.Material | None, int], list[str]]:
+        """Collects deduplicated global material slots and vertex group names across source meshes."""
+        global_materials: list[bpy.types.Material | None] = []
+        mat_to_global_idx: dict[bpy.types.Material | None, int] = {}
+        global_group_names: list[str] = []
+
+        for obj in valid_objs:
+            for slot in obj.material_slots:
+                mat = slot.material
+                if mat and mat not in mat_to_global_idx:
+                    mat_to_global_idx[mat] = len(global_materials)
+                    global_materials.append(mat)
+            for vg in obj.vertex_groups:
+                if vg.name not in global_group_names:
+                    global_group_names.append(vg.name)
+
+        return global_materials, mat_to_global_idx, global_group_names
+
+    @staticmethod
+    def _copy_temp_verts_to_target(
+        target_bm: bmesh.types.BMesh,
+        temp_bm: bmesh.types.BMesh,
+        dvert_lay: bmesh.types.BMLayerItem[bmesh.types.BMDeformVert] | None,
+        src_dvert_lay: bmesh.types.BMLayerItem[bmesh.types.BMDeformVert] | None,
+        vg_map: dict[int, int],
+    ) -> dict[bmesh.types.BMVert, bmesh.types.BMVert]:
+        """Copies transformed vertices and remapped skeletal weights into target_bm."""
+        vert_map: dict[bmesh.types.BMVert, bmesh.types.BMVert] = {}
+        for v in temp_bm.verts:
+            new_v = target_bm.verts.new((v.co.x, v.co.y, v.co.z))
+            new_v.normal = v.normal
+            vert_map[v] = new_v
+
+            if dvert_lay is not None and src_dvert_lay is not None:
+                dvert = v[src_dvert_lay]
+                target_dvert = cast(MutableDeformVertProtocol, new_v[dvert_lay])
+                for old_vg_idx, weight in dvert.items():
+                    if old_vg_idx in vg_map:
+                        target_dvert[vg_map[old_vg_idx]] = weight
+
+        target_bm.verts.ensure_lookup_table()
+        return vert_map
+
+    @staticmethod
+    def _copy_temp_faces_to_target(
+        target_bm: bmesh.types.BMesh,
+        temp_bm: bmesh.types.BMesh,
+        vert_map: dict[bmesh.types.BMVert, bmesh.types.BMVert],
+        mat_remap: dict[int, int],
+        obj_name: str,
+        output_obj_name: str,
+    ) -> None:
+        """Copies faces, remapped material indices, and UV channels into target_bm."""
+        target_uv_layers = [
+            (src_uv, target_bm.loops.layers.uv.get(src_uv.name) or target_bm.loops.layers.uv.new(src_uv.name))
+            for src_uv in temp_bm.loops.layers.uv.values()
+        ]
+
+        skipped_face_count = 0
+        for f in temp_bm.faces:
+            new_verts = [vert_map[v] for v in f.verts]
+            try:
+                new_f = target_bm.faces.new(new_verts)
+            except ValueError as exc:
+                skipped_face_count += 1
+                logger.debug("Merged mesh face addition skipped: %s", exc)
+                continue
+            new_f.material_index = mat_remap.get(f.material_index, 0)
+            for src_uv, tgt_uv in target_uv_layers:
+                for l_old, l_new in zip(f.loops, new_f.loops, strict=False):
+                    l_new[tgt_uv].uv = l_old[src_uv].uv
+
+        if skipped_face_count > 0:
+            logger.info(
+                "Skipped %d degenerate or duplicate face(s) while merging '%s' into '%s'",
+                skipped_face_count,
+                obj_name,
+                output_obj_name,
+            )
+
+    @classmethod
+    def _append_single_mesh_to_bmesh(
+        cls,
+        target_bm: bmesh.types.BMesh,
+        obj: bpy.types.Object,
+        output_obj_name: str,
+        armature_obj: bpy.types.Object | None,
+        m_pivot_inv: Matrix | None,
+        dvert_lay: bmesh.types.BMLayerItem[bmesh.types.BMDeformVert] | None,
+        mat_to_global_idx: dict[bpy.types.Material | None, int],
+        global_group_names: list[str],
+    ) -> None:
+        """Evaluates, transforms into pivot space, and appends one source object into target_bm."""
+        eval_mesh = None
+        eval_obj = None
+        if ModifierManager.has_unapplied_modifiers(obj):
+            eval_mesh, eval_obj = ModifierManager.get_evaluated_mesh(obj, preserve_armature=True)
+
+        src_mesh = cast("bpy.types.Mesh", eval_mesh if eval_mesh else obj.data)
+        temp_bm = bmesh.new()
+        try:
+            temp_bm.from_mesh(src_mesh)
+            if armature_obj and obj.parent_type == "BONE" and obj.parent_bone:
+                m_world = (
+                    get_rest_world_matrix_for_static(obj, armature_obj, obj.parent_bone) or obj.matrix_world.copy()
+                )
+            else:
+                m_world = obj.matrix_world.copy()
+
+            m_transform = cast("Matrix", m_pivot_inv) @ cast("Matrix", m_world) if (m_pivot_inv and Matrix) else m_world
+            temp_bm.transform(m_transform)
+
+            if Matrix:
+                try:
+                    m_normal = m_transform.to_3x3().inverted().transposed()
+                    for v in temp_bm.verts:
+                        v.normal = (m_normal @ v.normal).normalized()
+                except (ValueError, AttributeError, RuntimeError) as exc:
+                    logger.error("Normal transformation failed during mesh merge for '%s': %s", obj.name, exc)
+                    raise CollectionHierarchyError(
+                        f"Failed transforming normals for '{obj.name}' during mesh merge: {exc}"
+                    ) from exc
+
+            mat_remap = {idx: mat_to_global_idx.get(slot.material, 0) for idx, slot in enumerate(obj.material_slots)}
+            src_dvert_lay = temp_bm.verts.layers.deform.active
+            if src_dvert_lay is None and len(temp_bm.verts.layers.deform) > 0:
+                src_dvert_lay = temp_bm.verts.layers.deform[0]
+            vg_map = {
+                vg.index: global_group_names.index(vg.name) for vg in obj.vertex_groups if vg.name in global_group_names
+            }
+
+            vert_map = cls._copy_temp_verts_to_target(target_bm, temp_bm, dvert_lay, src_dvert_lay, vg_map)
+            cls._copy_temp_faces_to_target(target_bm, temp_bm, vert_map, mat_remap, obj.name, output_obj_name)
+        finally:
+            temp_bm.free()
+            if eval_obj is not None:
+                eval_obj.to_mesh_clear()
+
+    @staticmethod
+    def _attach_merged_object_transform(
+        merged_obj: bpy.types.Object,
+        armature_obj: bpy.types.Object | None,
+        pivot_obj: bpy.types.Object | None,
+    ) -> None:
+        """Parents merged_obj to armature_obj or pivot_obj and synchronizes its world transform."""
+        if armature_obj:
+            merged_obj.parent = armature_obj
+            arm_mod = cast("bpy.types.ArmatureModifier", merged_obj.modifiers.new(name="Armature", type="ARMATURE"))
+            arm_mod.object = armature_obj
+            if pivot_obj and pivot_obj.matrix_world is not None:
+                merged_obj.matrix_world = pivot_obj.matrix_world.copy()
+            else:
+                merged_obj.matrix_world = armature_obj.matrix_world.copy()
+        elif pivot_obj and pivot_obj.matrix_world is not None:
+            merged_obj.parent = pivot_obj
+            if Matrix:
+                merged_obj.matrix_parent_inverse = Matrix.Identity(4)
+            merged_obj.matrix_world = pivot_obj.matrix_world.copy()
+
+    @classmethod
     def consolidate_and_merge_meshes(
+        cls,
         mesh_objs: list[bpy.types.Object],
         output_obj_name: str,
         armature_obj: bpy.types.Object | None = None,
@@ -104,30 +269,11 @@ class MeshMergeEngine:
             logger.error("Explicit blend_data required to create merged mesh '%s'", output_obj_name)
             return None
 
-        # Filter to valid mesh objects
         valid_objs = [obj for obj in mesh_objs if obj and obj.type == "MESH" and obj.data]
         if not valid_objs:
             return None
 
-        # 1. Build Global Unified Material Palette
-        global_materials: list[bpy.types.Material | None] = []
-        mat_to_global_idx: dict[bpy.types.Material | None, int] = {}
-
-        for obj in valid_objs:
-            for slot in obj.material_slots:
-                mat = slot.material
-                if mat and mat not in mat_to_global_idx:
-                    mat_to_global_idx[mat] = len(global_materials)
-                    global_materials.append(mat)
-
-        # 2. Build Global Unified Vertex Group Palette
-        global_group_names: list[str] = []
-        for obj in valid_objs:
-            for vg in obj.vertex_groups:
-                if vg.name not in global_group_names:
-                    global_group_names.append(vg.name)
-
-        # 3. Compute Pivot Space Inversion if Pivot Object exists
+        global_materials, mat_to_global_idx, global_group_names = cls._build_unified_palettes(valid_objs)
         m_pivot_inv = Matrix.Identity(4) if Matrix else None
         if pivot_obj and Matrix:
             try:
@@ -135,152 +281,32 @@ class MeshMergeEngine:
             except (ValueError, AttributeError, ReferenceError):
                 m_pivot_inv = Matrix.Identity(4)
 
-        # 4. Construct Merged BMesh
         target_bm = bmesh.new()
         try:
             dvert_lay = target_bm.verts.layers.deform.verify() if global_group_names else None
-
             for obj in valid_objs:
-                eval_mesh = None
-                eval_obj = None
-                if ModifierManager.has_unapplied_modifiers(obj):
-                    eval_mesh, eval_obj = ModifierManager.get_evaluated_mesh(obj, preserve_armature=True)
+                cls._append_single_mesh_to_bmesh(
+                    target_bm,
+                    obj,
+                    output_obj_name,
+                    armature_obj,
+                    m_pivot_inv,
+                    dvert_lay,
+                    mat_to_global_idx,
+                    global_group_names,
+                )
 
-                src_mesh = cast("bpy.types.Mesh", eval_mesh if eval_mesh else obj.data)
-                temp_bm = bmesh.new()
-                try:
-                    temp_bm.from_mesh(src_mesh)
-
-                    # Determine world transformation matrix (respecting Rest Pose if parented to bone)
-                    if armature_obj and obj.parent_type == "BONE" and obj.parent_bone:
-                        m_world = (
-                            get_rest_world_matrix_for_static(obj, armature_obj, obj.parent_bone)
-                            or obj.matrix_world.copy()
-                        )
-                    else:
-                        m_world = obj.matrix_world.copy()
-
-                    # Transform matrix: LocalPivotSpaceMerge
-                    if m_pivot_inv and Matrix:
-                        m_transform = cast("Matrix", m_pivot_inv) @ cast("Matrix", m_world)
-                    else:
-                        m_transform = m_world
-
-                    temp_bm.transform(m_transform)
-
-                    # Normal Matrix: Transpose of Inverted 3x3 for non-uniform scale safety
-                    if Matrix:
-                        try:
-                            m_normal = m_transform.to_3x3().inverted().transposed()
-                            for v in temp_bm.verts:
-                                v.normal = (m_normal @ v.normal).normalized()
-                        except (ValueError, AttributeError, RuntimeError) as exc:
-                            logger.error("Normal transformation failed during mesh merge for '%s': %s", obj.name, exc)
-                            raise CollectionHierarchyError(
-                                f"Failed transforming normals for '{obj.name}' during mesh merge: {exc}"
-                            ) from exc
-
-                    # Remap Material Indices
-                    obj_mats = [slot.material for slot in obj.material_slots]
-                    mat_remap: dict[int, int] = {}
-                    for idx, mat in enumerate(obj_mats):
-                        mat_remap[idx] = mat_to_global_idx.get(mat, 0)
-
-                    # Vertex Group Deform Layer Remap
-                    src_dvert_lay = temp_bm.verts.layers.deform.active
-                    if src_dvert_lay is None and len(temp_bm.verts.layers.deform) > 0:
-                        src_dvert_lay = temp_bm.verts.layers.deform[0]
-                    vg_map: dict[int, int] = {}
-                    for vg in obj.vertex_groups:
-                        if vg.name in global_group_names:
-                            vg_map[vg.index] = global_group_names.index(vg.name)
-
-                    # Append verts into target BMesh
-                    vert_map: dict[bmesh.types.BMVert, bmesh.types.BMVert] = {}
-                    for v in temp_bm.verts:
-                        new_v = target_bm.verts.new((v.co.x, v.co.y, v.co.z))
-                        new_v.normal = v.normal
-                        vert_map[v] = new_v
-
-                        # Transfer deform weights
-                        if dvert_lay and src_dvert_lay:
-                            dvert = v[src_dvert_lay]
-                            target_dvert = new_v[dvert_lay]
-                            for old_vg_idx, weight in dvert.items():
-                                if old_vg_idx in vg_map:
-                                    target_dvert[vg_map[old_vg_idx]] = weight
-
-                    target_bm.verts.ensure_lookup_table()
-
-                    # Copy UV Layers
-                    temp_uv_layers = list(temp_bm.loops.layers.uv.values())
-                    target_uv_layers = []
-                    for src_uv in temp_uv_layers:
-                        target_uv = target_bm.loops.layers.uv.get(src_uv.name) or target_bm.loops.layers.uv.new(
-                            src_uv.name
-                        )
-                        target_uv_layers.append((src_uv, target_uv))
-
-                    # Append faces with UVs
-                    skipped_face_count = 0
-                    for f in temp_bm.faces:
-                        new_verts = [vert_map[v] for v in f.verts]
-                        try:
-                            new_f = target_bm.faces.new(new_verts)
-                            new_f.material_index = mat_remap.get(f.material_index, 0)
-                            for src_uv, tgt_uv in target_uv_layers:
-                                for l_old, l_new in zip(f.loops, new_f.loops, strict=False):
-                                    l_new[tgt_uv].uv = l_old[src_uv].uv
-                        except ValueError as exc:
-                            # Skip degenerate or duplicate faces
-                            skipped_face_count += 1
-                            logger.debug("Merged mesh face addition skipped: %s", exc)
-
-                    if skipped_face_count > 0:
-                        logger.info(
-                            "Skipped %d degenerate or duplicate face(s) while merging '%s' into '%s'",
-                            skipped_face_count,
-                            obj.name,
-                            output_obj_name,
-                        )
-
-                finally:
-                    temp_bm.free()
-                    if eval_obj is not None:
-                        eval_obj.to_mesh_clear()
-
-            # Build merged target mesh datablock
             merged_mesh = blend_data.meshes.new(f"{output_obj_name}_Mesh")
             target_bm.to_mesh(merged_mesh)
             merged_mesh.update()
-
         finally:
             target_bm.free()
 
         merged_obj = blend_data.objects.new(output_obj_name, merged_mesh)
-
-        # Assign unified material slots
         for mat in global_materials:
             merged_mesh.materials.append(mat)
-
-        # Create unified vertex groups
         for gname in global_group_names:
             merged_obj.vertex_groups.new(name=gname)
 
-        # Re-attach to Armature if skinned
-        if armature_obj:
-            merged_obj.parent = armature_obj
-            arm_mod = cast("bpy.types.ArmatureModifier", merged_obj.modifiers.new(name="Armature", type="ARMATURE"))
-            arm_mod.object = armature_obj
-            if pivot_obj and pivot_obj.matrix_world is not None:
-                merged_obj.matrix_world = pivot_obj.matrix_world.copy()
-            else:
-                merged_obj.matrix_world = armature_obj.matrix_world.copy()
-
-        elif pivot_obj and pivot_obj.matrix_world is not None:
-            merged_obj.parent = pivot_obj
-            if Matrix:
-                merged_obj.matrix_parent_inverse = Matrix.Identity(4)
-            merged_obj.matrix_world = pivot_obj.matrix_world.copy()
-
+        cls._attach_merged_object_transform(merged_obj, armature_obj, pivot_obj)
         return merged_obj
