@@ -39,6 +39,15 @@ jobs:
       - name: Run CI Parity Gate (Deps, Ruff, Pyright, Audit, Pytest with Coverage)
         run: python scripts/verify_ci.py --skip-blender
 
+      - name: Upload Host Coverage Artifact
+        if: matrix.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-host
+          path: .coverage
+          include-hidden-files: true
+          if-no-files-found: error
+
   blender-tests:
     name: In-Blender Integration Tests (Headless Blender)
     runs-on: ubuntu-latest
@@ -98,4 +107,49 @@ jobs:
         env:
           BLENDER_PATH: /opt/blender/blender
         run: python scripts/run_blender_tests.py --coverage
+
+      - name: Upload In-Blender Coverage Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-in-blender
+          path: .coverage.in_blender
+          include-hidden-files: true
+          if-no-files-found: error
+
+  coverage-gate:
+    name: Unified Dual-Runtime Coverage Gate (>= 81%)
+    needs: [lint-and-typecheck, blender-tests]
+    runs-on: ubuntu-latest
+    env:
+      PYTHONPATH: .
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install Coverage Tool
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install coverage
+
+      - name: Download Host Coverage Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: coverage-host
+          path: .
+
+      - name: Download In-Blender Coverage Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: coverage-in-blender
+          path: .
+
+      - name: Merge Coverage & Enforce Unified Threshold
+        run: python scripts/verify_ci.py --merge-coverage-only
 

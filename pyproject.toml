@@ -71,6 +71,7 @@ reportGeneralTypeIssues = true
 source = ["core", "exporters", "ui"]
 omit = ["tests/*", "scripts/*"]
 branch = true
+relative_files = true
 
 [tool.coverage.report]
 show_missing = true

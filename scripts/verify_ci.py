@@ -6,6 +6,7 @@ linters, formatters, and full dual-runtime test suite (Pytest + Headless Blender
 
 from __future__ import annotations
 
+import argparse
 import glob
 import os
 import re
@@ -58,9 +59,9 @@ def check_dependency_parity() -> bool:
     return True
 
 
-def run_command(cmd: list[str], desc: str) -> bool:
+def run_command(cmd: list[str], desc: str, *, cwd: str | None = None) -> bool:
     print(f"\n[INFO] Verifying: {desc}...")
-    res = subprocess.run(cmd, text=True)
+    res = subprocess.run(cmd, text=True, cwd=cwd)
     if res.returncode != 0:
         print(f"[FAIL] {desc} exited with code {res.returncode}")
         return False
@@ -73,8 +74,11 @@ def merge_dual_runtime_coverage(repo_root: str) -> bool:
     primary_cov = os.path.join(repo_root, ".coverage")
     blender_cov = os.path.join(repo_root, ".coverage.in_blender")
 
+    if not os.path.isfile(primary_cov):
+        print(f"[ERROR] Host coverage artifact not found: {primary_cov}")
+        return False
     if not os.path.isfile(blender_cov):
-        print("[INFO] No in-Blender coverage artifact found to merge.")
+        print(f"[ERROR] In-Blender coverage artifact not found: {blender_cov}")
         return False
 
     try:
@@ -96,18 +100,70 @@ def merge_dual_runtime_coverage(repo_root: str) -> bool:
         print(f"[PASS] Merged in-Blender coverage into unified report database: {primary_cov}")
         return True
     except Exception as exc:
-        print(f"[WARN] Failed to merge in-Blender coverage: {exc}")
+        print(f"[ERROR] Failed to merge in-Blender coverage: {exc}")
         return False
 
 
-def main() -> int:
+def _run_merge_coverage_gate(repo_root: str, *, fail_under: int = 81) -> int:
+    """Merges host and in-Blender coverage artifacts and enforces the unified coverage floor."""
+    if not merge_dual_runtime_coverage(repo_root):
+        return 1
+    report_cmd = [sys.executable, "-m", "coverage", "report", f"--fail-under={fail_under}"]
+    if not run_command(
+        report_cmd,
+        f"Unified Dual-Runtime Coverage Gate (Target: >= {fail_under}%)",
+        cwd=repo_root,
+    ):
+        return 1
+    return 0
+
+
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="OmniMesh CI & Pre-Commit Parity Gate")
+    parser.add_argument(
+        "--require-blender",
+        action="store_true",
+        help="Fail if the local Blender executable cannot be located.",
+    )
+    parser.add_argument(
+        "--skip-blender",
+        action="store_true",
+        help="Skip the in-Blender integration test suite.",
+    )
+    parser.add_argument(
+        "--merge-coverage-only",
+        action="store_true",
+        help="Merge existing .coverage and .coverage.in_blender artifacts and enforce the unified coverage floor.",
+    )
+    parser.add_argument(
+        "--fail-under",
+        type=int,
+        default=81,
+        help="Minimum unified dual-runtime coverage percentage (default: 81).",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None, *, repo_root_override: str | None = None) -> int:
+    args = _parse_args(argv)
+    repo_root = repo_root_override or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+    if args.merge_coverage_only:
+        print("=" * 60)
+        print("OmniMesh Unified Dual-Runtime Coverage Gate")
+        print("=" * 60)
+        rc = _run_merge_coverage_gate(repo_root, fail_under=args.fail_under)
+        if rc == 0:
+            print("\n" + "=" * 60)
+            print("UNIFIED COVERAGE GATE PASSED!")
+            print("=" * 60)
+        return rc
+
     print("=" * 60)
     print("OmniMesh Pre-Commit Quality & CI Parity Gate")
     print("=" * 60)
 
-    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-    # 1. Clean stale coverage artifacts
+    # 1. Clean stale coverage artifacts (only for full runs, never before --merge-coverage-only)
     for f in glob.glob(os.path.join(repo_root, ".coverage*")):
         try:
             os.remove(f)
@@ -117,18 +173,22 @@ def main() -> int:
     if not check_dependency_parity():
         return 1
 
-    if not run_command([sys.executable, "-m", "ruff", "check", "."], "Ruff Linter"):
+    if not run_command([sys.executable, "-m", "ruff", "check", "."], "Ruff Linter", cwd=repo_root):
         return 1
 
-    if not run_command([sys.executable, "-m", "ruff", "format", "--check", "."], "Ruff Formatter Check"):
+    if not run_command([sys.executable, "-m", "ruff", "format", "--check", "."], "Ruff Formatter Check", cwd=repo_root):
         return 1
 
-    if not run_command([sys.executable, "-m", "pyright", "."], "Pyright Static Type Checker"):
+    if not run_command([sys.executable, "-m", "pyright", "."], "Pyright Static Type Checker", cwd=repo_root):
         return 1
 
     audit_script = os.path.join(os.path.dirname(__file__), "audit_architecture.py")
     if os.path.exists(audit_script):
-        if not run_command([sys.executable, audit_script, "--strict"], "Architecture & Invariant Compliance Audit"):
+        if not run_command(
+            [sys.executable, audit_script, "--strict"],
+            "Architecture & Invariant Compliance Audit",
+            cwd=repo_root,
+        ):
             return 1
 
     pytest_cmd = [
@@ -141,12 +201,12 @@ def main() -> int:
         "--cov-report=term-missing",
         "-v",
     ]
-    if not run_command(pytest_cmd, "Pytest Test Suite with Coverage"):
+    if not run_command(pytest_cmd, "Pytest Test Suite with Coverage", cwd=repo_root):
         return 1
 
     # In-Blender integration test suite check
-    require_blender = "--require-blender" in sys.argv
-    skip_blender = "--skip-blender" in sys.argv
+    require_blender = args.require_blender
+    skip_blender = args.skip_blender
 
     try:
         try:
@@ -163,7 +223,11 @@ def main() -> int:
         print("\n[SKIP] In-Blender integration tests skipped (--skip-blender).")
     elif blender_bin:
         blender_test_script = os.path.join(os.path.dirname(__file__), "run_blender_tests.py")
-        if not run_command([sys.executable, blender_test_script, "--coverage"], "In-Blender Integration Test Suite"):
+        if not run_command(
+            [sys.executable, blender_test_script, "--coverage"],
+            "In-Blender Integration Test Suite",
+            cwd=repo_root,
+        ):
             return 1
         blender_tested = True
     elif require_blender:
@@ -172,13 +236,10 @@ def main() -> int:
     else:
         print("\n[SKIP] Blender executable not detected. Skipping in-Blender integration tests.")
 
-    # 3. Dual-runtime coverage evaluation & ratcheting
+    # 3. Dual-runtime coverage evaluation & ratcheting (fail-closed when Blender suite ran)
     if blender_tested:
-        merged = merge_dual_runtime_coverage(repo_root)
-        if merged:
-            report_cmd = [sys.executable, "-m", "coverage", "report", "--fail-under=81"]
-            if not run_command(report_cmd, "Unified Dual-Runtime Coverage Gate (Target: >= 81%)"):
-                return 1
+        if _run_merge_coverage_gate(repo_root, fail_under=args.fail_under) != 0:
+            return 1
 
     print("\n" + "=" * 60)
     print("ALL GATES PASSED DETERMINISTICALLY! Ready for Commit & Push.")
