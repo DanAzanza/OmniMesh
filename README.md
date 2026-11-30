@@ -10,7 +10,7 @@
 
 **OmniMesh** is an open-source 3D mesh optimization and engine-export pipeline for **Blender 5.0+**.
 
-It bridges the gap between raw, multi-million-polygon photogrammetry, CAD, sculpted heroes, or kitbash models and ready-to-ship game assets. Instead of running destructive decimation scripts or paying thousands of dollars for proprietary external software, OmniMesh provides a seamless, non-destructive 5-step pipeline directly inside Blender targeting **Unreal Engine 5 (5.4+)**, **Unity 6 (6000.x LTS)**, and **Microsoft Flight Simulator 2024**.
+It bridges the gap between raw, multi-million-polygon photogrammetry, CAD, sculpted heroes, or kitbash models and ready-to-ship game assets. Instead of running destructive decimation scripts or paying thousands of dollars for proprietary external software, OmniMesh provides a seamless, non-destructive 4-tab pipeline directly inside Blender targeting **Unreal Engine 5 (5.4+)**, **Unity 6 (6000.x LTS)**, and **Microsoft Flight Simulator 2024**.
 
 ---
 
@@ -92,47 +92,39 @@ Unlike traditional Blender add-ons that force artists to manually select objects
 
 ---
 
-## 🔄 The 5-Step Production Pipeline
+## 🔄 The 4-Tab Unified Pipeline
 
-OmniMesh organizes your asset pipeline into five sequential, ergonomic N-Panel tabs:
+OmniMesh organizes your asset pipeline into four sequential, ergonomic tabs inside a single unified N-Panel (`OMNIMESH_PT_main`):
 
 ```mermaid
 graph LR
-    A["1. Import<br/>PBR Auto-Matching"] --> B["2. Add<br/>Vehicle & Helpers"]
-    B --> C["3. Modify<br/>Sanitize & Physics"]
-    C --> D["4. LODs<br/>SSE & Live Sim"]
-    D --> E["5. Engine Export<br/>Packages & Shaders"]
+    A["1. Import<br/>Engine Projects & PBR"] --> B["2. Modify<br/>Cleanup, Physics & Config"]
+    B --> C["3. LODs<br/>SSE, Cards & Live Sim"]
+    C --> D["4. Export<br/>Packages & Shaders"]
 ```
 
-### 1. 📥 Import (PBR Texture Auto-Matcher)
-* **Zero-Setup Texturing**: Drop an asset folder into Blender. OmniMesh automatically inspects image filenames, resolves color spaces (sRGB vs. Non-Color), and wires up complete Principled BSDF shader networks.
-* **Smart Channel Demuxing**: Unpacks or repacks metallic, roughness, and ambient occlusion channels. Automatically handles DirectX (-Y) to OpenGL (+Y) normal map conversion.
-* **Engine Presets**: Shipped with battle-tested presets for UE5, Unity HDRP/URP, and MSFS 2024 COMP.
+### 1. 📥 Import (Engine Project & PBR Texture Set Importer)
+* **Engine Project Import**: One-click package ingestion (`MSFS 2024 / 2020`) importing multi-LOD glTF hierarchies (exterior, interior, and variants), spatial markers, lights, cameras, and attachments with automatic texture relinking.
+* **PBR Texture Set Import**: Drop a texture folder into Blender; OmniMesh inspects filenames, resolves color spaces (`sRGB` vs. `Non-Color`), demuxes/repacks ORM/MaskMap/COMP channels, handles DirectX (`-Y`) to OpenGL (`+Y`) normal conversion, and wires Principled BSDF shader networks.
 
-### 2. ➕ Add (Vehicle & Asset Config Helpers)
-* **Preset Config Spawner**: Spawns spatial markers, lights, cameras, exits, engines, and interaction volumes scaled to asset geometry bounds.
-* **Geometry Helpers**: Vertex snapping, L/R marker mirroring, scrape-point generation, landing gear alignment, and camera/attachment helpers.
+### 2. 🛡️ Modify (Cleanup, Chunking, Physics, Impostors & Configurator)
+* **Mesh Sanitization & Interior Removal**: Eliminates zero-length edges, zero-area faces, duplicate faces, and non-manifold bowties, and supports interior face culling (`LOD_OT_cull_interior_faces`) and slender/sub-pixel feature culling ($t = 4V/A$).
+* **Material Cleanup**: AST-hashes shader node networks to merge duplicate material slots (`.001`, `.002`), strip orphaned nodes, consolidate micro-slots, and repair missing textures.
+* **Spatial Chunking & Voxel Reconstruction**: Slices large assets into seam-locked 2.5D grid or adaptive poly clusters (`Partition & Chunk LOD0`) and supports voxel reconstruction cleanup.
+* **Physics Colliders & Impostors**: Generates Automatic Convex Decomposition (`ACD / UCX`) collision hulls with vertex-budget clamping, plus 8-way and octahedral billboard impostors with tangent-space normals and morphological gutter dilation.
+* **Interaction Triggers & Vehicle/Asset Configurator**: Spawns scaled spatial markers, lights, cameras, exits, engines, clickspots/trigger volumes, and vehicle/MSFS `.cfg` helpers directly into `{AssetName}_Config`.
 
-### 3. 🛡️ Modify (Sanitize, Repair & Physics Colliders)
-* **Base Mesh Sanitization**: Eliminates zero-length edges, zero-area faces, duplicate faces, and resolves non-manifold bowties without ruining geometry.
-* **Material AST Deduplication**: Hashes shader node networks to eliminate identical duplicate material slots (`.001`, `.002`) and strips orphaned nodes.
-* **Automatic Convex Decomposition (ACD)**: Generates hierarchical physics collision hulls with SVD splitting planes, zero-volume planar extrusion guards, and PhysX/Jolt vertex budget clamping (e.g. 64 verts max).
-* **Slender & Sub-Pixel Feature Culling**: Evaluates curved wires, antennas, and railings via invariant hydraulic calipers ($t = 4V/A$) to cull sub-pixel noise without degrading silhouettes.
+### 3. 📐 LODs (Perceptual SSE, Compact Cards & Live Testing)
+* **Perceptual SSE LOD Generation**: Computes decimation tolerances from viewport pixel resolution and viewing distance via Visual Stability ($\tau_{\text{sse}}$)—not arbitrary reduction percentages—while preserving custom split normals, UV seams, and GPU-clamped skeletal rigs (4 or 8 weights with recursive leaf-bone pruning).
+* **Compact Collapsible LOD Cards**: Displays per-tier triangle counts, material slot counts, sync state (`Source`, `Planned`, `Baked`, `Out of Sync`), and expandable per-tier triangle % / screen-size sliders.
+* **Side-by-Side Preview & Live Testing**: Includes a 25 Hz Live Viewport Simulator, a Virtual Distance scrubber, and X-axis Side-by-Side LOD layout inspection.
 
-### 4. 📐 LODs (Perceptual SSE & Live Simulation)
-* **Screen-Space Error (SSE)**: Decimation tolerances are computed from viewport pixel resolution and viewing distance—not arbitrary reduction percentages.
-* **Split Normal & UV Shield**: Preserves CAD bevels, hard-surface custom split normals, and UV seams using non-destructive data transfer and pinning.
-* **Skeletal Rigging Guard**: Clamps GPU bone weights to 4 (glTF/Unity/Mobile) or 8 (UE5), normalizes weights ($\sum w = 1.0$), and recursively prunes micro leaf bones (fingers, facial rigs) on distant LODs.
-* **Octahedral Impostors**: Generates 8-way or full-sphere octahedral billboard cards with tangent-space normal maps and morphological gutter dilation.
-* **Live Viewport Simulator**: 25 Hz non-blocking modal simulation switching active LOD tier visibility dynamically based on camera distance, projected screen %, and the Virtual Distance slider.
-* **Side-by-Side Inspection**: Layout generated LOD tiers side-by-side along the X-axis in the scene to inspect visual parity across tiers.
-
-### 5. 📦 Engine Export & Setup Guides
-* **1-Click Packaging**: Automatically exports game-ready packages (FBX / glTF 2.0 / XML) with correct hierarchies, naming conventions, physics colliders, and channel-packed PBR textures.
-* **Target-Engine Formats & Shader Guides**:
-  * **Unreal Engine 5**: Exports FBX (`SM_` / `SK_`) meshes and `UCX_` collision hulls with packed ORM textures and static UE5 HLSL/Material setup instructions.
-  * **Unity 6**: Exports FBX meshes with URP/HDRP MaskMaps and static Unity octahedral impostor HLSL shader code.
-  * **Microsoft Flight Simulator 2024**: Multi-model glTF export, official SDK-compliant `ModelInfo` XML with `<LOD minSize="...">`, and lossless `.cfg` roundtrip sync.
+### 4. 📦 Export (Multi-Engine Packaging & Batch Export)
+* **Target-Engine Packages**:
+  * **Microsoft Flight Simulator 2024**: Multi-model glTF 2.0 export, SDK-compliant `ModelInfo` XML with `<LOD minSize="...">`, and lossless `.cfg` roundtrip sync.
+  * **Unity 6 LTS**: Exports FBX meshes with URP/HDRP MaskMaps and octahedral impostor HLSL shader code.
+  * **Unreal Engine 5**: Exports skinned (`SK_`) and non-Nanite (`SM_`) FBX meshes, `UCX_` collision hulls, packed ORM textures, HLSL/Material setup instructions, and UE5 Live Bridge support.
+* **Batch Folder Export**: Supports batch package export workflows across asset collections and directories.
 
 ---
 
@@ -210,13 +202,11 @@ Clone or copy the repository into your Blender scripts folder:
 ## 🚀 Quickstart Guide
 
 1. **Collection-First Setup (No Selection Needed)**: Group your asset into a root collection named `{Asset}_LOD0` (e.g. `Vehicle_LOD0`). Any sub-collections inside `{Asset}_LOD0` are automatically treated and exported as separate modular objects. No viewport selection is required!
-2. **Open OmniMesh**: Press `N` in the 3D Viewport to open the sidebar and switch to the **OmniMesh** tab. OmniMesh automatically resolves your active asset collection.
-3. **Step 1 - Import (Optional)**: If you have raw textures, point to the folder and click **"Import PBR Textures"** to auto-wire the shader graph, or import an existing engine project.
-4. **Step 2 - Add (Optional)**: Spawn vehicle/asset markers, cameras, lights, attachments, or interaction volumes using presets and geometry helpers.
-5. **Step 3 - Modify**: Click **"Clean Mesh"** to repair topology and **"Colliders"** to create game-ready physics hulls.
-6. **Step 4 - LODs**: Select your target engine preset (*Unreal Engine 5, Unity 6, MSFS 2024*), choose your target fidelity via **Visual Stability (SSE)**, and click **"Generate All LODs"**.
-7. **Inspect**: Click **"Live Simulator"** to orbit around your asset and watch LOD transitions dynamically, drag the **Virtual Distance** slider, or toggle **Side-by-Side** layout.
-8. **Step 5 - Export**: Set your target export directory and click **"Export"** to generate ready-to-import asset packages and shaders.
+2. **Open OmniMesh**: Press `N` in the 3D Viewport to open the sidebar and switch to the **OmniMesh** tab. Select your target scope from the asset dropdown.
+3. **Tab 1 - Import (Optional)**: Import an existing engine project package (**"Import Model"**) or point to a texture folder and click **"Import PBR Textures"** to auto-wire your shader graph.
+4. **Tab 2 - Modify**: Click **"Clean Mesh"** and **"Clean Materials"** to repair topology and materials, generate **"Colliders"** or **"Impostor"** assets, partition large meshes with **"Partition & Chunk LOD0"**, or spawn markers, clickspots, and vehicle helpers via the **Vehicle & Asset Configurator**.
+5. **Tab 3 - LODs**: Select an LOD preset, tune **Visual Stability (τ_sse)** or expand individual LOD cards, and click **"Generate All LODs"**—then inspect with **"Live Simulator"**, the **Distance (m)** slider, or **"Side-by-Side"** alignment.
+6. **Tab 4 - Export**: Choose your target export preset (*MSFS 2024, Unity 6, Unreal Engine 5*), set your export path, and click **"Export"** to generate ready-to-import engine packages.
 
 ---
 
