@@ -12,6 +12,7 @@ Provides:
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import logging
 import math
 import os
@@ -208,6 +209,175 @@ class ImpostorAtlasBaker:
         _set_cycles_device(scene, "CPU")
         return "CPU", ["CPU"]
 
+    @staticmethod
+    def _collect_mesh_coords(mesh_objs: list[bpy.types.Object]) -> list[Vector]:
+        """Collects world-space bounding-box corners or vertices across target objects."""
+        all_coords: list[Vector] = []
+        for obj in mesh_objs:
+            obj_data = cast("bpy.types.Mesh | None", obj.data)
+            if obj.bound_box:
+                all_coords.extend([obj.matrix_world @ Vector(c) for c in obj.bound_box])
+            elif obj_data and obj_data.vertices:
+                all_coords.extend([obj.matrix_world @ v.co for v in obj_data.vertices])
+        return all_coords or [Vector((-1.0, -1.0, -1.0)), Vector((1.0, 1.0, 1.0))]
+
+    @staticmethod
+    def _keyframe_octahedral_orbit(
+        cam_obj: bpy.types.Object,
+        center: Vector,
+        dist: float,
+        grid_size: int,
+        fn_vec: Callable[[float, float], Vector],
+    ) -> None:
+        """Keyframes camera location and orientation across frames 1..grid_size^2."""
+        total_frames = grid_size * grid_size
+        for frame_idx in range(1, total_frames + 1):
+            col, row = (frame_idx - 1) % grid_size, (frame_idx - 1) // grid_size
+            u, v = (col + 0.5) / float(grid_size), (row + 0.5) / float(grid_size)
+            dir_vec = fn_vec(u, v)
+            cam_obj.location = (
+                Vector((center[0], center[1], center[2])) + Vector((dir_vec[0], dir_vec[1], dir_vec[2])) * dist
+            )
+            right, up, forward = ImpostorMath.compute_camera_basis(dir_vec)
+            basis_rows = (
+                (right.x, right.y, right.z),
+                (up.x, up.y, up.z),
+                (-forward.x, -forward.y, -forward.z),
+            )
+            cam_obj.rotation_euler = Matrix(basis_rows).transposed().to_euler()
+            cam_obj.keyframe_insert(data_path="location", frame=frame_idx)
+            cam_obj.keyframe_insert(data_path="rotation_euler", frame=frame_idx)
+
+    @staticmethod
+    def _render_octahedral_passes(
+        bake_scene: bpy.types.Scene,
+        mesh_objs: list[bpy.types.Object],
+        passes: list[tuple[str, str]],
+        grid_size: int,
+        radius: float,
+        dist: float,
+        target_engine: str,
+        temp_dir: str,
+        context: bpy.types.Context | None,
+        *,
+        blend_data: BlendData,
+    ) -> dict[str, dict[tuple[int, int], np.ndarray]]:
+        """Executes animation renders for each unlit shader harness pass and loads tile arrays."""
+        total_frames = grid_size * grid_size
+        raw_tiles: dict[str, dict[tuple[int, int], np.ndarray]] = {pname: {} for pname, _ in passes}
+        bdata_imgs = blend_data.images if blend_data is not None else None
+
+        for chan_name, harness_layer in passes:
+            saved_materials = apply_override_materials(
+                mesh_objs, harness_layer, target_engine, radius, dist, blend_data
+            )
+            try:
+                chan_prefix = os.path.join(temp_dir, f"{chan_name}_")
+                bake_scene.render.filepath = chan_prefix
+                bake_scene.render.image_settings.file_format = "PNG"
+                bake_scene.render.image_settings.color_mode = "RGBA"
+                _set_bake_view_transform(bake_scene, "Standard" if chan_name == "BaseColor" else "Raw")
+                try:
+                    _render_bake_scene(bake_scene, context, animation=True)
+                except (RuntimeError, ValueError) as render_exc:
+                    raise ImpostorBakeError(
+                        f"Octahedral animation render failed for pass '{chan_name}': {render_exc}"
+                    ) from render_exc
+
+                for frame_idx in range(1, total_frames + 1):
+                    col, row = (frame_idx - 1) % grid_size, (frame_idx - 1) // grid_size
+                    frame_file = f"{chan_prefix}{frame_idx:04d}.png"
+                    loaded_tile = load_rendered_tile_u8(frame_file, bdata_imgs)
+                    if loaded_tile is not None:
+                        raw_tiles[chan_name][(col, row)] = loaded_tile
+            finally:
+                restore_override_materials(saved_materials, blend_data)
+
+        return raw_tiles
+
+    @staticmethod
+    def _compose_octahedral_tiles(
+        raw_tiles: dict[str, dict[tuple[int, int], np.ndarray]],
+        grid_size: int,
+        target_engine: str,
+        dilation_iterations: int,
+    ) -> dict[str, list[tuple[np.ndarray, tuple[int, int]]]]:
+        """Merges Depth into Normal.A and applies opacity-masked dilation to every view tile."""
+        composed_tiles: dict[str, list[tuple[np.ndarray, tuple[int, int]]]] = {
+            "BaseColor": [],
+            "Normal": [],
+            "ORM": [],
+        }
+        total_frames = grid_size * grid_size
+
+        for frame_idx in range(1, total_frames + 1):
+            coord = ((frame_idx - 1) % grid_size, (frame_idx - 1) // grid_size)
+            base_tile = raw_tiles["BaseColor"].get(coord)
+            norm_tile = raw_tiles["Normal"].get(coord)
+            if base_tile is None or norm_tile is None:
+                continue
+
+            depth_tile = raw_tiles["Depth"].get(coord)
+            orm_tile = raw_tiles["ORM"].get(coord)
+            opacity_mask = base_tile[:, :, 3] > 2
+
+            if depth_tile is not None:
+                norm_depth = np.dstack([norm_tile[:, :, :3], depth_tile[:, :, 0]])
+                norm_depth[~opacity_mask, 3] = 255
+            else:
+                norm_depth = norm_tile
+
+            if dilation_iterations > 0:
+                dilate_fn = ImpostorMath.morphological_dilate_channels
+                base_rgb = dilate_fn(base_tile[:, :, :3], opacity_mask, iterations=dilation_iterations)
+                base_proc = np.dstack([base_rgb, base_tile[:, :, 3]])
+                norm_proc = dilate_fn(norm_depth, opacity_mask, iterations=dilation_iterations)
+            else:
+                base_proc, norm_proc = base_tile, norm_depth
+
+            orm_proc = (
+                finalize_orm_tile(orm_tile, opacity_mask, target_engine, dilation_iterations)
+                if orm_tile is not None
+                else np.zeros_like(base_tile)
+            )
+            composed_tiles["BaseColor"].append((base_proc, coord))
+            composed_tiles["Normal"].append((norm_proc, coord))
+            composed_tiles["ORM"].append((orm_proc, coord))
+
+        return composed_tiles
+
+    @staticmethod
+    def _export_ue5_impostor_guide(
+        base_name: str,
+        output_dir: str,
+        grid_size: int,
+        radius: float,
+        center: Vector,
+        mode: str,
+    ) -> str | None:
+        """Writes companion Unreal Engine 5 octahedral setup notes beside baked atlases."""
+        try:
+            try:
+                from ..exporters.shaders.unreal_octahedral import generate_ue5_setup_guide
+            except (ImportError, ValueError):
+                from exporters.shaders.unreal_octahedral import generate_ue5_setup_guide
+
+            center_tup = (float(center.x), float(center.y), float(center.z))
+            guide_text = generate_ue5_setup_guide(
+                base_name=base_name,
+                grid_size=grid_size,
+                sphere_radius=float(radius),
+                sphere_center=center_tup,
+                mode=mode,
+            )
+            guide_path = os.path.join(output_dir, f"README_{base_name}_UE5_SETUP.txt")
+            with open(guide_path, "w", encoding="utf-8") as gf:
+                gf.write(guide_text)
+            return guide_path
+        except (OSError, UnicodeError, ImportError, ValueError) as e:
+            logger.warning("Could not generate UE5 setup guide: %s", e)
+            return None
+
     @classmethod
     def bake_octahedral_animation_atlas(
         cls,
@@ -239,17 +409,7 @@ class ImpostorAtlasBaker:
         output_dir = resolve_impostor_export_dir(output_dir, blend_data=bdata)
         results: dict[str, str] = {}
 
-        all_coords: list[Vector] = []
-        for obj in mesh_objs:
-            obj_data = cast("bpy.types.Mesh | None", obj.data)
-            if obj.bound_box:
-                all_coords.extend([obj.matrix_world @ Vector(c) for c in obj.bound_box])
-            elif obj_data and obj_data.vertices:
-                all_coords.extend([obj.matrix_world @ v.co for v in obj_data.vertices])
-
-        if not all_coords:
-            all_coords = [Vector((-1.0, -1.0, -1.0)), Vector((1.0, 1.0, 1.0))]
-
+        all_coords = cls._collect_mesh_coords(mesh_objs)
         grid_size = normalize_impostor_grid_size(grid_size)
         center, radius, ortho_scale = ImpostorCameraRig.compute_rig_parameters(all_coords)
         tile_res = max(32, atlas_resolution // grid_size)
@@ -269,7 +429,6 @@ class ImpostorAtlasBaker:
                 return {}
 
             cls.configure_cycles_compute_device(bake_scene, context=context)
-
             for obj in mesh_objs:
                 if obj.name not in bake_scene.collection.objects:
                     bake_scene.collection.objects.link(obj)
@@ -280,159 +439,49 @@ class ImpostorAtlasBaker:
             if not cam_obj:
                 raise ImpostorBakeError("Failed to initialize bake camera.")
 
-            # Keyframe camera orbit across frames 1..total_frames
-            for frame_idx in range(1, total_frames + 1):
-                col, row = (frame_idx - 1) % grid_size, (frame_idx - 1) // grid_size
-                u, v = (col + 0.5) / float(grid_size), (row + 0.5) / float(grid_size)
-                dir_vec = fn_vec(u, v)
-                cam_obj.location = (
-                    Vector((center[0], center[1], center[2])) + Vector((dir_vec[0], dir_vec[1], dir_vec[2])) * dist
-                )
-                right, up, forward = ImpostorMath.compute_camera_basis(dir_vec)
-                basis_rows = (
-                    (right.x, right.y, right.z),
-                    (up.x, up.y, up.z),
-                    (-forward.x, -forward.y, -forward.z),
-                )
-                cam_obj.rotation_euler = Matrix(basis_rows).transposed().to_euler()
-                cam_obj.keyframe_insert(data_path="location", frame=frame_idx)
-                cam_obj.keyframe_insert(data_path="rotation_euler", frame=frame_idx)
-
+            cls._keyframe_octahedral_orbit(cam_obj, center, dist, grid_size, fn_vec)
             bake_scene.render.resolution_x, bake_scene.render.resolution_y = tile_res, tile_res
             bake_scene.render.resolution_percentage = 100
             bake_scene.frame_start, bake_scene.frame_end = 1, total_frames
 
-            # 4 Unlit passes: BaseColor, Normal, Depth, ORM
             passes = [("BaseColor", "BASE_COLOR"), ("Normal", "NORMAL"), ("Depth", "DEPTH"), ("ORM", "ORM")]
-            raw_tiles: dict[str, dict[tuple[int, int], np.ndarray]] = {pname: {} for pname, _ in passes}
-
             with tempfile.TemporaryDirectory() as temp_dir:
-                for chan_name, harness_layer in passes:
-                    saved_materials = apply_override_materials(
-                        mesh_objs,
-                        harness_layer,
-                        target_engine,
-                        radius,
-                        dist,
-                        bdata,
-                    )
-
-                    try:
-                        chan_prefix = os.path.join(temp_dir, f"{chan_name}_")
-                        bake_scene.render.filepath = chan_prefix
-                        bake_scene.render.image_settings.file_format, bake_scene.render.image_settings.color_mode = (
-                            "PNG",
-                            "RGBA",
-                        )
-                        _set_bake_view_transform(bake_scene, "Standard" if chan_name == "BaseColor" else "Raw")
-                        try:
-                            _render_bake_scene(bake_scene, context, animation=True)
-                        except (RuntimeError, ValueError) as render_exc:
-                            raise ImpostorBakeError(
-                                f"Octahedral animation render failed for pass '{chan_name}': {render_exc}"
-                            ) from render_exc
-
-                        bdata_imgs = bdata.images if bdata is not None else None
-                        for frame_idx in range(1, total_frames + 1):
-                            col, row = (frame_idx - 1) % grid_size, (frame_idx - 1) // grid_size
-                            frame_file = f"{chan_prefix}{frame_idx:04d}.png"
-                            loaded_tile = load_rendered_tile_u8(frame_file, bdata_imgs)
-                            if loaded_tile is not None:
-                                raw_tiles[chan_name][(col, row)] = loaded_tile
-                    finally:
-                        restore_override_materials(saved_materials, bdata)
-
-                # Process, merge Depth into Normal.A, dilate using BaseColor opacity mask
-                composed_tiles: dict[str, list[tuple[np.ndarray, tuple[int, int]]]] = {
-                    "BaseColor": [],
-                    "Normal": [],
-                    "ORM": [],
-                }
-
-                for frame_idx in range(1, total_frames + 1):
-                    col = (frame_idx - 1) % grid_size
-                    row = (frame_idx - 1) // grid_size
-                    coord = (col, row)
-
-                    base_tile = raw_tiles["BaseColor"].get(coord)
-                    norm_tile = raw_tiles["Normal"].get(coord)
-                    depth_tile = raw_tiles["Depth"].get(coord)
-                    orm_tile = raw_tiles["ORM"].get(coord)
-
-                    if base_tile is None or norm_tile is None:
-                        continue
-
-                    # Mask derived strictly from BaseColor cutout alpha
-                    opacity_mask = base_tile[:, :, 3] > 2
-
-                    # Pack Normal (RGB) + Depth (A)
-                    if depth_tile is not None:
-                        depth_ch = depth_tile[:, :, 0]
-                        norm_depth = np.dstack([norm_tile[:, :, :3], depth_ch])
-                        # Far boundary fallback for empty background
-                        norm_depth[~opacity_mask, 3] = 255
-                    else:
-                        norm_depth = norm_tile
-
-                    if dilation_iterations > 0:
-                        dilate_fn = ImpostorMath.morphological_dilate_channels
-                        base_rgb = dilate_fn(base_tile[:, :, :3], opacity_mask, iterations=dilation_iterations)
-                        base_proc = np.dstack([base_rgb, base_tile[:, :, 3]])
-                        norm_proc = dilate_fn(norm_depth, opacity_mask, iterations=dilation_iterations)
-                    else:
-                        base_proc, norm_proc = base_tile, norm_depth
-
-                    orm_proc = (
-                        finalize_orm_tile(orm_tile, opacity_mask, target_engine, dilation_iterations)
-                        if orm_tile is not None
-                        else np.zeros_like(base_tile)
-                    )
-
-                    composed_tiles["BaseColor"].append((base_proc, coord))
-                    composed_tiles["Normal"].append((norm_proc, coord))
-                    composed_tiles["ORM"].append((orm_proc, coord))
-
-                output_maps = [
-                    ("BaseColor", f"T_{base_name}_Impostor_BaseColor.png"),
-                    ("Normal", f"T_{base_name}_Impostor_Normal.png"),
-                    ("ORM", f"T_{base_name}_Impostor_ORM.png"),
-                ]
-
-                for chan_key, out_fname in output_maps:
-                    atlas_u8 = cls.compose_atlas_array(
-                        composed_tiles[chan_key],
-                        grid_cols=grid_size,
-                        grid_rows=grid_size,
-                        tile_w=tile_res,
-                        tile_h=tile_res,
-                        dilation_iterations=0,
-                    )
-                    out_path = os.path.join(output_dir, out_fname)
-                    write_png_direct(out_path, atlas_u8)
-                    results[chan_key] = out_path
-
-        # Export companion Unreal Engine 5 setup guide
-        if target_engine.upper() in {"UE5", "ALL"}:
-            try:
-                try:
-                    from ..exporters.shaders.unreal_octahedral import generate_ue5_setup_guide
-                except (ImportError, ValueError):
-                    from exporters.shaders.unreal_octahedral import generate_ue5_setup_guide
-
-                center_tup = (float(center.x), float(center.y), float(center.z))
-                guide_text = generate_ue5_setup_guide(
-                    base_name=base_name,
-                    grid_size=grid_size,
-                    sphere_radius=float(radius),
-                    sphere_center=center_tup,
-                    mode=mode,
+                raw_tiles = cls._render_octahedral_passes(
+                    bake_scene,
+                    mesh_objs,
+                    passes,
+                    grid_size,
+                    radius,
+                    dist,
+                    target_engine,
+                    temp_dir,
+                    context,
+                    blend_data=bdata,
                 )
-                guide_path = os.path.join(output_dir, f"README_{base_name}_UE5_SETUP.txt")
-                with open(guide_path, "w", encoding="utf-8") as gf:
-                    gf.write(guide_text)
+
+            composed_tiles = cls._compose_octahedral_tiles(raw_tiles, grid_size, target_engine, dilation_iterations)
+            output_maps = [
+                ("BaseColor", f"T_{base_name}_Impostor_BaseColor.png"),
+                ("Normal", f"T_{base_name}_Impostor_Normal.png"),
+                ("ORM", f"T_{base_name}_Impostor_ORM.png"),
+            ]
+            for chan_key, out_fname in output_maps:
+                atlas_u8 = cls.compose_atlas_array(
+                    composed_tiles[chan_key],
+                    grid_cols=grid_size,
+                    grid_rows=grid_size,
+                    tile_w=tile_res,
+                    tile_h=tile_res,
+                    dilation_iterations=0,
+                )
+                out_path = os.path.join(output_dir, out_fname)
+                write_png_direct(out_path, atlas_u8)
+                results[chan_key] = out_path
+
+        if target_engine.upper() in {"UE5", "ALL"}:
+            guide_path = cls._export_ue5_impostor_guide(base_name, output_dir, grid_size, radius, center, mode)
+            if guide_path:
                 results["UE5_Guide"] = guide_path
-            except (OSError, UnicodeError, ImportError, ValueError) as e:
-                logger.warning("Could not generate UE5 setup guide: %s", e)
 
         results["sphere_radius"] = str(radius)
         results["sphere_center"] = f"{center.x:.4f},{center.y:.4f},{center.z:.4f}"

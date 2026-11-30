@@ -187,6 +187,121 @@ if __name__ == "__main__":
         return lod_group_empty, created_empty, reused_state
 
     @classmethod
+    def _prepare_ue5_lod_group(
+        cls,
+        context: bpy.types.Context,
+        bdata: BlendData | None,
+        clean_name: str,
+        export_objects: list[bpy.types.Object],
+        collider_objects: list[bpy.types.Object],
+        orig_matrices: dict[bpy.types.Object, mathutils.Matrix],
+        prep_warnings: list[str],
+    ) -> tuple[bpy.types.Object | None, bpy.types.Object | None, _ReusedEmptyState | None]:
+        """Acquires and parents static LOD meshes under an FBX LodGroup empty for UE5 export."""
+        vl = context.view_layer
+        lod_group_empty, created_empty, reused_empty_state = cls._acquire_lod_group_empty(
+            context, bdata, clean_name, prep_warnings
+        )
+        if lod_group_empty is None:
+            return None, None, None
+
+        try:
+            if vl is not None:
+                lod_group_empty.hide_set(False, view_layer=vl)
+            lod_group_empty.hide_viewport = False
+        except (RuntimeError, AttributeError) as exc:
+            prep_warnings.append(f"unhide empty: {exc}")
+            logger.debug("Could not unhide lod_group_empty: %s", exc)
+
+        lod_group_empty["fbx_type"] = "LodGroup"
+        if mathutils:
+            lod_group_empty.matrix_world = mathutils.Matrix.Identity(4)
+
+        for obj in export_objects:
+            if obj.parent != lod_group_empty:
+                obj.parent = lod_group_empty
+                if obj in orig_matrices:
+                    obj.matrix_world = orig_matrices[obj]
+
+        for c_obj in collider_objects:
+            if c_obj.parent == lod_group_empty or c_obj.parent is not None:
+                c_obj.parent = None
+                if c_obj in orig_matrices:
+                    c_obj.matrix_world = orig_matrices[c_obj]
+
+        lod_group_empty.select_set(True)
+        for obj in export_objects + collider_objects:
+            obj.select_set(True)
+        if vl and vl.objects is not None:
+            vl.objects.active = lod_group_empty
+
+        return lod_group_empty, created_empty, reused_empty_state
+
+    @staticmethod
+    def _restore_ue5_export_state(
+        bdata_objs: bpy.types.BlendDataObjects | None,
+        orig_parents: dict[bpy.types.Object, bpy.types.Object | None],
+        orig_collider_parents: dict[bpy.types.Object, bpy.types.Object | None],
+        orig_matrices: dict[bpy.types.Object, mathutils.Matrix],
+        created_empty: bpy.types.Object | None,
+        reused_empty_state: _ReusedEmptyState | None,
+        orig_collider_names: dict[bpy.types.Object, str],
+        orig_imp_names: dict[bpy.types.Object, str],
+        cleanup_warnings: list[str],
+    ) -> None:
+        """Restores parent hierarchy, transforms, temporary LODGroup empties, and object names."""
+        for obj, orig_parent in orig_parents.items():
+            try:
+                obj.parent = orig_parent
+                if obj in orig_matrices:
+                    obj.matrix_world = orig_matrices[obj]
+            except (RuntimeError, AttributeError, ReferenceError, TypeError) as exc:
+                cleanup_warnings.append(f"parent restore: {exc}")
+                logger.debug("Restoring object parent failed: %s", exc)
+
+        for c_obj, orig_parent in orig_collider_parents.items():
+            try:
+                c_obj.parent = orig_parent
+                if c_obj in orig_matrices:
+                    c_obj.matrix_world = orig_matrices[c_obj]
+            except (RuntimeError, AttributeError, ReferenceError, TypeError) as exc:
+                cleanup_warnings.append(f"collider parent restore: {exc}")
+                logger.debug("Restoring collider parent failed: %s", exc)
+
+        if created_empty and bdata_objs and created_empty.name in bdata_objs:
+            try:
+                bdata_objs.remove(created_empty, do_unlink=True)
+            except (RuntimeError, AttributeError, ReferenceError, TypeError) as exc:
+                cleanup_warnings.append(f"remove empty: {exc}")
+                logger.debug("Removing temporary LODGroup empty failed: %s", exc)
+        elif reused_empty_state is not None:
+            r_empty = reused_empty_state.empty_obj
+            try:
+                r_empty.hide_viewport = reused_empty_state.hide_viewport
+                if reused_empty_state.had_fbx_type:
+                    r_empty["fbx_type"] = reused_empty_state.orig_fbx_type
+                elif "fbx_type" in r_empty:
+                    del r_empty["fbx_type"]
+                if reused_empty_state.matrix_world is not None:
+                    r_empty.matrix_world = reused_empty_state.matrix_world
+            except (RuntimeError, AttributeError, ReferenceError, TypeError, KeyError) as exc:
+                cleanup_warnings.append(f"restore reused empty: {exc}")
+
+        for c_obj, orig_name in orig_collider_names.items():
+            try:
+                c_obj.name = orig_name
+            except (RuntimeError, AttributeError, ReferenceError, TypeError) as exc:
+                cleanup_warnings.append(f"collider name restore: {exc}")
+                logger.debug("Restoring collider name failed: %s", exc)
+
+        for imp_obj, orig_name in orig_imp_names.items():
+            try:
+                imp_obj.name = orig_name
+            except (RuntimeError, AttributeError, ReferenceError, TypeError) as exc:
+                cleanup_warnings.append(f"impostor name restore: {exc}")
+                logger.debug("Restoring impostor name failed: %s", exc)
+
+    @classmethod
     def export_asset(
         cls,
         context: bpy.types.Context | None,
@@ -214,17 +329,16 @@ if __name__ == "__main__":
         if not payload or not payload.lod_tiers:
             return False, f"No generated LOD objects found for '{asset_name}'"
 
-        prep_warnings: list[str] = []
-        cleanup_warnings: list[str] = []
         export_objects: list[bpy.types.Object] = []
         for tier_idx in sorted(payload.lod_tiers.keys()):
             for obj in payload.lod_tiers[tier_idx]:
                 if obj not in export_objects:
                     export_objects.append(obj)
-
         if not export_objects:
             return False, f"No generated LOD objects found for '{asset_name}'"
 
+        prep_warnings: list[str] = []
+        cleanup_warnings: list[str] = []
         collider_objects = list(payload.collider_objects)
         armature_obj = payload.armature_obj
         all_export_items = export_objects + collider_objects + ([armature_obj] if armature_obj else [])
@@ -245,92 +359,70 @@ if __name__ == "__main__":
         vl = context.view_layer
 
         try:
-            with scoped_object_mode_and_selection(
-                context,
-                prep_warnings,
-                mode_set_fn=bpy.ops.object.mode_set if (bpy and context.mode != "OBJECT") else None,
-                select_all_fn=bpy.ops.object.select_all if bpy else None,
+            with (
+                scoped_object_mode_and_selection(
+                    context,
+                    prep_warnings,
+                    mode_set_fn=bpy.ops.object.mode_set if (bpy and context.mode != "OBJECT") else None,
+                    select_all_fn=bpy.ops.object.select_all if bpy else None,
+                ),
+                scoped_export_visibility(context, all_export_items, warnings=prep_warnings),
             ):
                 try:
-                    with scoped_export_visibility(context, all_export_items, warnings=prep_warnings):
-                        if payload.has_impostor_tier:
-                            imp_tier_idx = max(payload.lod_tiers.keys())
-                            for obj in payload.lod_tiers[imp_tier_idx]:
-                                orig_imp_names[obj] = obj.name
-                                obj.name = f"{clean_name}_LOD{imp_tier_idx}"
+                    if payload.has_impostor_tier:
+                        imp_tier_idx = max(payload.lod_tiers.keys())
+                        for obj in payload.lod_tiers[imp_tier_idx]:
+                            orig_imp_names[obj] = obj.name
+                            obj.name = f"{clean_name}_LOD{imp_tier_idx}"
 
-                        for idx, c_obj in enumerate(collider_objects, start=1):
-                            orig_collider_names[c_obj] = c_obj.name
-                            c_obj.name = f"UCX_{clean_name}_{idx:02d}"
+                    for idx, c_obj in enumerate(collider_objects, start=1):
+                        orig_collider_names[c_obj] = c_obj.name
+                        c_obj.name = f"UCX_{clean_name}_{idx:02d}"
 
-                        bpy.ops.object.select_all(action="DESELECT")
+                    bpy.ops.object.select_all(action="DESELECT")
 
-                        if armature_obj:
-                            armature_obj.select_set(True)
-                            for obj in export_objects + collider_objects:
-                                obj.select_set(True)
-                            if vl and vl.objects is not None:
-                                vl.objects.active = armature_obj
-                        elif is_chunked_asset:
-                            for obj in export_objects + collider_objects:
-                                obj.select_set(True)
-                            if vl and vl.objects is not None:
-                                vl.objects.active = export_objects[0]
-                        else:
-                            lod_group_empty, created_empty, reused_empty_state = cls._acquire_lod_group_empty(
-                                context, bdata, clean_name, prep_warnings
-                            )
-                            if lod_group_empty is None:
-                                return False, f"Could not create or retrieve LODGroup empty for '{clean_name}'."
-
-                            try:
-                                if vl is not None:
-                                    lod_group_empty.hide_set(False, view_layer=vl)
-                                lod_group_empty.hide_viewport = False
-                            except (RuntimeError, AttributeError) as exc:
-                                prep_warnings.append(f"unhide empty: {exc}")
-                                logger.debug("Could not unhide lod_group_empty: %s", exc)
-
-                            lod_group_empty["fbx_type"] = "LodGroup"
-                            if mathutils:
-                                lod_group_empty.matrix_world = mathutils.Matrix.Identity(4)
-
-                            for obj in export_objects:
-                                if obj.parent != lod_group_empty:
-                                    obj.parent = lod_group_empty
-                                    if obj in orig_matrices:
-                                        obj.matrix_world = orig_matrices[obj]
-
-                            for c_obj in collider_objects:
-                                if c_obj.parent == lod_group_empty or c_obj.parent is not None:
-                                    c_obj.parent = None
-                                    if c_obj in orig_matrices:
-                                        c_obj.matrix_world = orig_matrices[c_obj]
-
-                            lod_group_empty.select_set(True)
-                            for obj in export_objects + collider_objects:
-                                obj.select_set(True)
-                            if vl and vl.objects is not None:
-                                vl.objects.active = lod_group_empty
-
-                        fbx_path = os.path.join(export_dir, f"{clean_name}.fbx")
-                        bpy.ops.export_scene.fbx(
-                            filepath=fbx_path,
-                            use_selection=True,
-                            apply_unit_scale=True,
-                            apply_scale_options="FBX_SCALE_ALL",
-                            bake_space_transform=False if (armature_obj or lod_group_empty) else True,
-                            object_types={"ARMATURE", "MESH", "EMPTY"} if armature_obj else {"MESH", "EMPTY"},
-                            mesh_smooth_type="FACE",
-                            add_leaf_bones=False if armature_obj else True,
-                            primary_bone_axis="Y",
-                            secondary_bone_axis="X",
-                            armature_nodetype="NULL",
+                    if armature_obj:
+                        armature_obj.select_set(True)
+                        for obj in export_objects + collider_objects:
+                            obj.select_set(True)
+                        if vl and vl.objects is not None:
+                            vl.objects.active = armature_obj
+                    elif is_chunked_asset:
+                        for obj in export_objects + collider_objects:
+                            obj.select_set(True)
+                        if vl and vl.objects is not None:
+                            vl.objects.active = export_objects[0]
+                    else:
+                        lod_group_empty, created_empty, reused_empty_state = cls._prepare_ue5_lod_group(
+                            context,
+                            bdata,
+                            clean_name,
+                            export_objects,
+                            collider_objects,
+                            orig_matrices,
+                            prep_warnings,
                         )
-                        cls._write_ue5_import_script(
-                            export_dir, clean_name, is_skeletal=bool(armature_obj), warnings=cleanup_warnings
-                        )
-                        return True, f"UE5 FBX package exported to: {fbx_path}"
+                        if lod_group_empty is None:
+                            return False, f"Could not create or retrieve LODGroup empty for '{clean_name}'."
+
+                    fbx_path = os.path.join(export_dir, f"{clean_name}.fbx")
+                    bpy.ops.export_scene.fbx(
+                        filepath=fbx_path,
+                        use_selection=True,
+                        apply_unit_scale=True,
+                        apply_scale_options="FBX_SCALE_ALL",
+                        bake_space_transform=False if (armature_obj or lod_group_empty) else True,
+                        object_types={"ARMATURE", "MESH", "EMPTY"} if armature_obj else {"MESH", "EMPTY"},
+                        mesh_smooth_type="FACE",
+                        add_leaf_bones=False if armature_obj else True,
+                        primary_bone_axis="Y",
+                        secondary_bone_axis="X",
+                        armature_nodetype="NULL",
+                    )
+                    cls._write_ue5_import_script(
+                        export_dir, clean_name, is_skeletal=bool(armature_obj), warnings=cleanup_warnings
+                    )
+                    return True, f"UE5 FBX package exported to: {fbx_path}"
                 except (
                     OmniMeshError,
                     RuntimeError,
@@ -344,55 +436,17 @@ if __name__ == "__main__":
                 ) as e:
                     return False, f"Failed to export UE5 FBX: {str(e)}"
                 finally:
-                    for obj, orig_parent in orig_parents.items():
-                        try:
-                            obj.parent = orig_parent
-                            if obj in orig_matrices:
-                                obj.matrix_world = orig_matrices[obj]
-                        except (RuntimeError, AttributeError, ReferenceError, TypeError) as exc:
-                            cleanup_warnings.append(f"parent restore: {exc}")
-                            logger.debug("Restoring object parent failed: %s", exc)
-                    for c_obj, orig_parent in orig_collider_parents.items():
-                        try:
-                            c_obj.parent = orig_parent
-                            if c_obj in orig_matrices:
-                                c_obj.matrix_world = orig_matrices[c_obj]
-                        except (RuntimeError, AttributeError, ReferenceError, TypeError) as exc:
-                            cleanup_warnings.append(f"collider parent restore: {exc}")
-                            logger.debug("Restoring collider parent failed: %s", exc)
-
-                    if created_empty and bdata_objs and created_empty.name in bdata_objs:
-                        try:
-                            bdata_objs.remove(created_empty, do_unlink=True)
-                        except (RuntimeError, AttributeError, ReferenceError, TypeError) as exc:
-                            cleanup_warnings.append(f"remove empty: {exc}")
-                            logger.debug("Removing temporary LODGroup empty failed: %s", exc)
-                    elif reused_empty_state is not None:
-                        r_empty = reused_empty_state.empty_obj
-                        try:
-                            r_empty.hide_viewport = reused_empty_state.hide_viewport
-                            if reused_empty_state.had_fbx_type:
-                                r_empty["fbx_type"] = reused_empty_state.orig_fbx_type
-                            elif "fbx_type" in r_empty:
-                                del r_empty["fbx_type"]
-                            if reused_empty_state.matrix_world is not None:
-                                r_empty.matrix_world = reused_empty_state.matrix_world
-                        except (RuntimeError, AttributeError, ReferenceError, TypeError, KeyError) as exc:
-                            cleanup_warnings.append(f"restore reused empty: {exc}")
-
-                    for c_obj, orig_name in orig_collider_names.items():
-                        try:
-                            c_obj.name = orig_name
-                        except (RuntimeError, AttributeError, ReferenceError, TypeError) as exc:
-                            cleanup_warnings.append(f"collider name restore: {exc}")
-                            logger.debug("Restoring collider name failed: %s", exc)
-
-                    for imp_obj, orig_name in orig_imp_names.items():
-                        try:
-                            imp_obj.name = orig_name
-                        except (RuntimeError, AttributeError, ReferenceError, TypeError) as exc:
-                            cleanup_warnings.append(f"impostor name restore: {exc}")
-                            logger.debug("Restoring impostor name failed: %s", exc)
+                    cls._restore_ue5_export_state(
+                        bdata_objs,
+                        orig_parents,
+                        orig_collider_parents,
+                        orig_matrices,
+                        created_empty,
+                        reused_empty_state,
+                        orig_collider_names,
+                        orig_imp_names,
+                        cleanup_warnings,
+                    )
         finally:
             if prep_warnings:
                 cleanup_warnings.extend(prep_warnings)

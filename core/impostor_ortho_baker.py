@@ -238,6 +238,103 @@ def finalize_orm_tile(
     return proc
 
 
+def _render_ortho_pass_tiles(
+    *,
+    bake_scene: bpy.types.Scene,
+    mesh_objs: list[bpy.types.Object],
+    face_specs: list[_OrthoFaceSpec],
+    cam_obj: bpy.types.Object,
+    cam_data: bpy.types.Camera,
+    cam_distance: float,
+    max_span: float,
+    target_engine: str,
+    bdata_imgs: bpy.types.BlendDataImages,
+    set_view_transform_fn: Callable[[bpy.types.Scene, str], None],
+    render_still_fn: Callable[[bpy.types.Scene, bpy.types.Context | None], None],
+    context: bpy.types.Context | None,
+    blend_data: BlendData,
+) -> dict[str, list[np.ndarray | None]]:
+    """Renders BaseColor, Normal, and ORM orthographic views across all billboard faces."""
+    passes = [("BaseColor", "BASE_COLOR"), ("Normal", "NORMAL"), ("ORM", "ORM")]
+    raw_tiles: dict[str, list[np.ndarray | None]] = {name: [] for name, _ in passes}
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        for chan_name, harness_layer in passes:
+            set_view_transform_fn(bake_scene, "Standard" if chan_name == "BaseColor" else "Raw")
+            saved_materials = apply_override_materials(
+                mesh_objs, harness_layer, target_engine, max_span * 0.5, cam_distance, blend_data
+            )
+            try:
+                for idx, spec in enumerate(face_specs):
+                    x0, y0, x1, y1 = spec.rect
+                    bake_scene.render.resolution_x = x1 - x0
+                    bake_scene.render.resolution_y = y1 - y0
+                    cam_data.ortho_scale = spec.ortho_scale
+                    cam_obj.location = spec.cam_loc
+                    set_euler_rotation(cam_obj, spec.cam_rot_euler)
+
+                    out_tile_path = os.path.join(temp_dir, f"{chan_name}_face_{idx}.png")
+                    bake_scene.render.filepath = out_tile_path
+                    try:
+                        render_still_fn(bake_scene, context)
+                    except (RuntimeError, ValueError) as exc:
+                        raise ImpostorBakeError(
+                            f"Orthographic Cycles bake failed on pass '{chan_name}' face {idx}: {exc}"
+                        ) from exc
+                    raw_tiles[chan_name].append(load_rendered_tile_u8(out_tile_path, bdata_imgs))
+            finally:
+                restore_override_materials(saved_materials, blend_data)
+
+    return raw_tiles
+
+
+def _composite_ortho_atlases(
+    face_specs: list[_OrthoFaceSpec],
+    raw_tiles: dict[str, list[np.ndarray | None]],
+    res: int,
+    target_engine: str,
+    dilation_iterations: int,
+) -> dict[str, np.ndarray]:
+    """Dilates and composites per-face tiles into BaseColor, Normal, and ORM atlas arrays."""
+    is_unity = target_engine in {"UNITY", "UNITY_6"}
+    atlas_base = np.zeros((res, res, 4), dtype=np.uint8)
+    atlas_norm = np.zeros((res, res, 4), dtype=np.uint8)
+    atlas_norm[:, :, :4] = (128, 128, 255, 255)
+    atlas_orm = np.zeros((res, res, 4), dtype=np.uint8)
+    atlas_orm[:, :, :4] = (0, 255, 0, 128) if is_unity else (255, 128, 0, 255)
+
+    for idx, spec in enumerate(face_specs):
+        base_tile = raw_tiles["BaseColor"][idx]
+        norm_tile = raw_tiles["Normal"][idx]
+        orm_tile = raw_tiles["ORM"][idx]
+        if base_tile is None:
+            continue
+
+        opacity_mask = base_tile[:, :, 3] > 2
+        x0, y0, x1, y1 = spec.rect
+        expected_shape = (y1 - y0, x1 - x0)
+        if base_tile.shape[:2] != expected_shape:
+            continue
+
+        if dilation_iterations > 0:
+            dilate_fn = ImpostorMath.morphological_dilate_channels
+            base_rgb = dilate_fn(base_tile[:, :, :3], opacity_mask, iterations=dilation_iterations)
+            base_tile = np.dstack([base_rgb, base_tile[:, :, 3]])
+            if norm_tile is not None:
+                norm_tile = dilate_fn(norm_tile, opacity_mask, iterations=dilation_iterations)
+
+        atlas_base[y0:y1, x0:x1] = base_tile
+        if norm_tile is not None and norm_tile.shape[:2] == expected_shape:
+            norm_empty = norm_tile[:, :, 3] == 0
+            norm_tile[norm_empty, :3] = (128, 128, 255)
+            norm_tile[:, :, 3] = 255
+            atlas_norm[y0:y1, x0:x1] = norm_tile
+        if orm_tile is not None and orm_tile.shape[:2] == expected_shape:
+            atlas_orm[y0:y1, x0:x1] = finalize_orm_tile(orm_tile, opacity_mask, target_engine, dilation_iterations)
+
+    return {"BaseColor": atlas_base, "Normal": atlas_norm, "ORM": atlas_orm}
+
+
 def bake_ortho_quads_atlas(
     *,
     mesh_objs: list[bpy.types.Object],
@@ -273,16 +370,16 @@ def bake_ortho_quads_atlas(
         if bake_scene is None:
             return {}
 
-        configure_cycles_fn(bake_scene, context)
-        for obj in mesh_objs:
-            if obj.name not in bake_scene.collection.objects:
-                bake_scene.collection.objects.link(obj)
-
         bdata_cams = blend_data.cameras
         bdata_objs = blend_data.objects
         bdata_imgs = blend_data.images
         if bdata_cams is None or bdata_objs is None or bdata_imgs is None:
             return {}
+
+        configure_cycles_fn(bake_scene, context)
+        for obj in mesh_objs:
+            if obj.name not in bake_scene.collection.objects:
+                bake_scene.collection.objects.link(obj)
 
         cam_data = cast("bpy.types.Camera", bdata_cams.new(f"{base_name}_OrthoCamData"))
         cam_data.type = "ORTHO"
@@ -297,77 +394,28 @@ def bake_ortho_quads_atlas(
         bake_scene.render.image_settings.file_format = "PNG"
         bake_scene.render.image_settings.color_mode = "RGBA"
 
-        passes = [("BaseColor", "BASE_COLOR"), ("Normal", "NORMAL"), ("ORM", "ORM")]
-        raw_tiles: dict[str, list[np.ndarray | None]] = {name: [] for name, _ in passes}
-
         try:
-            with tempfile.TemporaryDirectory() as temp_dir:
-                for chan_name, harness_layer in passes:
-                    set_view_transform_fn(bake_scene, "Standard" if chan_name == "BaseColor" else "Raw")
-                    saved_materials = apply_override_materials(
-                        mesh_objs, harness_layer, target_engine, max_span * 0.5, cam_distance, blend_data
-                    )
-                    try:
-                        for idx, spec in enumerate(face_specs):
-                            x0, y0, x1, y1 = spec.rect
-                            bake_scene.render.resolution_x = x1 - x0
-                            bake_scene.render.resolution_y = y1 - y0
-                            cam_data.ortho_scale = spec.ortho_scale
-                            cam_obj.location = spec.cam_loc
-                            set_euler_rotation(cam_obj, spec.cam_rot_euler)
-
-                            out_tile_path = os.path.join(temp_dir, f"{chan_name}_face_{idx}.png")
-                            bake_scene.render.filepath = out_tile_path
-                            try:
-                                render_still_fn(bake_scene, context)
-                            except (RuntimeError, ValueError) as exc:
-                                raise ImpostorBakeError(
-                                    f"Orthographic Cycles bake failed on pass '{chan_name}' face {idx}: {exc}"
-                                ) from exc
-                            raw_tiles[chan_name].append(load_rendered_tile_u8(out_tile_path, bdata_imgs))
-                    finally:
-                        restore_override_materials(saved_materials, blend_data)
+            raw_tiles = _render_ortho_pass_tiles(
+                bake_scene=bake_scene,
+                mesh_objs=mesh_objs,
+                face_specs=face_specs,
+                cam_obj=cam_obj,
+                cam_data=cam_data,
+                cam_distance=cam_distance,
+                max_span=max_span,
+                target_engine=target_engine,
+                bdata_imgs=bdata_imgs,
+                set_view_transform_fn=set_view_transform_fn,
+                render_still_fn=render_still_fn,
+                context=context,
+                blend_data=blend_data,
+            )
         finally:
             bdata_objs.remove(cam_obj, do_unlink=True)
             bdata_cams.remove(cam_data, do_unlink=True)
 
-        is_unity = target_engine in {"UNITY", "UNITY_6"}
-        atlas_base = np.zeros((res, res, 4), dtype=np.uint8)
-        atlas_norm = np.zeros((res, res, 4), dtype=np.uint8)
-        atlas_norm[:, :, :4] = (128, 128, 255, 255)
-        atlas_orm = np.zeros((res, res, 4), dtype=np.uint8)
-        atlas_orm[:, :, :4] = (0, 255, 0, 128) if is_unity else (255, 128, 0, 255)
-
-        for idx, spec in enumerate(face_specs):
-            base_tile = raw_tiles["BaseColor"][idx]
-            norm_tile = raw_tiles["Normal"][idx]
-            orm_tile = raw_tiles["ORM"][idx]
-            if base_tile is None:
-                continue
-
-            opacity_mask = base_tile[:, :, 3] > 2
-            x0, y0, x1, y1 = spec.rect
-            expected_shape = (y1 - y0, x1 - x0)
-            if base_tile.shape[:2] != expected_shape:
-                continue
-
-            if dilation_iterations > 0:
-                dilate_fn = ImpostorMath.morphological_dilate_channels
-                base_rgb = dilate_fn(base_tile[:, :, :3], opacity_mask, iterations=dilation_iterations)
-                base_tile = np.dstack([base_rgb, base_tile[:, :, 3]])
-                if norm_tile is not None:
-                    norm_tile = dilate_fn(norm_tile, opacity_mask, iterations=dilation_iterations)
-
-            atlas_base[y0:y1, x0:x1] = base_tile
-            if norm_tile is not None and norm_tile.shape[:2] == expected_shape:
-                norm_empty = norm_tile[:, :, 3] == 0
-                norm_tile[norm_empty, :3] = (128, 128, 255)
-                norm_tile[:, :, 3] = 255
-                atlas_norm[y0:y1, x0:x1] = norm_tile
-            if orm_tile is not None and orm_tile.shape[:2] == expected_shape:
-                atlas_orm[y0:y1, x0:x1] = finalize_orm_tile(orm_tile, opacity_mask, target_engine, dilation_iterations)
-
-        for chan_key, atlas_arr in (("BaseColor", atlas_base), ("Normal", atlas_norm), ("ORM", atlas_orm)):
+        atlases = _composite_ortho_atlases(face_specs, raw_tiles, res, target_engine, dilation_iterations)
+        for chan_key, atlas_arr in atlases.items():
             out_path = os.path.join(output_dir, f"T_{base_name}_Impostor_{chan_key}.png")
             write_png_direct(out_path, atlas_arr)
             results[chan_key] = out_path
