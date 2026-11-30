@@ -123,7 +123,7 @@ graph LR
 * **Target-Engine Packages**:
   * **Microsoft Flight Simulator 2024**: Multi-model glTF 2.0 export, SDK-compliant `ModelInfo` XML with `<LOD minSize="...">`, and lossless `.cfg` roundtrip sync.
   * **Unity 6 LTS**: Exports FBX meshes with URP/HDRP MaskMaps and octahedral impostor HLSL shader code.
-  * **Unreal Engine 5**: Exports skinned (`SK_`) and non-Nanite (`SM_`) FBX meshes, `UCX_` collision hulls, packed ORM textures, HLSL/Material setup instructions, and UE5 Live Bridge support.
+  * **Unreal Engine 5**: Exports skinned (`SK_`) and non-Nanite (`SM_`) FBX meshes, `UCX_` collision hulls, packed ORM textures, HLSL/Material setup instructions, and an auto-generated UE5 Editor Python import script (`{AssetName}_ue5_import.py`).
 * **Batch Folder Export**: Supports batch package export workflows across asset collections and directories.
 
 ---

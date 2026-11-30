@@ -79,16 +79,17 @@ Commit messages must follow this concise format:
 
 * **Subject Line:**
   * Maximum **50 characters**.
-  * Start with a capital letter.
+  * Prefix with the target component or scope in brackets: `[Core]`, `[Impostor]`, `[Exporters]`, `[UI]`, `[Tests]`, `[CI]`, or `[Docs]`.
+  * Capitalize the first word after the scope prefix.
   * Do not end with a period.
-  * Use the **imperative mood** (e.g. `Add bone pruning tolerance test` instead of `Added tests`).
+  * Use the **imperative mood** (e.g. `[Tests] Add bone pruning tolerance test` instead of `Added tests`).
 * **Body:**
   * Explain the **reason** for the change and any key context.
   * Keep it to 1–2 short sentences.
 
 Example:
 ```
-Add bone pruning tolerance test
+[Tests] Add bone pruning tolerance test
 
 Verify bottom-up leaf bone weight collapse when projected screen diameter falls below 1.5px.
 ```
