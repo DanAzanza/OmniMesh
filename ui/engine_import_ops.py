@@ -81,6 +81,17 @@ except (ImportError, ValueError):
 logger = logging.getLogger(__name__)
 
 
+def _resolve_sub_asset_name(asset_name: str, model_name: str) -> tuple[str, bool]:
+    """Resolves sub-asset collection stem and exterior flag for a manifest model entry."""
+    tag_lower = model_name.lower()
+    is_exterior = tag_lower in ("exterior", "normal", "base")
+    if is_exterior:
+        return asset_name, True
+    if tag_lower in ("interior", "cockpit"):
+        return f"{asset_name}_Interior", False
+    return f"{asset_name}_{model_name.capitalize()}", False
+
+
 class OMNIMESH_OT_import_engine_project(Operator):
     """Selects an engine/aircraft project folder to ingest LOD meshes, spatial markers, lighting, and cameras."""
 
@@ -122,27 +133,15 @@ class OMNIMESH_OT_import_engine_project(Operator):
         context.window_manager.fileselect_add(self)
         return {"RUNNING_MODAL"}
 
-    def _import_geometry_models(
+    def _resolve_target_models(
         self,
-        context: Any,
         manifest: Any,
-        asset_name: str,
         props: Any,
         preset: dict[str, Any],
-    ) -> tuple[list[Any], dict[int, list[Any]]]:
-        """Ingests exterior, interior, and variant glTF LODs and binds to scene tiers."""
-        all_imported_objects: list[Any] = []
-        lod_mesh_map: dict[int, list[Any]] = {}
-
+    ) -> list[tuple[str, Any]]:
+        """Resolves manifest models targeted by the current engine import settings."""
         model_target = getattr(props, "engine_import_model_target", preset.get("model_target", "EXTERIOR_ONLY"))
-        use_lod0_suffix = getattr(props, "engine_import_use_lod0_suffix", preset.get("use_lod0_suffix", True))
-        auto_assign_screen = getattr(
-            props, "engine_import_auto_assign_screen_pct", preset.get("auto_assign_screen_pct", True)
-        )
-        dedup_mats = getattr(props, "engine_import_deduplicate_materials", preset.get("deduplicate_materials", True))
-        reuse_rig = getattr(props, "engine_import_reuse_master_rig", preset.get("reuse_master_rig", True))
-
-        target_models = []
+        target_models: list[tuple[str, Any]] = []
         if model_target in ("EXTERIOR_ONLY", "BOTH_SEPARATE"):
             ext = manifest.exterior_model
             if ext and ext.lods:
@@ -162,19 +161,76 @@ class OMNIMESH_OT_import_engine_project(Operator):
             first_model = next(iter(manifest.models.values()))
             target_models.append(("exterior", first_model))
 
+        return target_models
+
+    def _clear_existing_geometry_collections(
+        self,
+        manifest: Any,
+        asset_name: str,
+        props: Any,
+        preset: dict[str, Any],
+        blend_data: Any,
+    ) -> int:
+        """Removes existing geometry/LOD objects for targeted sub-assets prior to re-import."""
+        collections_container = getattr(blend_data, "collections", None)
+        if collections_container is None:
+            return 0
+
+        target_models = self._resolve_target_models(manifest, props, preset)
+        sub_assets = {_resolve_sub_asset_name(asset_name, model_name)[0] for model_name, _ in target_models}
+        if not sub_assets:
+            sub_assets = {asset_name}
+
+        if isinstance(collections_container, dict):
+            all_collections = list(collections_container.values())
+        else:
+            all_collections = list(collections_container)
+
+        removed = 0
+        for col in all_collections:
+            c_name = getattr(col, "name", "")
+            if not c_name:
+                continue
+            is_target_geo = False
+            for sub_asset in sub_assets:
+                if c_name == f"{sub_asset}_Mesh":
+                    is_target_geo = True
+                    break
+                lod_prefix = f"{sub_asset}_LOD"
+                if c_name.startswith(lod_prefix) and c_name[len(lod_prefix) :].isdigit():
+                    is_target_geo = True
+                    break
+            if is_target_geo:
+                removed += safe_remove_collection_objects(col, blend_data=blend_data)
+        return removed
+
+    def _import_geometry_models(
+        self,
+        context: Any,
+        manifest: Any,
+        asset_name: str,
+        props: Any,
+        preset: dict[str, Any],
+    ) -> tuple[list[Any], dict[int, list[Any]]]:
+        """Ingests exterior, interior, and variant glTF LODs and binds to scene tiers."""
+        all_imported_objects: list[Any] = []
+        lod_mesh_map: dict[int, list[Any]] = {}
+
+        use_lod0_suffix = getattr(props, "engine_import_use_lod0_suffix", preset.get("use_lod0_suffix", True))
+        auto_assign_screen = getattr(
+            props, "engine_import_auto_assign_screen_pct", preset.get("auto_assign_screen_pct", True)
+        )
+        dedup_mats = getattr(props, "engine_import_deduplicate_materials", preset.get("deduplicate_materials", True))
+        reuse_rig = getattr(props, "engine_import_reuse_master_rig", preset.get("reuse_master_rig", True))
+
+        target_models = self._resolve_target_models(manifest, props, preset)
+
         primary_model_name = target_models[0][0] if target_models else "exterior"
         bdata = getattr(context, "blend_data", None) or (getattr(bpy, "data", None) if bpy else None)
         if bdata is None:
             return [], {}
         for model_name, model_info in target_models:
-            tag_lower = model_name.lower()
-            is_exterior = tag_lower in ("exterior", "normal", "base")
-            if is_exterior:
-                sub_asset = asset_name
-            elif tag_lower in ("interior", "cockpit"):
-                sub_asset = f"{asset_name}_Interior"
-            else:
-                sub_asset = f"{asset_name}_{model_name.capitalize()}"
+            sub_asset, is_exterior = _resolve_sub_asset_name(asset_name, model_name)
 
             model_imported_objects: list[Any] = []
             model_master_armature: Optional[Any] = None
@@ -340,6 +396,7 @@ class OMNIMESH_OT_import_engine_project(Operator):
         lod_mesh_map: dict[int, list[Any]] = {}
         relinked_count = 0
         if do_geo and manifest.has_geometry:
+            self._clear_existing_geometry_collections(manifest, asset_name, props, preset, bdata)
             _, lod_mesh_map = self._import_geometry_models(context, manifest, asset_name, props, preset)
 
             # Automatic Texture Verification & Relinking across LOD0 materials

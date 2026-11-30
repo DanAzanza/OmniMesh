@@ -68,7 +68,7 @@ def test_panel2_modify_collection_first_and_lod0_only(monkeypatch):
         LOD_OT_clean_and_repair_materials,
         LOD_OT_clean_and_repair_mesh,
     )
-    from ui.panel import OMNIMESH_PT_modify
+    from ui.panel import OMNIMESH_PT_main
     from ui.utils import get_lod0_mesh_objects
 
     mock_bpy = MagicMock()
@@ -96,17 +96,17 @@ def test_panel2_modify_collection_first_and_lod0_only(monkeypatch):
     mock_context.scene.collection = MagicMock()
     mock_context.active_object = None
     mock_context.selected_objects = []
-    mock_props = MagicMock(active_asset="Suzanne", export_base_name="Suzanne")
+    mock_props = MagicMock(active_asset="Suzanne", export_base_name="Suzanne", ui_active_tab="MODIFY")
     mock_context.scene.lod_tool = mock_props
 
     lod0_meshes = get_lod0_mesh_objects(mock_context)
     assert len(lod0_meshes) == 1
     assert lod0_meshes[0].name == "Suzanne"
 
-    panel_modify = OMNIMESH_PT_modify()
+    panel_main = OMNIMESH_PT_main()
     mock_layout = MagicMock()
-    cast(Any, panel_modify).layout = mock_layout
-    panel_modify.draw(mock_context)
+    cast(Any, panel_main).layout = mock_layout
+    panel_main.draw(mock_context)
     assert mock_layout.box.called
 
     assert LOD_OT_clean_and_repair_mesh.poll(mock_context) is True
@@ -369,8 +369,8 @@ def test_msfs_panel_removed():
 
 
 def test_lods_compact_card_show_details(monkeypatch):
-    """Verify that OMNIMESH_PT_lods renders compact cards (sliders hidden) when show_details is False and renders sliders when True."""
-    from ui.panel import OMNIMESH_PT_lods
+    """Verify that OMNIMESH_PT_main (LODS tab) renders compact cards (sliders hidden) when show_details is False and renders sliders when True."""
+    from ui.panel import OMNIMESH_PT_main
     from ui.properties.lod_properties import LODLevelItem, LODTierItem
 
     monkeypatch.setattr("ui.panel.bpy", MagicMock())
@@ -413,13 +413,18 @@ def test_lods_compact_card_show_details(monkeypatch):
     ctx = MagicMock()
     ctx.selected_objects = []
     ctx.active_object = None
+    ctx.scene.lod_tool.ui_active_tab = "LODS"
     ctx.scene.lod_tool.lods = [tier0, tier1]
     ctx.scene.lod_tool.base_triangles = 10000
     ctx.scene.lod_tool.lod_preset = "unreal_engine_5"
     ctx.scene.lod_tool.tau_sse = 2.0
     ctx.scene.lod_tool.active_asset = ""
+    ctx.scene.lod_tool.is_simulator_running = False
+    ctx.scene.lod_tool.is_side_by_side_active = False
+    ctx.scene.lod_tool.virtual_distance_override = 0.0
+    ctx.scene.lod_tool.last_scrub_status = ""
 
-    panel = OMNIMESH_PT_lods()
+    panel = OMNIMESH_PT_main()
 
     # Case 1: show_details is False -> sliders are not drawn
     cast(Any, panel).layout = mock_layout

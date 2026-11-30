@@ -1,11 +1,10 @@
 """
 OmniMesh Unified Single-Panel Architecture for Blender 5.0+ and 5.2 LTS.
-Integrates all workflow stages into a single panel with a vertical icon navigation bar:
+Integrates all workflow stages into a single panel with a horizontal icon navigation bar:
 - 1. Import (Engine Project & PBR Texture Set Importer)
-- 2. Add (Vehicle & Asset Configuration Presets, Impostors, Colliders & Clickspots)
-- 3. Modify (Base Prep, Sanitization, Modifiers, Materials, Chunking & Voxel Remesh)
-- 4. LODs (Tier Configuration, Compact Responsive Cards, Decimation & Testing)
-- 5. Engine Export (Multi-Engine Package Export)
+- 2. Modify (Mesh/Material Cleanup, Impostors, Colliders, Vehicle/Asset Configurator & Spatial Chunking)
+- 3. LODs (Tier Configuration, Compact Responsive Cards, Decimation & Testing)
+- 4. Export (Multi-Engine Package Export)
 """
 
 from __future__ import annotations
@@ -193,7 +192,7 @@ def _draw_tab_modify(layout: Any, context: Any, props: Any) -> None:
     row_chk_act.operator("lod_tool.spatial_chunk_and_generate", text="Partition & Chunk LOD0", icon="MESH_GRID")
 
 
-# Tab 4: LODs
+# Tab 3: LODs
 
 
 def _draw_selection_banners(layout: Any, context: Any) -> None:
@@ -407,7 +406,7 @@ def _draw_lods_testing_content(layout: Any, context: Any, props: Any) -> None:
         row_status.label(text=props.last_scrub_status, icon="VIEW_CAMERA")
 
 
-# Tab 5: Export
+# Tab 4: Export
 
 
 def _draw_tab_export(layout: Any, context: Any, props: Any) -> None:
@@ -512,120 +511,6 @@ class OMNIMESH_PT_main(Panel):
             _draw_tab_lods(layout, context, props)
         elif active_tab == "EXPORT":
             _draw_tab_export(layout, context, props)
-
-
-# Compatibility Wrappers
-
-
-class OMNIMESH_PT_active_asset(Panel):
-    """Compatibility wrapper for tests verifying active asset top header."""
-
-    bl_label = "Asset"
-    bl_idname = "OMNIMESH_PT_active_asset"
-
-    def draw(self, context: Any) -> None:
-        if not bpy or not context or not self.layout:
-            return
-        props, _, _ = resolve_lod_context(context)
-        if not props:
-            props = getattr(context.scene, "lod_tool", None)
-        if not props:
-            return
-        row = self.layout.row(align=True)
-        row.prop(props, "active_asset", text="", icon="OUTLINER_COLLECTION")
-        row.operator("omnimesh.initialize_asset", text="", icon="ADD")
-
-
-class OMNIMESH_PT_import(Panel):
-    """Compatibility drawer for Import tab."""
-
-    bl_label = "1. Import"
-    bl_idname = "OMNIMESH_PT_import"
-
-    def draw(self, context: Any) -> None:
-        if not bpy or not context or not self.layout:
-            return
-        props = getattr(context.scene, "lod_tool", None)
-        if props:
-            _draw_tab_import(self.layout, context, props)
-
-
-class OMNIMESH_PT_add(Panel):
-    """Compatibility drawer for Add tab."""
-
-    bl_label = "2. Add"
-    bl_idname = "OMNIMESH_PT_add"
-
-    def draw(self, context: Any) -> None:
-        if not bpy or not context or not self.layout:
-            return
-        props, _, _ = resolve_lod_context(context)
-        if not props:
-            props = getattr(context.scene, "lod_tool", None)
-        if props:
-            _draw_tab_add(self.layout, context, props)
-
-
-class OMNIMESH_PT_modify(Panel):
-    """Compatibility drawer for Modify tab."""
-
-    bl_label = "3. Modify"
-    bl_idname = "OMNIMESH_PT_modify"
-
-    def draw(self, context: Any) -> None:
-        if not bpy or not context or not self.layout:
-            return
-        props, _, _ = resolve_lod_context(context)
-        if not props:
-            props = getattr(context.scene, "lod_tool", None)
-        if props:
-            _draw_tab_modify(self.layout, context, props)
-
-
-class OMNIMESH_PT_lods(Panel):
-    """Compatibility drawer for LODs tab."""
-
-    bl_label = "4. LODs"
-    bl_idname = "OMNIMESH_PT_lods"
-
-    def draw(self, context: Any) -> None:
-        if not bpy or not context or not self.layout:
-            return
-        props, _, _ = resolve_lod_context(context)
-        if not props:
-            props = getattr(context.scene, "lod_tool", None)
-        if props:
-            _draw_tab_lods(self.layout, context, props)
-
-
-class OMNIMESH_PT_lods_testing(Panel):
-    """Compatibility drawer for LODs testing section."""
-
-    bl_label = "Testing & Inspection"
-    bl_idname = "OMNIMESH_PT_lods_testing"
-
-    def draw(self, context: Any) -> None:
-        if not bpy or not context or not self.layout:
-            return
-        props = getattr(context.scene, "lod_tool", None)
-        if props:
-            _draw_lods_testing_content(self.layout, context, props)
-
-
-class OMNIMESH_PT_export(Panel):
-    """Compatibility drawer for Export tab."""
-
-    bl_label = "5. Engine Export"
-    bl_idname = "OMNIMESH_PT_export"
-
-    def draw(self, context: Any) -> None:
-        if not bpy or not context or not self.layout:
-            return
-        props, _, _ = resolve_lod_context(context)
-        if not props:
-            props = getattr(context.scene, "lod_tool", None)
-        if props:
-            _draw_tab_export(self.layout, context, props)
 
 
 # Registration lists: In the active N-Panel, ONLY the unified OMNIMESH_PT_main is registered!

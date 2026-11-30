@@ -22,7 +22,6 @@ from ui.operators import (
 )
 from ui.panel import (
     OMNIMESH_PT_main,
-    OMNIMESH_PT_modify,
     PANEL_CLASSES,
     PRIMARY_PANELS,
     SUBPANEL_CLASSES,
@@ -368,7 +367,7 @@ def test_preset_delete_button_disabled_for_factory_presets():
 
 
 def test_modify_panel_collision_row_and_popover(monkeypatch):
-    """Verify OMNIMESH_PT_modify and OMNIMESH_PT_popover_collision draw without exceptions."""
+    """Verify OMNIMESH_PT_main (MODIFY tab) and OMNIMESH_PT_popover_collision draw without exceptions."""
     import ui.panel as panel_mod
     import ui.popovers as popovers_mod
 
@@ -376,7 +375,7 @@ def test_modify_panel_collision_row_and_popover(monkeypatch):
     monkeypatch.setattr(panel_mod, "bpy", mock_bpy)
     monkeypatch.setattr(popovers_mod, "bpy", mock_bpy)
 
-    panel_modify = OMNIMESH_PT_modify()
+    panel_main = OMNIMESH_PT_main()
     popover_col = OMNIMESH_PT_popover_collision()
 
     mock_context = MagicMock()
@@ -390,6 +389,8 @@ def test_modify_panel_collision_row_and_popover(monkeypatch):
     mock_context.active_object = mock_mesh
     mock_context.selected_objects = [mock_mesh]
 
+    mock_props.ui_active_tab = "MODIFY"
+    mock_props.active_asset = "SM_Rock"
     mock_props.export_base_name = ""
     mock_props.last_generated_collider_count = 3
     mock_props.collision_decomposition_mode = "PER_OBJECT"
@@ -397,10 +398,10 @@ def test_modify_panel_collision_row_and_popover(monkeypatch):
     mock_props.collision_concavity_threshold = 0.05
     mock_props.collision_max_verts_per_hull = 32
 
-    # Draw OMNIMESH_PT_modify
+    # Draw OMNIMESH_PT_main on MODIFY tab
     mock_layout = MagicMock()
-    cast(Any, panel_modify).layout = mock_layout
-    panel_modify.draw(mock_context)
+    cast(Any, panel_main).layout = mock_layout
+    panel_main.draw(mock_context)
     assert mock_layout.box.called
 
     # Draw OMNIMESH_PT_popover_collision
@@ -410,17 +411,16 @@ def test_modify_panel_collision_row_and_popover(monkeypatch):
 
 
 def test_popover_sanitize_and_modify_panel_layout(monkeypatch):
-    """Verify OMNIMESH_PT_modify and OMNIMESH_PT_popover_sanitize draw correctly without removed labels."""
+    """Verify OMNIMESH_PT_main (MODIFY tab) and OMNIMESH_PT_popover_sanitize draw correctly without removed labels."""
     import ui.panel as panel_mod
     import ui.popovers as popovers_mod
-    from ui.panel import OMNIMESH_PT_modify
     from ui.popovers import OMNIMESH_PT_popover_sanitize
 
     mock_bpy = MagicMock()
     monkeypatch.setattr(panel_mod, "bpy", mock_bpy)
     monkeypatch.setattr(popovers_mod, "bpy", mock_bpy)
 
-    panel_modify, popover_san = OMNIMESH_PT_modify(), OMNIMESH_PT_popover_sanitize()
+    panel_main, popover_san = OMNIMESH_PT_main(), OMNIMESH_PT_popover_sanitize()
     mock_context, mock_props = MagicMock(), MagicMock()
     mock_mesh = MagicMock(type="MESH", name="SM_Chair")
     mock_mesh.get.return_value = False
@@ -428,12 +428,14 @@ def test_popover_sanitize_and_modify_panel_layout(monkeypatch):
     mock_context.scene.lod_tool = mock_props
     mock_context.active_object = mock_mesh
     mock_context.selected_objects = [mock_mesh]
+    mock_props.ui_active_tab = "MODIFY"
+    mock_props.active_asset = "SM_Chair"
     mock_props.export_base_name = ""
     mock_props.last_generated_collider_count = 0
 
     mock_layout = MagicMock()
-    cast(Any, panel_modify).layout = mock_layout
-    panel_modify.draw(mock_context)
+    cast(Any, panel_main).layout = mock_layout
+    panel_main.draw(mock_context)
     assert mock_layout.box.called
 
     mock_props.cleanup_enable_weld = True
@@ -447,57 +449,49 @@ def test_popover_sanitize_and_modify_panel_layout(monkeypatch):
 
 
 def test_add_panel_draw(monkeypatch):
-    """Verify OMNIMESH_PT_add draws the Vehicle & Asset Configurator, presets, and action buttons."""
+    """Verify OMNIMESH_PT_main (MODIFY tab) draws the Vehicle & Asset Configurator, presets, and action buttons."""
     import ui.panel as panel_mod
-    from ui.panel import OMNIMESH_PT_add
 
     mock_bpy = MagicMock()
     monkeypatch.setattr(panel_mod, "bpy", mock_bpy)
 
-    panel_add = OMNIMESH_PT_add()
+    panel_main = OMNIMESH_PT_main()
 
     # 1. Null / early exit guards
-    cast(Any, panel_add).layout = None
-    panel_add.draw(None)
+    cast(Any, panel_main).layout = None
+    panel_main.draw(None)
 
     mock_layout = MagicMock()
-    cast(Any, panel_add).layout = mock_layout
+    cast(Any, panel_main).layout = mock_layout
 
     # 2. Context with no config_presets and no interaction
     mock_context = MagicMock()
     mock_props = MagicMock()
+    mock_props.ui_active_tab = "MODIFY"
+    mock_props.active_asset = "Airframe"
     mock_props.config_presets = None
     mock_props.interaction = None
     mock_props.last_generated_collider_count = 0
     mock_context.scene.lod_tool = mock_props
-    panel_add.draw(mock_context)
+    panel_main.draw(mock_context)
     assert mock_layout.box.called
 
     # 3. Built-in preset + Impostor + Colliders + Interaction Trigger
     mock_layout.reset_mock()
-    mock_box_gen = MagicMock()
-    mock_box_cfg = MagicMock()
-    mock_box_int = MagicMock()
-    mock_row_p = MagicMock()
-    mock_sub_del = MagicMock()
-    mock_row_act = MagicMock()
-    mock_row_hlp = MagicMock()
-    mock_layout.box.side_effect = [mock_box_gen, mock_box_cfg, mock_box_int]
+    modify_boxes = [MagicMock() for _ in range(6)]
+    _, _, mock_box_gen, mock_box_cfg, mock_box_int, _ = modify_boxes
+    mock_row_p, mock_sub_del, mock_row_act, mock_row_hlp = [MagicMock() for _ in range(4)]
+    mock_layout.box.side_effect = list(modify_boxes)
     mock_box_cfg.row.side_effect = [mock_row_p, mock_row_act, mock_row_hlp]
     mock_row_p.row.return_value = mock_sub_del
 
-    mock_cfg_props = MagicMock()
-    mock_cfg_props.config_preset = "plane_general_aviation"
-    mock_cfg_props.last_spawn_summary = "Added 4 marker(s)"
-    mock_cfg_props.show_helpers = False
+    mock_cfg_props = MagicMock(
+        config_preset="plane_general_aviation", last_spawn_summary="Added 4 marker(s)", show_helpers=False
+    )
     mock_props.config_presets = mock_cfg_props
+    mock_props.interaction = MagicMock(role="BUTTON", shape="BOX")
 
-    mock_int_props = MagicMock()
-    mock_int_props.role = "BUTTON"
-    mock_int_props.shape = "BOX"
-    mock_props.interaction = mock_int_props
-
-    panel_add.draw(mock_context)
+    panel_main.draw(mock_context)
 
     mock_box_gen.label.assert_any_call(text="Generate", icon="MODIFIER")
     mock_box_cfg.label.assert_any_call(text="Vehicle & Asset Configurator", icon="PRESET")
@@ -514,13 +508,13 @@ def test_add_panel_draw(monkeypatch):
     from core.config_presets import ConfigPresetManager
 
     ConfigPresetManager.load_presets()["my_custom_vehicle"] = {"_is_builtin": False, "name": "My Custom"}
-    mock_layout.box.side_effect = [mock_box_gen, mock_box_cfg, mock_box_int]
+    mock_layout.box.side_effect = list(modify_boxes)
     mock_box_cfg.reset_mock()
     mock_box_cfg.row.side_effect = [mock_row_p, mock_row_act, mock_row_hlp]
     mock_cfg_props.config_preset = "my_custom_vehicle"
     mock_cfg_props.last_spawn_summary = ""
     mock_cfg_props.show_helpers = True
-    panel_add.draw(mock_context)
+    panel_main.draw(mock_context)
     assert mock_sub_del.enabled is True
     assert mock_box_cfg.box.called
 

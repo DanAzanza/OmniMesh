@@ -347,6 +347,105 @@ def test_engine_import_project_and_preset_operators(tmp_path: Path) -> None:
             assert op_del.execute(ctx) == {"FINISHED"}
 
 
+def test_engine_import_replaces_existing_geometry_on_reimport(tmp_path: Path) -> None:
+    """Verify re-importing with do_geo=True clears targeted LOD collections before importing new geometry."""
+    fake_bpy = MagicMock()
+    bdata = MagicMock()
+
+    col_lod0 = MagicMock()
+    col_lod0.name = "C172_LOD0"
+    col_lod1 = MagicMock()
+    col_lod1.name = "C172_LOD1"
+    col_int_lod0 = MagicMock()
+    col_int_lod0.name = "C172_Interior_LOD0"
+    col_colliders = MagicMock()
+    col_colliders.name = "C172_Colliders"
+    col_impostor = MagicMock()
+    col_impostor.name = "C172_LOD_Impostor"
+    col_other = MagicMock()
+    col_other.name = "OtherAsset_LOD0"
+
+    bdata.collections = {
+        "C172_LOD0": col_lod0,
+        "C172_LOD1": col_lod1,
+        "C172_Interior_LOD0": col_int_lod0,
+        "C172_Colliders": col_colliders,
+        "C172_LOD_Impostor": col_impostor,
+        "OtherAsset_LOD0": col_other,
+    }
+    fake_bpy.data = bdata
+
+    ctx = MagicMock()
+    ctx.blend_data = bdata
+    props = MagicMock()
+    props.engine_import_directory = str(tmp_path)
+    props.engine_import_preset = "custom_eng"
+    props.engine_import_model_target = "BOTH_SEPARATE"
+    props.engine_import_geometry = True
+    props.engine_import_spatial = False
+    props.engine_import_lights = False
+    props.engine_import_cameras = False
+    ctx.scene.lod_tool = props
+
+    manifest = MagicMock()
+    manifest.asset_name = "C172"
+    manifest.has_geometry = True
+    lod0 = MagicMock(index=0, exists=True, gltf_path=str(tmp_path / "c172_lod0.gltf"))
+    lod1 = MagicMock(index=1, exists=True, gltf_path=str(tmp_path / "c172_lod1.gltf"))
+    int_lod0 = MagicMock(index=0, exists=True, gltf_path=str(tmp_path / "c172_int_lod0.gltf"))
+    manifest.exterior_model.lods = [lod0, lod1]
+    manifest.interior_model.lods = [int_lod0]
+    manifest.variants = {}
+
+    events: list[tuple[str, str]] = []
+
+    def _record_remove(col: Any, *, blend_data: Any) -> int:
+        events.append(("remove", getattr(col, "name", "")))
+        return 1
+
+    def _record_import(
+        _ctx: Any,
+        gltf_path: str,
+        tier_col: Any,
+        **_kwargs: Any,
+    ) -> list[Any]:
+        events.append(("import", Path(gltf_path).name))
+        return [MagicMock(type="MESH")]
+
+    with (
+        patch.object(eng_ops_mod, "bpy", fake_bpy),
+        patch.object(eng_ops_mod.MSFSProjectScanner, "scan", return_value=manifest),
+        patch.object(eng_ops_mod, "get_or_create_engine_import_collection", return_value=MagicMock()),
+        patch.object(eng_ops_mod, "safe_remove_collection_objects", side_effect=_record_remove),
+        patch.object(eng_ops_mod.GLTFAssemblyEngine, "import_gltf_into_collection", side_effect=_record_import),
+        patch.object(eng_ops_mod, "classify_imported_mesh_node", return_value="RENDER_MESH"),
+        patch.object(eng_ops_mod.GLTFAssemblyEngine, "retarget_armatures_to_master", return_value=0),
+        patch.object(eng_ops_mod.GLTFAssemblyEngine, "deduplicate_materials", return_value=0),
+        patch.object(eng_ops_mod, "bind_manifest_to_omnimesh"),
+        patch.object(eng_ops_mod.PBRTextureResolver, "extract_unique_materials_from_objects", return_value=[]),
+    ):
+        op_imp = OMNIMESH_OT_import_engine_project()
+        op_imp.report = MagicMock()
+        op_imp.directory = str(tmp_path)
+        assert op_imp.execute(ctx) == {"FINISHED"}
+
+        removed_names = [name for kind, name in events if kind == "remove"]
+        assert set(removed_names) == {"C172_LOD0", "C172_LOD1", "C172_Interior_LOD0"}
+        assert "C172_Colliders" not in removed_names
+        assert "C172_LOD_Impostor" not in removed_names
+        assert "OtherAsset_LOD0" not in removed_names
+
+        first_import_idx = next(idx for idx, (kind, _) in enumerate(events) if kind == "import")
+        last_remove_idx = max(idx for idx, (kind, _) in enumerate(events) if kind == "remove")
+        assert last_remove_idx < first_import_idx
+
+        # Negative boundary: do_geo=False must NOT clear existing geometry collections
+        events.clear()
+        props.engine_import_geometry = False
+        assert op_imp.execute(ctx) == {"FINISHED"}
+        assert events == []
+
+
 # =========================================================================
 # 4. MSFS Spatial, Camera, Attachment & Lighting Operators Tests
 # =========================================================================
