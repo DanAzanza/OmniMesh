@@ -64,7 +64,7 @@ logger = logging.getLogger(__name__)
 
 
 class LOD_OT_pack_pbr_textures(Operator):
-    bl_idname = "lod_tool.pack_pbr_textures"
+    bl_idname = "omnimesh.pack_pbr_textures"
     bl_label = "Pack & Export Textures"
     bl_description = "Channel-pack PBR textures for the selected target game engine"
     bl_options = {"REGISTER", "UNDO"}
@@ -343,7 +343,7 @@ def _repack_asset_impostor_if_present(
 
 
 class LOD_OT_bake_rig_animation(Operator):
-    bl_idname = "lod_tool.bake_rig_animation"
+    bl_idname = "omnimesh.bake_rig_animation"
     bl_label = "Bake & Validate Animation"
     bl_description = "Bake evaluated depsgraph deform bone matrices (IK to FK) for clean engine export"
     bl_options = {"REGISTER", "UNDO"}
@@ -377,7 +377,7 @@ class LOD_OT_bake_rig_animation(Operator):
 
 
 class LOD_OT_export_engine_package(Operator):
-    bl_idname = "lod_tool.export_engine_package"
+    bl_idname = "omnimesh.export_engine_package"
     bl_label = "1-Click Export Asset"
     bl_description = "Export complete LOD package with meshes, packed PBR textures, and baked animations"
     bl_options = {"REGISTER", "UNDO"}
@@ -413,7 +413,7 @@ class LOD_OT_export_engine_package(Operator):
         # Auto-pack PBR textures if enabled
         if props.export_packed_textures:
             try:
-                cast(Any, bpy.ops).lod_tool.pack_pbr_textures()
+                cast(Any, bpy.ops).omnimesh.pack_pbr_textures()
             except (RuntimeError, AttributeError, OSError) as exc:
                 logger.warning("Auto PBR texture packing failed during export: %s", exc)
 
@@ -427,7 +427,7 @@ class LOD_OT_export_engine_package(Operator):
             )
             if armature and armature.animation_data and armature.animation_data.action:
                 try:
-                    cast(Any, bpy.ops).lod_tool.bake_rig_animation()
+                    cast(Any, bpy.ops).omnimesh.bake_rig_animation()
                 except (RuntimeError, AttributeError, ValueError) as exc:
                     logger.warning("Auto animation baking failed during export: %s", exc)
 

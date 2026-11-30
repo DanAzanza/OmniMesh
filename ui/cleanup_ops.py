@@ -55,7 +55,7 @@ except (ImportError, ValueError):
 class LOD_OT_clean_and_repair_mesh(Operator):
     """Execute topology repair, hygiene, and normal healing on LOD0 meshes."""
 
-    bl_idname = "lod_tool.clean_and_repair_mesh"
+    bl_idname = "omnimesh.clean_and_repair_mesh"
     bl_label = "Clean & Repair Mesh"
     bl_description = "Clean and repair LOD0 mesh topology, normals, holes, and optional interior faces"
     bl_options = {"REGISTER", "UNDO"}
@@ -266,7 +266,7 @@ class LOD_OT_clean_and_repair_mesh(Operator):
 class LOD_OT_cull_interior_faces(Operator):
     """Detect and remove occluded interior polygons across all LOD0 meshes."""
 
-    bl_idname = "lod_tool.cull_interior_faces"
+    bl_idname = "omnimesh.cull_interior_faces"
     bl_label = "Remove Interior Polygons"
     bl_description = "Detect and remove enclosed interior polygons across all LOD0 meshes"
     bl_options = {"REGISTER", "UNDO"}
@@ -334,7 +334,7 @@ class LOD_OT_cull_interior_faces(Operator):
 class LOD_OT_clean_and_repair_materials(Operator):
     """Execute unified material cleanup, slot compaction, AST deduplication, and repair on LOD0."""
 
-    bl_idname = "lod_tool.clean_and_repair_materials"
+    bl_idname = "omnimesh.clean_and_repair_materials"
     bl_label = "Clean Materials & Slots"
     bl_description = (
         "Purge unused or duplicate material slots, merge identical materials, clean dead nodes, "
@@ -397,7 +397,7 @@ class LOD_OT_clean_and_repair_materials(Operator):
 class LOD_OT_apply_all_modifiers(Operator):
     """Applies all non-armature modifiers in-place on LOD0 meshes."""
 
-    bl_idname = "lod_tool.apply_all_modifiers"
+    bl_idname = "omnimesh.apply_all_modifiers"
     bl_label = "Apply All Modifiers"
     bl_description = "Bake and apply non-armature modifiers in-place on LOD0 meshes"
     bl_options = {"REGISTER", "UNDO"}
@@ -432,7 +432,7 @@ class LOD_OT_apply_all_modifiers(Operator):
 class LOD_OT_apply_transforms(Operator):
     """Applies object rotation and scale transforms to normalize LOD0 mesh orientation."""
 
-    bl_idname = "lod_tool.apply_transforms"
+    bl_idname = "omnimesh.apply_transforms"
     bl_label = "Apply Scale & Rotation"
     bl_description = "Apply object rotation and scale transforms on LOD0 meshes"
     bl_options = {"REGISTER", "UNDO"}

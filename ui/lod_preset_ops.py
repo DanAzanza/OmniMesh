@@ -55,7 +55,7 @@ logger = logging.getLogger(__name__)
 class LOD_OT_create_lod_preset(Operator):
     """Create a new custom LOD tier preset from a starter template."""
 
-    bl_idname = "lod_tool.create_lod_preset"
+    bl_idname = "omnimesh.create_lod_preset"
     bl_label = "New LOD Preset"
     bl_description = "Creates a new custom LOD tier preset profile"
     bl_options = {"REGISTER", "UNDO"}
@@ -121,7 +121,7 @@ class LOD_OT_create_lod_preset(Operator):
 class LOD_OT_rename_lod_preset(Operator):
     """Rename the active custom LOD tier preset."""
 
-    bl_idname = "lod_tool.rename_lod_preset"
+    bl_idname = "omnimesh.rename_lod_preset"
     bl_label = "Rename LOD Preset"
     bl_description = "Renames the active custom LOD tier preset"
     bl_options = {"REGISTER", "UNDO"}
@@ -185,7 +185,7 @@ class LOD_OT_rename_lod_preset(Operator):
 class LOD_OT_delete_lod_preset(Operator):
     """Permanently delete active custom LOD preset and cleanly reset to factory default."""
 
-    bl_idname = "lod_tool.delete_lod_preset"
+    bl_idname = "omnimesh.delete_lod_preset"
     bl_label = "Delete Custom Preset"
     bl_description = "Deletes the active custom LOD preset file and resets to factory default"
     bl_options = {"REGISTER", "UNDO"}
@@ -249,7 +249,7 @@ class LOD_OT_delete_lod_preset(Operator):
 class LOD_OT_add_preset_tier(Operator):
     """Append a new tier template to the active LOD preset."""
 
-    bl_idname = "lod_tool.add_preset_tier"
+    bl_idname = "omnimesh.add_preset_tier"
     bl_label = "Add Preset Tier"
     bl_description = "Appends a new tier template to the current preset"
     bl_options = {"REGISTER", "UNDO"}
@@ -286,7 +286,7 @@ class LOD_OT_add_preset_tier(Operator):
 class LOD_OT_remove_preset_tier(Operator):
     """Remove the selected tier template from the active LOD preset."""
 
-    bl_idname = "lod_tool.remove_preset_tier"
+    bl_idname = "omnimesh.remove_preset_tier"
     bl_label = "Remove Preset Tier"
     bl_description = "Removes the selected tier template from the current preset"
     bl_options = {"REGISTER", "UNDO"}
@@ -321,7 +321,7 @@ class LOD_OT_remove_preset_tier(Operator):
 class LOD_OT_save_preset_tiers(Operator):
     """Save modified tier configuration into the custom LOD preset on disk."""
 
-    bl_idname = "lod_tool.save_preset_tiers"
+    bl_idname = "omnimesh.save_preset_tiers"
     bl_label = "Save Preset Tiers"
     bl_description = "Saves tier screensizes and budgets to the custom preset JSON file"
     bl_options = {"REGISTER", "UNDO"}
@@ -346,7 +346,7 @@ class LOD_OT_save_preset_tiers(Operator):
 class LOD_OT_apply_preset_tiers(Operator):
     """Apply preset tier definitions to the scene and recalculate transition distances."""
 
-    bl_idname = "lod_tool.apply_preset_tiers"
+    bl_idname = "omnimesh.apply_preset_tiers"
     bl_label = "Apply to Scene"
     bl_description = "Applies preset tier definitions to the scene and updates switch distances"
     bl_options = {"REGISTER", "UNDO"}
@@ -354,13 +354,13 @@ class LOD_OT_apply_preset_tiers(Operator):
     def execute(self, context: Any) -> set[Any]:
         if not bpy or not context:
             return {"FINISHED"}
-        return cast(Any, bpy.ops).lod_tool.analyze_and_configure()
+        return cast(Any, bpy.ops).omnimesh.analyze_and_configure()
 
 
 class LOD_OT_capture_scene_tiers(Operator):
     """Capture current active scene LOD tiers into the preset tier template."""
 
-    bl_idname = "lod_tool.capture_scene_tiers"
+    bl_idname = "omnimesh.capture_scene_tiers"
     bl_label = "Capture Scene Tiers"
     bl_description = "Captures the active scene LOD tiers into the preset template"
     bl_options = {"REGISTER", "UNDO"}

@@ -115,16 +115,16 @@ def run_all_tests():
             obj.select_set(True)
         bpy.context.view_layer.objects.active = lod0_col.objects[0]
 
-        res_clean = bpy.ops.lod_tool.clean_and_repair_mesh()
+        res_clean = bpy.ops.omnimesh.clean_and_repair_mesh()
         assert res_clean == {"FINISHED"}, f"clean_and_repair_mesh returned {res_clean}"
 
-        res_trans = bpy.ops.lod_tool.apply_transforms()
+        res_trans = bpy.ops.omnimesh.apply_transforms()
         assert res_trans == {"FINISHED"}, f"apply_transforms returned {res_trans}"
 
-        res_mods = bpy.ops.lod_tool.apply_all_modifiers()
+        res_mods = bpy.ops.omnimesh.apply_all_modifiers()
         assert res_mods == {"FINISHED"}, f"apply_all_modifiers returned {res_mods}"
 
-        res_voxel = bpy.ops.lod_tool.voxel_scan_cleanup()
+        res_voxel = bpy.ops.omnimesh.voxel_scan_cleanup()
         assert res_voxel == {"FINISHED"}, f"voxel_scan_cleanup returned {res_voxel}"
 
         record_stage(
@@ -146,13 +146,13 @@ def run_all_tests():
         assert props is not None, "lod_tool properties not found on scene"
 
         props.lod_preset = "msfs_2024"
-        res_preset = bpy.ops.lod_tool.reset_to_preset()
+        res_preset = bpy.ops.omnimesh.reset_to_preset()
         assert res_preset == {"FINISHED"}, f"reset_to_preset returned {res_preset}"
 
         initial_count = len(props.lods)
-        bpy.ops.lod_tool.add_lod_tier()
+        bpy.ops.omnimesh.add_lod_tier()
         assert len(props.lods) == initial_count + 1, "add_lod_tier failed to increment tier count"
-        bpy.ops.lod_tool.remove_lod_tier()
+        bpy.ops.omnimesh.remove_lod_tier()
         assert len(props.lods) == initial_count, "remove_lod_tier failed to restore tier count"
 
         record_stage(
@@ -176,10 +176,10 @@ def run_all_tests():
             obj.select_set(True)
         bpy.context.view_layer.objects.active = lod0_col.objects[0]
 
-        res_inspect = bpy.ops.lod_tool.inspect_lod0()
+        res_inspect = bpy.ops.omnimesh.inspect_lod0()
         assert res_inspect == {"FINISHED"}, f"inspect_lod0 returned {res_inspect}"
 
-        res_analyze = bpy.ops.lod_tool.analyze_and_configure()
+        res_analyze = bpy.ops.omnimesh.analyze_and_configure()
         assert res_analyze == {"FINISHED"}, f"analyze_and_configure returned {res_analyze}"
         assert props.is_configured, "props.is_configured must be True"
         assert props.bounding_radius > 0, "bounding_radius must be positive"
@@ -202,7 +202,7 @@ def run_all_tests():
         props.target_engine = "MSFS_2024"
 
         # Generate LODs
-        res_gen = bpy.ops.lod_tool.generate_all()
+        res_gen = bpy.ops.omnimesh.generate_all()
         assert res_gen == {"FINISHED"}, f"generate_all returned {res_gen}"
 
         # Check sibling collections
@@ -231,10 +231,10 @@ def run_all_tests():
     # =========================================================================
     t0 = time.time()
     try:
-        res_preview = bpy.ops.lod_tool.preview_tier(tier_index=1)
+        res_preview = bpy.ops.omnimesh.preview_tier(tier_index=1)
         assert res_preview == {"FINISHED"}, f"preview_tier returned {res_preview}"
 
-        res_solo = bpy.ops.lod_tool.solo_tier(tier_index=0)
+        res_solo = bpy.ops.omnimesh.solo_tier(tier_index=0)
         assert res_solo == {"FINISHED"}, f"solo_tier returned {res_solo}"
 
         record_stage(
@@ -261,7 +261,7 @@ def run_all_tests():
         props.collision_hull_count = 2
 
         # Generate hulls
-        res_hull = bpy.ops.lod_tool.generate_collision_hulls()
+        res_hull = bpy.ops.omnimesh.generate_collision_hulls()
         assert res_hull == {"FINISHED"}, f"generate_collision_hulls returned {res_hull}"
 
         coll_col = bpy.data.collections.get("Windsock_Colliders")
@@ -270,7 +270,7 @@ def run_all_tests():
         assert hull_count > 0, "No colliders created in Windsock_Colliders"
 
         # Remove hulls
-        res_rem_hull = bpy.ops.lod_tool.remove_collision_hulls()
+        res_rem_hull = bpy.ops.omnimesh.remove_collision_hulls()
         assert res_rem_hull == {"FINISHED"}, f"remove_collision_hulls returned {res_rem_hull}"
         rem_col = bpy.data.collections.get("Windsock_Colliders")
         assert rem_col is None or len(rem_col.objects) == 0, "Windsock_Colliders objects should be purged"
@@ -300,25 +300,25 @@ def run_all_tests():
         props.impostor_hemispherical = True
         props.impostor_frame_count = 16
 
-        res_bake = bpy.ops.lod_tool.generate_impostor()
+        res_bake = bpy.ops.omnimesh.generate_impostor()
         assert res_bake == {"FINISHED"}, f"generate_impostor returned {res_bake}"
 
         impostor_obj = bpy.data.objects.get("Windsock_LOD_Impostor")
         assert impostor_obj is not None, "Windsock_LOD_Impostor mesh object was not created"
 
         # Setup preview rig
-        res_rig = bpy.ops.lod_tool.setup_impostor_preview_rig()
+        res_rig = bpy.ops.omnimesh.setup_impostor_preview_rig()
         assert res_rig == {"FINISHED"}, f"setup_impostor_preview_rig returned {res_rig}"
         assert bpy.data.collections.get("Windsock_Preview_Rig") is not None, (
             "Windsock_Preview_Rig collection not created"
         )
 
         # Remove preview rig
-        res_rem_rig = bpy.ops.lod_tool.remove_impostor_preview_rig()
+        res_rem_rig = bpy.ops.omnimesh.remove_impostor_preview_rig()
         assert res_rem_rig == {"FINISHED"}, f"remove_impostor_preview_rig returned {res_rem_rig}"
 
         # Remove impostor
-        res_rem_imp = bpy.ops.lod_tool.remove_impostor()
+        res_rem_imp = bpy.ops.omnimesh.remove_impostor()
         assert res_rem_imp == {"FINISHED"}, f"remove_impostor returned {res_rem_imp}"
 
         record_stage(
@@ -343,7 +343,7 @@ def run_all_tests():
 
         props.chunk_cell_size = 2.0
         props.chunk_split_z = False
-        res_chunk = bpy.ops.lod_tool.spatial_chunk_and_generate()
+        res_chunk = bpy.ops.omnimesh.spatial_chunk_and_generate()
         assert res_chunk in ({"FINISHED"}, {"CANCELLED"}), f"spatial_chunk_and_generate returned {res_chunk}"
 
         record_stage(
@@ -360,22 +360,22 @@ def run_all_tests():
     # =========================================================================
     t0 = time.time()
     try:
-        res_mat_clean = bpy.ops.lod_tool.clean_and_repair_materials()
+        res_mat_clean = bpy.ops.omnimesh.clean_and_repair_materials()
         assert res_mat_clean == {"FINISHED"}, f"clean_and_repair_materials returned {res_mat_clean}"
 
         # Test PBR Auto Match with authentic SDK textures
-        res_automatch = bpy.ops.lod_tool.auto_match_pbr_folder(directory=textures_dir)
+        res_automatch = bpy.ops.omnimesh.auto_match_pbr_folder(directory=textures_dir)
         assert res_automatch in ({"FINISHED"}, {"CANCELLED"}), f"auto_match_pbr_folder returned {res_automatch}"
 
         # Test Rebuilt Import PBR Textures across LOD0
-        res_pbr_import = bpy.ops.lod_tool.import_pbr_set(directory=textures_dir)
+        res_pbr_import = bpy.ops.omnimesh.import_pbr_set(directory=textures_dir)
         assert res_pbr_import == {"FINISHED"}, f"import_pbr_set returned {res_pbr_import}"
 
         # Test PBR Channel Packing
         pbr_out_dir = os.path.join(temp_export_dir, "pbr_packed")
         os.makedirs(pbr_out_dir, exist_ok=True)
         props.export_directory = pbr_out_dir
-        res_pack = bpy.ops.lod_tool.pack_pbr_textures()
+        res_pack = bpy.ops.omnimesh.pack_pbr_textures()
         assert res_pack in ({"FINISHED"}, {"CANCELLED"}), f"pack_pbr_textures returned {res_pack}"
 
         # Test Material Preset Assignment
@@ -435,7 +435,7 @@ def run_all_tests():
             os.makedirs(out_path, exist_ok=True)
             props.target_engine = engine
             props.export_directory = out_path
-            res_exp = bpy.ops.lod_tool.export_engine_package()
+            res_exp = bpy.ops.omnimesh.export_engine_package()
             assert res_exp == {"FINISHED"}, f"export_engine_package for {engine} returned {res_exp}"
             files = os.listdir(out_path)
             engine_exports[engine] = files
@@ -455,25 +455,25 @@ def run_all_tests():
     t0 = time.time()
     try:
         # Toggle simulator on (modal operator returns {'RUNNING_MODAL'})
-        res_sim_on = bpy.ops.lod_tool.toggle_simulator()
+        res_sim_on = bpy.ops.omnimesh.toggle_simulator()
         assert res_sim_on in ({"FINISHED"}, {"RUNNING_MODAL"}), f"toggle_simulator (start) returned {res_sim_on}"
         assert props.is_simulator_active, "is_simulator_active should be True"
 
         # Reset distance
-        res_dist = bpy.ops.lod_tool.reset_virtual_distance()
+        res_dist = bpy.ops.omnimesh.reset_virtual_distance()
         assert res_dist == {"FINISHED"}, f"reset_virtual_distance returned {res_dist}"
 
         # Toggle simulator off
-        res_sim_off = bpy.ops.lod_tool.toggle_simulator()
+        res_sim_off = bpy.ops.omnimesh.toggle_simulator()
         assert res_sim_off in ({"FINISHED"}, {"RUNNING_MODAL"}), f"toggle_simulator (stop) returned {res_sim_off}"
         assert not props.is_simulator_active, "is_simulator_active should be False"
 
         # Toggle split preview
-        res_split_on = bpy.ops.lod_tool.toggle_split_preview()
+        res_split_on = bpy.ops.omnimesh.toggle_split_preview()
         assert res_split_on in ({"FINISHED"}, {"RUNNING_MODAL"}), (
             f"toggle_split_preview (start) returned {res_split_on}"
         )
-        res_split_off = bpy.ops.lod_tool.toggle_split_preview()
+        res_split_off = bpy.ops.omnimesh.toggle_split_preview()
         assert res_split_off in ({"FINISHED"}, {"RUNNING_MODAL"}), (
             f"toggle_split_preview (stop) returned {res_split_off}"
         )

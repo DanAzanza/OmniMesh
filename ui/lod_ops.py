@@ -80,7 +80,7 @@ except (ImportError, ValueError):
 class LOD_OT_reset_to_preset(Operator):
     """Reset LOD tiers and parameters to the active preset defaults."""
 
-    bl_idname = "lod_tool.reset_to_preset"
+    bl_idname = "omnimesh.reset_to_preset"
     bl_label = "Reset to Preset"
     bl_description = "Resets all tier budgets and transition metrics back to the active preset defaults"
     bl_options = {"REGISTER", "UNDO"}
@@ -102,7 +102,7 @@ class LOD_OT_reset_to_preset(Operator):
 class LOD_OT_analyze_and_configure(Operator):
     """Analyze mesh bounding envelope and initialize logarithmic LOD tiers."""
 
-    bl_idname = "lod_tool.analyze_and_configure"
+    bl_idname = "omnimesh.analyze_and_configure"
     bl_label = "Auto-Configure LOD Tiers"
     bl_description = "Analyze LOD0 bounding volume and compute default LOD tier budgets and switch distances"
     bl_options = {"REGISTER", "UNDO"}
@@ -137,7 +137,7 @@ class LOD_OT_analyze_and_configure(Operator):
 class LOD_OT_generate_all(Operator):
     """Generate all configured LOD tiers as Sibling Collections with QEM simplification and normal reprojection."""
 
-    bl_idname = "lod_tool.generate_all"
+    bl_idname = "omnimesh.generate_all"
     bl_label = "Generate All LODs"
     bl_description = "Generate all configured LOD tier collections with QEM simplification and normal reprojection"
     bl_options = {"REGISTER", "UNDO"}
@@ -197,7 +197,7 @@ class LOD_OT_generate_all(Operator):
             base_name=base_name,
             only_out_of_sync=bool(self.only_out_of_sync),
             blend_data=bdata,
-            impostor_callback=lambda _ctx: cast("Any", bpy.ops).lod_tool.generate_impostor(),
+            impostor_callback=lambda _ctx: cast("Any", bpy.ops).omnimesh.generate_impostor(),
         )
 
         if success:
@@ -212,7 +212,7 @@ class LOD_OT_generate_all(Operator):
 class LOD_OT_add_lod_tier(Operator):
     """Append a new LOD tier to the active configuration."""
 
-    bl_idname = "lod_tool.add_lod_tier"
+    bl_idname = "omnimesh.add_lod_tier"
     bl_label = "Add LOD Tier"
     bl_description = "Appends a new LOD tier to the current configuration"
     bl_options = {"REGISTER", "UNDO"}
@@ -267,7 +267,7 @@ class LOD_OT_add_lod_tier(Operator):
 class LOD_OT_remove_lod_tier(Operator):
     """Remove the active or specified LOD tier from configuration."""
 
-    bl_idname = "lod_tool.remove_lod_tier"
+    bl_idname = "omnimesh.remove_lod_tier"
     bl_label = "Remove LOD Tier"
     bl_description = "Removes the selected LOD tier from configuration"
     bl_options = {"REGISTER", "UNDO"}
@@ -313,7 +313,7 @@ class LOD_OT_remove_lod_tier(Operator):
 class LOD_OT_sync_selection_settings(Operator):
     """Copy LOD tool settings from active master mesh to all selected objects."""
 
-    bl_idname = "lod_tool.sync_selection_settings"
+    bl_idname = "omnimesh.sync_selection_settings"
     bl_label = "Copy Settings to Selection"
     bl_description = "Copy LOD settings from the active master object to all other selected mesh objects"
     bl_options = {"REGISTER", "UNDO"}
@@ -378,7 +378,7 @@ class LOD_OT_sync_selection_settings(Operator):
 class LOD_OT_select_master_asset(Operator):
     """Select and focus root master asset in 3D Viewport."""
 
-    bl_idname = "lod_tool.select_master_asset"
+    bl_idname = "omnimesh.select_master_asset"
     bl_label = "Select Master Asset"
     bl_description = "Select and focus the active master asset or LOD0 objects in the 3D Viewport"
     bl_options = {"REGISTER", "UNDO"}
@@ -410,7 +410,7 @@ class LOD_OT_select_master_asset(Operator):
 class LOD_OT_toggle_side_by_side(Operator):
     """Place all generated LOD tiers side-by-side along the X-axis for visual inspection, or restore original positions."""
 
-    bl_idname = "lod_tool.toggle_side_by_side"
+    bl_idname = "omnimesh.toggle_side_by_side"
     bl_label = "Toggle Side-by-Side LOD View"
     bl_description = (
         "Place all generated LOD tiers side-by-side along the X-axis for simultaneous inspection, or restore alignment"

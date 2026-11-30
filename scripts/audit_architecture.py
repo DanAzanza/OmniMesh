@@ -170,6 +170,7 @@ def scan_repository(repo_root: Path | None = None) -> dict[str, list[tuple[objec
         "except_pass_ratchet_in_core_exporters": [],
         "hasattr_blend_data_leak_in_core_exporters": [],
         "optional_blend_data_in_core": [],
+        "legacy_lod_tool_operator_idname": [],
         "commented_out_code_blocks": [],
         "file_length_over_750": [],
     }
@@ -234,6 +235,7 @@ def scan_repository(repo_root: Path | None = None) -> dict[str, list[tuple[objec
 
         is_core = rel_path.startswith("core/")
         is_core_or_exporter = is_core or rel_path.startswith("exporters/")
+        is_ui = rel_path.startswith("ui/")
 
         if is_core_or_exporter:
             for idx, line in enumerate(lines, 1):
@@ -291,6 +293,63 @@ def scan_repository(repo_root: Path | None = None) -> dict[str, list[tuple[objec
                     violations["context_blend_data_leak_in_core"].append(
                         (rel_path, node.lineno, 'getattr(..., "blend_data")')
                     )
+
+            # Check for legacy lod_tool.* operator IDs or bpy.ops.lod_tool calls in ui/
+            if is_ui and isinstance(node, ast.Assign):
+                for tgt in node.targets:
+                    if isinstance(tgt, ast.Name) and tgt.id == "bl_idname":
+                        if (
+                            isinstance(node.value, ast.Constant)
+                            and isinstance(node.value.value, str)
+                            and node.value.value.startswith("lod_tool.")
+                        ):
+                            violations["legacy_lod_tool_operator_idname"].append(
+                                (rel_path, node.lineno, f"bl_idname = {node.value.value!r}")
+                            )
+            if is_ui and isinstance(node, ast.Attribute) and node.attr == "lod_tool":
+                target_expr = node.value
+                if (
+                    isinstance(target_expr, ast.Call)
+                    and len(target_expr.args) >= 2
+                    and (
+                        (isinstance(target_expr.func, ast.Name) and target_expr.func.id == "cast")
+                        or (isinstance(target_expr.func, ast.Attribute) and target_expr.func.attr == "cast")
+                    )
+                ):
+                    target_expr = target_expr.args[1]
+                val_str = ast.unparse(target_expr)
+                if val_str == "bpy.ops" or val_str.endswith(".ops") or val_str == "ops":
+                    violations["legacy_lod_tool_operator_idname"].append(
+                        (rel_path, node.lineno, f"{ast.unparse(node.value)}.lod_tool")
+                    )
+            if is_ui and isinstance(node, ast.Call):
+                if isinstance(node.func, ast.Name) and node.func.id == "getattr" and len(node.args) >= 2:
+                    if isinstance(node.args[1], ast.Constant) and node.args[1].value == "lod_tool":
+                        first_arg = node.args[0]
+                        if (
+                            isinstance(first_arg, ast.Call)
+                            and len(first_arg.args) >= 2
+                            and (
+                                (isinstance(first_arg.func, ast.Name) and first_arg.func.id == "cast")
+                                or (isinstance(first_arg.func, ast.Attribute) and first_arg.func.attr == "cast")
+                            )
+                        ):
+                            first_arg = first_arg.args[1]
+                        first_str = ast.unparse(first_arg)
+                        if first_str == "bpy.ops" or first_str.endswith(".ops") or first_str == "ops":
+                            violations["legacy_lod_tool_operator_idname"].append(
+                                (rel_path, node.lineno, f'getattr({ast.unparse(node.args[0])}, "lod_tool")')
+                            )
+                elif isinstance(node.func, ast.Attribute) and node.func.attr == "operator" and node.args:
+                    arg0 = node.args[0]
+                    if (
+                        isinstance(arg0, ast.Constant)
+                        and isinstance(arg0.value, str)
+                        and arg0.value.startswith("lod_tool.")
+                    ):
+                        violations["legacy_lod_tool_operator_idname"].append(
+                            (rel_path, node.lineno, f".operator({arg0.value!r})")
+                        )
 
             # Check for presentation/UI layer imports in core/ and exporters/
             if is_core_or_exporter and isinstance(node, ast.ImportFrom):
@@ -543,6 +602,7 @@ def main() -> int:
         "except_pass_ratchet_in_core_exporters",
         "hasattr_blend_data_leak_in_core_exporters",
         "optional_blend_data_in_core",
+        "legacy_lod_tool_operator_idname",
     ]
     warning_categories = ["commented_out_code_blocks", "file_length_over_750"]
 

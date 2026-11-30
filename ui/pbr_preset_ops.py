@@ -90,7 +90,7 @@ logger = logging.getLogger(__name__)
 class LOD_OT_reload_pbr_presets(Operator):
     """Reload all PBR texture set presets from disk."""
 
-    bl_idname = "lod_tool.reload_pbr_presets"
+    bl_idname = "omnimesh.reload_pbr_presets"
     bl_label = "Reload Presets"
     bl_description = "Refreshes the PBR importer and exporter presets from built-in and user folders"
     bl_options = {"REGISTER"}
@@ -105,7 +105,7 @@ class LOD_OT_reload_pbr_presets(Operator):
 class LOD_OT_reset_pbr_preset(Operator):
     """Revert current custom preset override to factory default."""
 
-    bl_idname = "lod_tool.reset_pbr_preset"
+    bl_idname = "omnimesh.reset_pbr_preset"
     bl_label = "Reset to Built-in Default"
     bl_description = "Deletes user custom overrides for this preset and restores factory defaults"
     bl_options = {"REGISTER"}
@@ -130,7 +130,7 @@ class LOD_OT_reset_pbr_preset(Operator):
 class LOD_OT_create_import_preset(Operator):
     """Create a new custom PBR import preset from scratch or starter template."""
 
-    bl_idname = "lod_tool.create_import_preset"
+    bl_idname = "omnimesh.create_import_preset"
     bl_label = "New Import Preset"
     bl_description = "Creates a new custom PBR import preset profile with name and starter template"
     bl_options = {"REGISTER"}
@@ -193,7 +193,7 @@ class LOD_OT_create_import_preset(Operator):
 class LOD_OT_rename_import_preset(Operator):
     """Rename the active custom PBR import preset."""
 
-    bl_idname = "lod_tool.rename_import_preset"
+    bl_idname = "omnimesh.rename_import_preset"
     bl_label = "Rename Import Preset"
     bl_description = "Renames the active custom import preset file and display metadata"
     bl_options = {"REGISTER"}
@@ -252,7 +252,7 @@ class LOD_OT_rename_import_preset(Operator):
 class LOD_OT_create_export_preset(Operator):
     """Create a new custom PBR export preset from a starter template."""
 
-    bl_idname = "lod_tool.create_export_preset"
+    bl_idname = "omnimesh.create_export_preset"
     bl_label = "New Export Preset"
     bl_description = "Creates a new custom PBR export preset profile"
     bl_options = {"REGISTER"}
@@ -310,7 +310,7 @@ class LOD_OT_create_export_preset(Operator):
 class LOD_OT_rename_export_preset(Operator):
     """Rename the active custom PBR export preset."""
 
-    bl_idname = "lod_tool.rename_export_preset"
+    bl_idname = "omnimesh.rename_export_preset"
     bl_label = "Rename Export Preset"
     bl_description = "Renames the active custom export preset file and display metadata"
     bl_options = {"REGISTER"}
@@ -372,7 +372,7 @@ class LOD_OT_rename_export_preset(Operator):
 class LOD_OT_duplicate_preset(Operator):
     """Create an editable custom copy of the active preset."""
 
-    bl_idname = "lod_tool.duplicate_preset"
+    bl_idname = "omnimesh.duplicate_preset"
     bl_label = "Duplicate Preset"
     bl_description = "Clones the active preset into a new editable custom user preset"
     bl_options = {"REGISTER"}
@@ -482,7 +482,7 @@ class LOD_OT_duplicate_preset(Operator):
 class LOD_OT_duplicate_export_preset(Operator):
     """Legacy alias for duplicating export presets."""
 
-    bl_idname = "lod_tool.duplicate_export_preset"
+    bl_idname = "omnimesh.duplicate_export_preset"
     bl_label = "Duplicate Export Preset"
     bl_description = "Legacy operator alias to clone active export preset"
     bl_options = {"REGISTER"}
@@ -492,13 +492,13 @@ class LOD_OT_duplicate_export_preset(Operator):
     def execute(self, context: Any) -> set[Any]:
         if not bpy:
             return {"FINISHED"}
-        return cast(Any, bpy.ops).lod_tool.duplicate_preset(preset_type="EXPORT", new_name=self.new_name)
+        return cast(Any, bpy.ops).omnimesh.duplicate_preset(preset_type="EXPORT", new_name=self.new_name)
 
 
 class LOD_OT_save_import_preset(Operator):
     """Save active import configuration into the custom preset on disk."""
 
-    bl_idname = "lod_tool.save_import_preset"
+    bl_idname = "omnimesh.save_import_preset"
     bl_label = "Save Import Preset"
     bl_description = "Persists modified texture map rules and options to the active custom preset file"
     bl_options = {"REGISTER"}
@@ -525,7 +525,7 @@ class LOD_OT_save_import_preset(Operator):
 class LOD_OT_save_export_preset(Operator):
     """Save modified export configuration into the active custom preset."""
 
-    bl_idname = "lod_tool.save_export_preset"
+    bl_idname = "omnimesh.save_export_preset"
     bl_label = "Save Export Preset"
     bl_description = "Saves target engine, channel strategy, and naming settings to the active custom preset"
     bl_options = {"REGISTER"}
@@ -556,7 +556,7 @@ class LOD_OT_save_export_preset(Operator):
 class LOD_OT_open_presets_directory(Operator):
     """Open the user presets directory in the operating system file manager."""
 
-    bl_idname = "lod_tool.open_presets_directory"
+    bl_idname = "omnimesh.open_presets_directory"
     bl_label = "Open Presets Folder"
     bl_description = "Opens the custom preset folder in the operating system file manager"
     bl_options = {"REGISTER"}
@@ -599,7 +599,7 @@ class LOD_OT_open_presets_directory(Operator):
 class LOD_OT_delete_import_preset(Operator):
     """Permanently delete active custom import preset with confirmation."""
 
-    bl_idname = "lod_tool.delete_import_preset"
+    bl_idname = "omnimesh.delete_import_preset"
     bl_label = "Delete Custom Preset"
     bl_description = "Deletes the active custom import preset file and resets to factory default"
     bl_options = {"REGISTER"}
@@ -647,7 +647,7 @@ class LOD_OT_delete_import_preset(Operator):
 class LOD_OT_delete_export_preset(Operator):
     """Permanently delete active custom export preset and cleanly sanitize scene properties."""
 
-    bl_idname = "lod_tool.delete_export_preset"
+    bl_idname = "omnimesh.delete_export_preset"
     bl_label = "Delete Custom Preset"
     bl_description = "Deletes the active custom export preset file and resets to factory default"
     bl_options = {"REGISTER"}

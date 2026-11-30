@@ -252,13 +252,13 @@ def test_operator_classes_no_duplicates():
 
     idnames = [getattr(cls, "bl_idname", None) for cls in OPERATOR_CLASSES if hasattr(cls, "bl_idname")]
     assert len(idnames) == len(set(idnames)), f"Duplicate bl_idnames found: {idnames}"
-    assert "lod_tool.clean_and_repair_mesh" in idnames
-    assert "lod_tool.inspect_lod0" not in idnames
-    assert "lod_tool.generate_all" in idnames
-    assert "lod_tool.generate_collision_hulls" in idnames
-    assert "lod_tool.import_pbr_set" in idnames
-    assert "lod_tool.apply_all_modifiers" in idnames
-    assert "lod_tool.apply_transforms" in idnames
+    assert "omnimesh.clean_and_repair_mesh" in idnames
+    assert "omnimesh.inspect_lod0" not in idnames
+    assert "omnimesh.generate_all" in idnames
+    assert "omnimesh.generate_collision_hulls" in idnames
+    assert "omnimesh.import_pbr_set" in idnames
+    assert "omnimesh.apply_all_modifiers" in idnames
+    assert "omnimesh.apply_transforms" in idnames
 
 
 def test_lod_ot_apply_transforms(monkeypatch):
@@ -635,7 +635,7 @@ def test_lods_ui_reordering_materials_and_side_by_side(monkeypatch):
 
     tier0 = MagicMock(name="LOD0", actual_tris=1000, mat_slots_count=3, is_impostor=False, show_details=False)
     panel_mod._draw_lod_card(mock_box, tier0, 0, 1000, 3, 2)
-    assert not any(c.args and "lod_tool.solo_tier" in str(c.args[0]) for c in mock_row.operator.call_args_list)
+    assert not any(c.args and "omnimesh.solo_tier" in str(c.args[0]) for c in mock_row.operator.call_args_list)
     assert any(c.kwargs.get("text", "").endswith("3 mats") for c in mock_row.label.call_args_list)
 
     mock_props = MagicMock(
@@ -657,7 +657,7 @@ def test_lods_ui_reordering_materials_and_side_by_side(monkeypatch):
     mock_props.is_side_by_side_active = False
     panel_mod._draw_lods_testing_content(mock_layout, mock_ctx, mock_props)
     assert any(
-        "lod_tool.toggle_side_by_side" in str(c) and c.kwargs.get("text") == "Side-by-Side"
+        "omnimesh.toggle_side_by_side" in str(c) and c.kwargs.get("text") == "Side-by-Side"
         for c in mock_test_row.operator.call_args_list
     )
 
@@ -665,7 +665,7 @@ def test_lods_ui_reordering_materials_and_side_by_side(monkeypatch):
     mock_props.is_side_by_side_active = True
     panel_mod._draw_lods_testing_content(mock_layout, mock_ctx, mock_props)
     assert any(
-        "lod_tool.toggle_side_by_side" in str(c) and c.kwargs.get("text") == "Reset Alignment"
+        "omnimesh.toggle_side_by_side" in str(c) and c.kwargs.get("text") == "Reset Alignment"
         for c in mock_test_row.operator.call_args_list
     )
 

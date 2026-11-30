@@ -13,6 +13,22 @@ def mock_prop(*_args: Any, **_kwargs: Any) -> Any:
     return Any
 
 
+def _resolve_rna_type_names(cls: Any) -> tuple[str, ...]:
+    """Return candidate Blender RNA type names for a class (class name and operator bl_idname form)."""
+    names: list[str] = []
+    cls_name = getattr(cls, "__name__", "")
+    if cls_name:
+        names.append(cls_name)
+    bl_idname = getattr(cls, "bl_idname", "")
+    if isinstance(bl_idname, str) and "." in bl_idname:
+        prefix, suffix = bl_idname.split(".", 1)
+        if prefix and suffix:
+            op_rna_name = f"{prefix.upper()}_OT_{suffix}"
+            if op_rna_name not in names:
+                names.append(op_rna_name)
+    return tuple(names)
+
+
 def unregister_existing_class(
     bpy_mod: Any,
     cls: Any,
@@ -25,8 +41,15 @@ def unregister_existing_class(
     log = logger_inst or _logger
     cls_name = getattr(cls, "__name__", "cls")
     bpy_types = getattr(bpy_mod, "types", None)
-    existing = getattr(bpy_types, cls_name, None) if bpy_types is not None else None
-    for candidate in (existing, cls):
+    candidates: list[Any] = []
+    if bpy_types is not None:
+        for rna_name in _resolve_rna_type_names(cls):
+            existing = getattr(bpy_types, rna_name, None)
+            if existing is not None and existing not in candidates:
+                candidates.append(existing)
+    if cls not in candidates:
+        candidates.append(cls)
+    for candidate in candidates:
         if candidate is None or not getattr(candidate, "is_registered", False):
             continue
         try:
@@ -66,14 +89,16 @@ def unregister_classes(
     bpy_types = getattr(bpy_mod, "types", None)
     for cls in reversed(classes):
         cls_name = getattr(cls, "__name__", "cls")
-        existing = getattr(bpy_types, cls_name, None) if bpy_types is not None else None
         unregistered_any = False
-        if existing is not None and existing is not cls and getattr(existing, "is_registered", False):
-            try:
-                bpy_mod.utils.unregister_class(existing)
-                unregistered_any = True
-            except (RuntimeError, ValueError, TypeError, AttributeError) as exc:
-                log.debug("Safe unregister skipped %s: %s", cls_name, exc)
+        if bpy_types is not None:
+            for rna_name in _resolve_rna_type_names(cls):
+                existing = getattr(bpy_types, rna_name, None)
+                if existing is not None and existing is not cls and getattr(existing, "is_registered", False):
+                    try:
+                        bpy_mod.utils.unregister_class(existing)
+                        unregistered_any = True
+                    except (RuntimeError, ValueError, TypeError, AttributeError) as exc:
+                        log.debug("Safe unregister skipped %s: %s", cls_name, exc)
         if not unregistered_any or getattr(cls, "is_registered", False):
             try:
                 bpy_mod.utils.unregister_class(cls)

@@ -279,7 +279,7 @@ def test_preset_operator_classes_integrity():
     idnames = [cls.bl_idname for cls in PRESET_OPERATOR_CLASSES]
     assert len(idnames) == len(set(idnames)), "Operator bl_idname entries must be strictly unique."
     for cls in PRESET_OPERATOR_CLASSES:
-        assert hasattr(cls, "bl_idname") and cls.bl_idname.startswith("lod_tool.")
+        assert hasattr(cls, "bl_idname") and cls.bl_idname.startswith("omnimesh.")
         assert hasattr(cls, "bl_label") and len(cls.bl_label) > 0
 
 

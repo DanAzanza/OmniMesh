@@ -326,7 +326,7 @@ class TestLodPresetOpsDeep:
         ctx: Any = SimpleNamespace(scene=SimpleNamespace(lod_tool=props), window_manager=wm)
 
         fake_bpy = MagicMock()
-        fake_bpy.ops.lod_tool.analyze_and_configure.return_value = {"FINISHED"}
+        fake_bpy.ops.omnimesh.analyze_and_configure.return_value = {"FINISHED"}
 
         with (
             patch.object(lod_preset_ops, "bpy", fake_bpy),
@@ -498,8 +498,8 @@ class TestExportOpsDeep:
                 patch.object(ExporterManager, "export_asset", return_value=(True, "Exported glTF")),
             ):
                 ctx.active_object = arm
-                fake_bpy.ops.lod_tool.pack_pbr_textures.side_effect = OSError("pack skip")
-                fake_bpy.ops.lod_tool.bake_rig_animation.side_effect = RuntimeError("bake skip")
+                fake_bpy.ops.omnimesh.pack_pbr_textures.side_effect = OSError("pack skip")
+                fake_bpy.ops.omnimesh.bake_rig_animation.side_effect = RuntimeError("bake skip")
                 assert exp_op.execute(ctx) == {"FINISHED"}
 
             with (

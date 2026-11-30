@@ -385,3 +385,29 @@ def test_audit_catches_pyright_suppression_bpy_alias_and_nested_any(
     assert violations["context_leak_in_core_exporters"][0][2] == "b.context"
     assert len(violations["bpy_data_ratchet_in_core_exporters"]) == 1
     assert len(violations["any_in_core_exporter_signatures"]) == 2
+
+
+def test_audit_catches_legacy_lod_tool_operator_idnames_in_ui(tmp_path: Path) -> None:
+    ui_dir = tmp_path / "ui"
+    ui_dir.mkdir(parents=True, exist_ok=True)
+    (ui_dir / "legacy_ops.py").write_text(
+        "from typing import Any, cast\n"
+        "class LOD_OT_bad:\n"
+        '    bl_idname = "lod_tool.bad_op"\n'
+        "def run(context, bpy, layout):\n"
+        "    props = context.scene.lod_tool\n"
+        '    layout.operator("lod_tool.bad_op")\n'
+        '    fn = getattr(cast(Any, bpy.ops), "lod_tool", None)\n'
+        "    return props, bpy.ops.lod_tool.bad_op(), cast(Any, bpy.ops).lod_tool.bad_op(), fn\n",
+        encoding="utf-8",
+    )
+
+    violations = scan_repository(tmp_path)
+    legacy = violations["legacy_lod_tool_operator_idname"]
+    assert len(legacy) == 5
+    reasons = [str(item[2]) for item in legacy]
+    assert any("bl_idname = 'lod_tool.bad_op'" in r for r in reasons)
+    assert any(".operator('lod_tool.bad_op')" in r for r in reasons)
+    assert any("bpy.ops.lod_tool" in r for r in reasons)
+    assert any("cast(Any, bpy.ops).lod_tool" in r for r in reasons)
+    assert any('getattr(cast(Any, bpy.ops), "lod_tool")' in r for r in reasons)

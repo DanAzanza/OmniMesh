@@ -172,7 +172,7 @@ class TestEngineExportAndSimulatorPipeline(unittest.TestCase):
             scrub_res = LODSimulatorEngine.evaluate_distance_scrub(bpy.context, distance_m=10.0, blend_data=bpy.data)
             self.assertIsInstance(scrub_res, dict)
 
-            ops: Any = cast(Any, bpy.ops).lod_tool
+            ops: Any = cast(Any, bpy.ops).omnimesh
             # 2. Operator toggle simulator
             res_toggle = ops.toggle_simulator()
             self.assertIn(res_toggle, ({"FINISHED"}, {"CANCELLED"}))

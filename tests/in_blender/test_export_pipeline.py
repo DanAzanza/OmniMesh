@@ -64,7 +64,7 @@ class TestExportPipeline(unittest.TestCase):
             props.export_base_name = "SM_ExpAsset"
             props.export_packed_textures = False
 
-            ops: Any = cast(Any, bpy.ops).lod_tool
+            ops: Any = cast(Any, bpy.ops).omnimesh
             ops.analyze_and_configure()
             ops.generate_all()
 
@@ -281,7 +281,7 @@ class TestExportPipeline(unittest.TestCase):
             props.impostor_resolution = "512"
             props.export_packed_textures = True
 
-            ops: Any = cast(Any, bpy.ops).lod_tool
+            ops: Any = cast(Any, bpy.ops).omnimesh
             ops.analyze_and_configure()
             ops.generate_all()
 

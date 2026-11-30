@@ -46,7 +46,7 @@ class TestCollisionPipeline(unittest.TestCase):
             props.collision_decomposition_mode = "PER_OBJECT"
             props.collision_hull_count = 2
 
-            ops: Any = cast(Any, bpy.ops).lod_tool
+            ops: Any = cast(Any, bpy.ops).omnimesh
             res = ops.generate_collision_hulls()
             self.assertEqual(res, {"FINISHED"})
 
@@ -90,7 +90,7 @@ class TestCollisionPipeline(unittest.TestCase):
             props.collision_decomposition_mode = "CONSOLIDATED"
             props.collision_hull_count = 2
 
-            ops: Any = cast(Any, bpy.ops).lod_tool
+            ops: Any = cast(Any, bpy.ops).omnimesh
             res = ops.generate_collision_hulls()
             self.assertEqual(res, {"FINISHED"})
 

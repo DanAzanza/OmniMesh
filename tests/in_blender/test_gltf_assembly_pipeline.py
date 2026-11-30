@@ -127,7 +127,7 @@ class TestGLTFAssemblyPipeline(unittest.TestCase):
             self.assertEqual(classify_imported_mesh_node(cube_obj), "INTERACTION_VOLUME")
 
     def test_pack_pbr_textures_operator(self) -> None:
-        """Verify lod_tool.pack_pbr_textures executes channel packing pipeline."""
+        """Verify omnimesh.pack_pbr_textures executes channel packing pipeline."""
         with in_blender_sandbox() as scene:
             if scene is None or bpy is None:
                 return
@@ -144,7 +144,7 @@ class TestGLTFAssemblyPipeline(unittest.TestCase):
                     props.target_engine = "UE5"
                     props.texture_max_resolution = "1024"
 
-                ops: Any = cast(Any, bpy.ops).lod_tool
+                ops: Any = cast(Any, bpy.ops).omnimesh
                 res = ops.pack_pbr_textures()
                 self.assertEqual(res, {"FINISHED"})
 

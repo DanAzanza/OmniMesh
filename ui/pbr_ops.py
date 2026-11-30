@@ -96,7 +96,7 @@ except (ImportError, ValueError):
 class LOD_OT_import_pbr_set(Operator):
     """Inspect and resolve PBR textures across all LOD0 materials using the active preset."""
 
-    bl_idname = "lod_tool.import_pbr_set"
+    bl_idname = "omnimesh.import_pbr_set"
     bl_label = "Import PBR Textures"
     bl_description = "Choose a texture folder and wire matching PBR maps into LOD0 materials using the active preset"
     bl_options = {"REGISTER", "UNDO"}
@@ -274,7 +274,7 @@ class LOD_OT_import_pbr_set(Operator):
 class LOD_OT_auto_match_pbr_folder(Operator):
     """Scan directory and match texture sets to mesh material slots using active preset."""
 
-    bl_idname = "lod_tool.auto_match_pbr_folder"
+    bl_idname = "omnimesh.auto_match_pbr_folder"
     bl_label = "Auto-Match PBR Folder"
     bl_description = "Scan a folder and automatically assign matching PBR texture sets to LOD0 materials"
     bl_options = {"REGISTER", "UNDO"}
@@ -383,7 +383,7 @@ class LOD_OT_auto_match_pbr_folder(Operator):
 class LOD_OT_relink_project_textures(Operator):
     """Compatibility alias redirecting to Import PBR Textures."""
 
-    bl_idname = "lod_tool.relink_project_textures"
+    bl_idname = "omnimesh.relink_project_textures"
     bl_label = "Auto-Relink Missing Textures"
     bl_description = "Locate a folder to relink and re-import PBR textures onto LOD0 materials"
     bl_options = {"REGISTER", "UNDO"}
@@ -397,7 +397,7 @@ class LOD_OT_relink_project_textures(Operator):
     def execute(self, context: Any) -> set[Any]:
         if not bpy or not context:
             return {"FINISHED"}
-        op_fn = getattr(getattr(bpy.ops, "lod_tool", None), "import_pbr_set", None)
+        op_fn = getattr(getattr(bpy.ops, "omnimesh", None), "import_pbr_set", None)
         if callable(op_fn):
             res = op_fn(directory=getattr(self, "directory", ""))
             return res if isinstance(res, set) else {"FINISHED"}

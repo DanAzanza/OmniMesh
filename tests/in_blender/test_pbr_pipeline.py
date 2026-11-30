@@ -168,7 +168,7 @@ class TestPBRPipeline(unittest.TestCase):
             if bpy is None or scene is None:
                 return
 
-            lod_ops: Any = getattr(bpy.ops, "lod_tool", None)
+            lod_ops: Any = getattr(bpy.ops, "omnimesh", None)
             if lod_ops is None:
                 self.fail("lod_tool operator category not registered in Blender bpy.ops")
 

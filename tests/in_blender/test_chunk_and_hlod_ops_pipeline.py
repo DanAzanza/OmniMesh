@@ -36,7 +36,7 @@ class TestChunkAndHLODOpsPipeline(unittest.TestCase):
             self.skipTest("Blender bpy runtime not available.")
 
     def test_spatial_chunk_and_generate_operator(self) -> None:
-        """Verify lod_tool.spatial_chunk_and_generate creates partitioned chunks and decimation tiers."""
+        """Verify omnimesh.spatial_chunk_and_generate creates partitioned chunks and decimation tiers."""
         with in_blender_sandbox() as scene:
             if scene is None or bpy is None:
                 return
@@ -63,7 +63,7 @@ class TestChunkAndHLODOpsPipeline(unittest.TestCase):
                     t1.tier_index = 1
                     t1.target_tris_pct = 50.0
 
-            ops: Any = cast(Any, bpy.ops).lod_tool
+            ops: Any = cast(Any, bpy.ops).omnimesh
             res = ops.spatial_chunk_and_generate()
             self.assertEqual(res, {"FINISHED"})
 
@@ -164,7 +164,7 @@ class TestChunkAndHLODOpsPipeline(unittest.TestCase):
                 self.assertTrue(shell_applied)
 
     def test_voxel_scan_cleanup_operator(self) -> None:
-        """Verify lod_tool.voxel_scan_cleanup reconstructs noisy/complex surface geometry."""
+        """Verify omnimesh.voxel_scan_cleanup reconstructs noisy/complex surface geometry."""
         with in_blender_sandbox() as scene:
             if scene is None or bpy is None:
                 return
@@ -180,7 +180,7 @@ class TestChunkAndHLODOpsPipeline(unittest.TestCase):
             if props:
                 props.scan_remesh_voxel_size = 0.08
 
-            ops: Any = cast(Any, bpy.ops).lod_tool
+            ops: Any = cast(Any, bpy.ops).omnimesh
             res = ops.voxel_scan_cleanup()
             self.assertEqual(res, {"FINISHED"})
 

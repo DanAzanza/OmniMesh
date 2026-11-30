@@ -39,7 +39,7 @@ class TestLODGenerationPipeline(unittest.TestCase):
                 obj.select_set(True)
             bpy.context.view_layer.objects.active = mesh_objs[0]
 
-            ops: Any = cast(Any, bpy.ops).lod_tool
+            ops: Any = cast(Any, bpy.ops).omnimesh
             res = ops.analyze_and_configure()
             self.assertEqual(res, {"FINISHED"})
 
@@ -68,7 +68,7 @@ class TestLODGenerationPipeline(unittest.TestCase):
                 return
             props.export_base_name = "SM_DagAsset"
 
-            ops: Any = cast(Any, bpy.ops).lod_tool
+            ops: Any = cast(Any, bpy.ops).omnimesh
             ops.analyze_and_configure()
             res = ops.generate_all()
             self.assertEqual(res, {"FINISHED"})
@@ -112,7 +112,7 @@ class TestLODGenerationPipeline(unittest.TestCase):
             props.max_bone_influences = "4"
             props.purge_shape_keys = True
 
-            ops: Any = cast(Any, bpy.ops).lod_tool
+            ops: Any = cast(Any, bpy.ops).omnimesh
             ops.analyze_and_configure()
             res = ops.generate_all()
             self.assertEqual(res, {"FINISHED"})

@@ -50,7 +50,7 @@ class TestCleanupPipeline(unittest.TestCase):
             props.cleanup_enable_weld = False
             props.cleanup_normal_policy = "OFF"
 
-            ops: Any = cast(Any, bpy.ops).lod_tool
+            ops: Any = cast(Any, bpy.ops).omnimesh
             res = ops.clean_and_repair_mesh()
             self.assertEqual(res, {"FINISHED"})
 
@@ -88,7 +88,7 @@ class TestCleanupPipeline(unittest.TestCase):
             if props is None:
                 return
             props.mat_cleanup_purge_unused_slots = True
-            ops: Any = cast(Any, bpy.ops).lod_tool
+            ops: Any = cast(Any, bpy.ops).omnimesh
             res = ops.clean_and_repair_materials()
             self.assertEqual(res, {"FINISHED"})
             self.assertEqual(len(cube_data.materials), 0)
@@ -223,7 +223,7 @@ class TestCleanupPipeline(unittest.TestCase):
             props: Any = getattr(scene, "lod_tool", None)
             if props is None:
                 return
-            ops: Any = cast(Any, bpy.ops).lod_tool
+            ops: Any = cast(Any, bpy.ops).omnimesh
 
             # Negative boundary: all 8 cleanup flags False -> nothing modified
             props.mat_cleanup_purge_unused_slots = False

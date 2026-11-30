@@ -114,7 +114,7 @@ class TestShaderDeepBakingPipeline(unittest.TestCase):
             dup_name = f"ExportPreDup_{ts}"
             renamed_name = f"ExportPreRenamed_{ts}"
 
-            ops_lod: Any = cast(Any, bpy.ops).lod_tool
+            ops_lod: Any = cast(Any, bpy.ops).omnimesh
             new_id = ""
             dup_id = ""
             renamed_id = ""
@@ -188,7 +188,7 @@ class TestShaderDeepBakingPipeline(unittest.TestCase):
             initial_name = f"ImportPre_{ts}"
             renamed_name = f"ImportPreRenamed_{ts}"
 
-            ops_lod: Any = cast(Any, bpy.ops).lod_tool
+            ops_lod: Any = cast(Any, bpy.ops).omnimesh
             new_id = ""
             renamed_id = ""
             try:

@@ -98,7 +98,7 @@ class TestRiggingPipeline(unittest.TestCase):
             assert arm_obj.animation_data is not None
             arm_obj.animation_data.action = action
             bpy.context.view_layer.objects.active = arm_obj
-            res = cast(Any, bpy.ops).lod_tool.bake_rig_animation()
+            res = cast(Any, bpy.ops).omnimesh.bake_rig_animation()
             self.assertEqual(res, {"FINISHED"})
 
 

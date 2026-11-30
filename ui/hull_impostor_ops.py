@@ -67,7 +67,7 @@ except (ImportError, ValueError):
 class LOD_OT_generate_impostor(Operator):
     """Generate camera-facing or octahedral billboard impostor representation for distant LOD."""
 
-    bl_idname = "lod_tool.generate_impostor"
+    bl_idname = "omnimesh.generate_impostor"
     bl_label = "Generate Impostor"
     bl_description = "Bake textures and generate an orthogonal or octahedral billboard impostor mesh"
     bl_options = {"REGISTER", "UNDO"}
@@ -262,7 +262,7 @@ def _attach_octahedral_viewport_billboard(
 class LOD_OT_generate_collision_hulls(Operator):
     """Generate multi-convex collision decomposition hulls in sibling collection {BaseName}_Colliders."""
 
-    bl_idname = "lod_tool.generate_collision_hulls"
+    bl_idname = "omnimesh.generate_collision_hulls"
     bl_label = "Generate Collision Hulls"
     bl_description = "Decompose LOD0 meshes into convex collision hulls in {BaseName}_Colliders"
     bl_options = {"REGISTER", "UNDO"}

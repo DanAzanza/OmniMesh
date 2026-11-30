@@ -84,16 +84,16 @@ def _draw_tab_import(layout: Any, context: Any, props: Any) -> None:
     row_preset.use_property_split = False
     row_preset.prop(props, "pbr_import_preset", text="Preset")
     row_preset.popover(panel="OMNIMESH_PT_popover_import_preset", icon="PREFERENCES", text="")
-    op_dup_pbr = row_preset.operator("lod_tool.duplicate_preset", text="", icon="DUPLICATE")
+    op_dup_pbr = row_preset.operator("omnimesh.duplicate_preset", text="", icon="DUPLICATE")
     if op_dup_pbr is not None:
         op_dup_pbr.preset_type = "IMPORT"
     sub_del_pbr = row_preset.row(align=True)
     sub_del_pbr.enabled = not is_builtin_pbr
-    sub_del_pbr.operator("lod_tool.delete_import_preset", text="", icon="X")
+    sub_del_pbr.operator("omnimesh.delete_import_preset", text="", icon="X")
 
     row_btn = box_pbr.row(align=True)
     row_btn.use_property_split = False
-    row_btn.operator("lod_tool.import_pbr_set", text="Import PBR Textures", icon="IMPORT")
+    row_btn.operator("omnimesh.import_pbr_set", text="Import PBR Textures", icon="IMPORT")
 
     if getattr(props, "last_pbr_import_summary", ""):
         box_pbr.label(text=props.last_pbr_import_summary, icon="CHECKMARK")
@@ -109,12 +109,12 @@ def _draw_tab_add(layout: Any, context: Any, props: Any) -> None:
 
     row_imp = box_gen.row(align=True)
     row_imp.use_property_split = False
-    row_imp.operator("lod_tool.generate_impostor", text="Impostor", icon="IMAGE_PLANE")
+    row_imp.operator("omnimesh.generate_impostor", text="Impostor", icon="IMAGE_PLANE")
     row_imp.popover(panel="OMNIMESH_PT_popover_impostor", icon="PREFERENCES", text="")
 
     row_col = box_gen.row(align=True)
     row_col.use_property_split = False
-    row_col.operator("lod_tool.generate_collision_hulls", text="Colliders", icon="MOD_PHYSICS")
+    row_col.operator("omnimesh.generate_collision_hulls", text="Colliders", icon="MOD_PHYSICS")
     row_col.popover(panel="OMNIMESH_PT_popover_collision", icon="PREFERENCES", text="")
 
     cfg_props = getattr(props, "config_presets", None)
@@ -167,12 +167,12 @@ def _draw_tab_modify(layout: Any, context: Any, props: Any) -> None:
 
     row_san = box_clean.row(align=True)
     row_san.use_property_split = False
-    row_san.operator("lod_tool.clean_and_repair_mesh", text="Clean Mesh", icon="BRUSH_DATA")
+    row_san.operator("omnimesh.clean_and_repair_mesh", text="Clean Mesh", icon="BRUSH_DATA")
     row_san.popover(panel="OMNIMESH_PT_popover_sanitize", icon="PREFERENCES", text="")
 
     row_mat = box_clean.row(align=True)
     row_mat.use_property_split = False
-    row_mat.operator("lod_tool.clean_and_repair_materials", text="Clean Materials", icon="MATERIAL_DATA")
+    row_mat.operator("omnimesh.clean_and_repair_materials", text="Clean Materials", icon="MATERIAL_DATA")
     row_mat.popover(panel="OMNIMESH_PT_popover_materials", icon="PREFERENCES", text="")
 
     # 2. Impostors, Colliders, Vehicle Config & Interaction Features
@@ -189,7 +189,7 @@ def _draw_tab_modify(layout: Any, context: Any, props: Any) -> None:
     row_chk_mode.prop(props, "chunk_partitioning_mode", text="Mode")
     row_chk_act = box_chunk.row(align=True)
     row_chk_act.use_property_split = False
-    row_chk_act.operator("lod_tool.spatial_chunk_and_generate", text="Partition & Chunk LOD0", icon="MESH_GRID")
+    row_chk_act.operator("omnimesh.spatial_chunk_and_generate", text="Partition & Chunk LOD0", icon="MESH_GRID")
 
 
 # Tab 3: LODs
@@ -201,7 +201,7 @@ def _draw_selection_banners(layout: Any, context: Any) -> None:
     if len(sel_meshes) > 1:
         row_sync = layout.row(align=True)
         row_sync.operator(
-            "lod_tool.sync_selection_settings",
+            "omnimesh.sync_selection_settings",
             text=f"Sync Settings to Selection ({len(sel_meshes)} meshes)",
             icon="COMMUNITY",
         )
@@ -215,7 +215,7 @@ def _draw_selection_banners(layout: Any, context: Any) -> None:
                 root_name = root_val.name if is_object_valid(root_val) else str(root_val)
                 row_nav = layout.row(align=True)
                 row_nav.label(text=f"Sub-LOD of '{root_name}'", icon="LINKED")
-                row_nav.operator("lod_tool.select_master_asset", text="Select Master", icon="RESTRICT_SELECT_OFF")
+                row_nav.operator("omnimesh.select_master_asset", text="Select Master", icon="RESTRICT_SELECT_OFF")
 
 
 def _calculate_base_tris(context: Any, props: Any, active_obj: Any) -> int:
@@ -297,7 +297,7 @@ def _draw_lod_card(box_lod: Any, tier: Any, idx: int, base_tris: int, base_mats:
     row_hdr.label(text=state_labels.get(state, "Planned"))
 
     if idx > 0 and total_tiers > 1:
-        op_del = row_hdr.operator("lod_tool.remove_lod_tier", text="", icon="X", emboss=False)
+        op_del = row_hdr.operator("omnimesh.remove_lod_tier", text="", icon="X", emboss=False)
         op_del.tier_index = idx
 
     if idx > 0 and getattr(tier, "show_details", False):
@@ -330,12 +330,12 @@ def _draw_tab_lods(layout: Any, context: Any, props: Any) -> None:
     row_preset.use_property_split = False
     row_preset.prop(props, "lod_preset", text="Preset")
     row_preset.popover(panel="OMNIMESH_PT_popover_lod_preset", icon="PREFERENCES", text="")
-    op_dup_lod = row_preset.operator("lod_tool.duplicate_preset", text="", icon="DUPLICATE")
+    op_dup_lod = row_preset.operator("omnimesh.duplicate_preset", text="", icon="DUPLICATE")
     if op_dup_lod is not None:
         op_dup_lod.preset_type = "LOD"
     sub_del_lod = row_preset.row(align=True)
     sub_del_lod.enabled = not is_builtin_lod
-    sub_del_lod.operator("lod_tool.delete_lod_preset", text="", icon="X")
+    sub_del_lod.operator("omnimesh.delete_lod_preset", text="", icon="X")
 
     box_lod.prop(props, "tau_sse", text="Visual Stability (τ_sse)", slider=True)
 
@@ -350,20 +350,20 @@ def _draw_tab_lods(layout: Any, context: Any, props: Any) -> None:
                 has_out_of_sync = True
 
         row_add = box_lod.row(align=True)
-        row_add.operator("lod_tool.add_lod_tier", text="Add LOD Tier", icon="ADD")
+        row_add.operator("omnimesh.add_lod_tier", text="Add LOD Tier", icon="ADD")
 
         row_cull = box_lod.row(align=True)
         row_cull.prop(props, "cull_screen_size_pct", text="Cull at Screen Size", slider=True)
     else:
         box_info = box_lod.box()
         box_info.label(text="No LOD tiers projected.", icon="INFO")
-        box_info.operator("lod_tool.reset_to_preset", text="Project From Preset", icon="FILE_REFRESH")
+        box_info.operator("omnimesh.reset_to_preset", text="Project From Preset", icon="FILE_REFRESH")
 
     row_act = box_lod.row(align=True)
     row_act.use_property_split = False
     row_act.scale_y = 1.35
     action_text = "Update Out-of-Sync LODs" if has_out_of_sync else "Generate All LODs"
-    op_gen = row_act.operator("lod_tool.generate_all", text=action_text, icon="GEOMETRY_NODES")
+    op_gen = row_act.operator("omnimesh.generate_all", text=action_text, icon="GEOMETRY_NODES")
     if op_gen is not None:
         op_gen.only_out_of_sync = has_out_of_sync
     row_act.popover(panel="OMNIMESH_PT_popover_generate", icon="PREFERENCES", text="")
@@ -380,21 +380,21 @@ def _draw_lods_testing_content(layout: Any, context: Any, props: Any) -> None:
     row_test.use_property_split = False
     row_test.scale_y = 1.15
     if props.is_simulator_running:
-        row_test.operator("lod_tool.toggle_simulator", text="Stop Simulator", icon="CANCEL")
+        row_test.operator("omnimesh.toggle_simulator", text="Stop Simulator", icon="CANCEL")
     else:
-        row_test.operator("lod_tool.toggle_simulator", text="Live Simulator", icon="PLAY")
+        row_test.operator("omnimesh.toggle_simulator", text="Live Simulator", icon="PLAY")
 
     if getattr(props, "is_side_by_side_active", False):
-        row_test.operator("lod_tool.toggle_side_by_side", text="Reset Alignment", icon="CANCEL")
+        row_test.operator("omnimesh.toggle_side_by_side", text="Reset Alignment", icon="CANCEL")
     else:
-        row_test.operator("lod_tool.toggle_side_by_side", text="Side-by-Side", icon="ALIGN_JUSTIFY")
+        row_test.operator("omnimesh.toggle_side_by_side", text="Side-by-Side", icon="ALIGN_JUSTIFY")
 
     row_sweep = box_test.row(align=True)
     row_sweep.use_property_split = False
     row_sweep.prop(props, "virtual_distance_override", text="Distance (m)", slider=True)
     v_dist = getattr(props, "virtual_distance_override", 0.0)
     if isinstance(v_dist, (int, float)) and v_dist > 0.0:
-        row_sweep.operator("lod_tool.reset_virtual_distance", text="", icon="LOOP_BACK")
+        row_sweep.operator("omnimesh.reset_virtual_distance", text="", icon="LOOP_BACK")
 
     if getattr(props, "last_scrub_status", "") and (
         (isinstance(v_dist, (int, float)) and v_dist > 0.0) or getattr(props, "is_simulator_running", False)
@@ -420,12 +420,12 @@ def _draw_tab_export(layout: Any, context: Any, props: Any) -> None:
     row_preset.use_property_split = False
     row_preset.prop(props, "pbr_export_preset", text="Preset")
     row_preset.popover(panel="OMNIMESH_PT_popover_export_preset", icon="PREFERENCES", text="")
-    op_dup_exp = row_preset.operator("lod_tool.duplicate_preset", text="", icon="DUPLICATE")
+    op_dup_exp = row_preset.operator("omnimesh.duplicate_preset", text="", icon="DUPLICATE")
     if op_dup_exp is not None:
         op_dup_exp.preset_type = "EXPORT"
     sub_del_exp = row_preset.row(align=True)
     sub_del_exp.enabled = not is_builtin_exp
-    sub_del_exp.operator("lod_tool.delete_export_preset", text="", icon="X")
+    sub_del_exp.operator("omnimesh.delete_export_preset", text="", icon="X")
 
     row_path_exp = box_exp.row(align=True)
     row_path_exp.use_property_split = False
@@ -434,7 +434,7 @@ def _draw_tab_export(layout: Any, context: Any, props: Any) -> None:
     row2_exp = box_exp.row(align=True)
     row2_exp.use_property_split = False
     row2_exp.scale_y = 1.2
-    row2_exp.operator("lod_tool.export_engine_package", text="Export", icon="PACKAGE")
+    row2_exp.operator("omnimesh.export_engine_package", text="Export", icon="PACKAGE")
 
 
 # Central Panel

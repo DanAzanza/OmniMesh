@@ -62,7 +62,7 @@ except (ImportError, ValueError):
 class LOD_OT_spatial_chunk_and_generate(Operator):
     """Spatially partitions massive assets into AABB grid chunks with seam-locked LODs and HLOD merging."""
 
-    bl_idname = "lod_tool.spatial_chunk_and_generate"
+    bl_idname = "omnimesh.spatial_chunk_and_generate"
     bl_label = "Partition & Generate Chunked LODs"
     bl_description = "Split large assets into spatial grid chunks and generate seam-locked LODs and HLOD clusters"
     bl_options = {"REGISTER", "UNDO"}
@@ -421,7 +421,7 @@ class LOD_OT_spatial_chunk_and_generate(Operator):
 class LOD_OT_voxel_scan_cleanup(Operator):
     """Opt-in Pre-Processing: Remeshes raw, non-manifold photogrammetry scans into a clean watertight shell across LOD0 meshes."""
 
-    bl_idname = "lod_tool.voxel_scan_cleanup"
+    bl_idname = "omnimesh.voxel_scan_cleanup"
     bl_label = "Voxel Reconstruct Scan"
     bl_description = "Voxel-remesh non-manifold photogrammetry scans into a watertight shell across LOD0 meshes"
     bl_options = {"REGISTER", "UNDO"}

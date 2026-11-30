@@ -45,7 +45,7 @@ class TestSpatialChunkingPipeline(unittest.TestCase):
                 obj.select_set(True)
             bpy.context.view_layer.objects.active = mesh_objs[0]
 
-            ops: Any = cast(Any, bpy.ops).lod_tool
+            ops: Any = cast(Any, bpy.ops).omnimesh
             res_gen = ops.generate_collision_hulls()
             self.assertEqual(res_gen, {"FINISHED"})
 

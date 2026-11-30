@@ -265,7 +265,7 @@ TEMPLATE_ITEMS: list[tuple[str, str, str]] = [
 class LOD_OT_init_preset_maps(Operator):
     """Initializes active PBR preset maps from built-in or custom definition."""
 
-    bl_idname = "lod_tool.init_preset_maps"
+    bl_idname = "omnimesh.init_preset_maps"
     bl_label = "Initialize Preset Maps"
     bl_description = "Synchronizes active preset maps for texture import and export"
     bl_options = {"REGISTER"}
@@ -290,7 +290,7 @@ class LOD_OT_init_preset_maps(Operator):
 class LOD_OT_add_preset_map(Operator):
     """Add a new custom texture map rule to the active import preset."""
 
-    bl_idname = "lod_tool.add_preset_map"
+    bl_idname = "omnimesh.add_preset_map"
     bl_label = "Add Custom Map"
     bl_description = "Adds a new texture map rule to the active preset"
     bl_options = {"REGISTER"}
@@ -332,7 +332,7 @@ class LOD_OT_add_preset_map(Operator):
 class LOD_OT_add_map_template(Operator):
     """Add a standard PBR texture map rule preconfigured with industry-standard suffixes and channels."""
 
-    bl_idname = "lod_tool.add_map_template"
+    bl_idname = "omnimesh.add_map_template"
     bl_label = "Add Standard PBR Map"
     bl_description = "Adds a standard PBR texture map with preconfigured suffixes, color space, and socket routing"
     bl_options = {"REGISTER"}
@@ -411,7 +411,7 @@ class LOD_OT_add_map_template(Operator):
 class LOD_OT_delete_preset_map(Operator):
     """Delete the selected texture map rule from the active import preset."""
 
-    bl_idname = "lod_tool.delete_preset_map"
+    bl_idname = "omnimesh.delete_preset_map"
     bl_label = "Delete Map Definition"
     bl_description = "Removes the selected texture map rule from the active preset"
     bl_options = {"REGISTER"}
@@ -454,7 +454,7 @@ class LOD_OT_delete_preset_map(Operator):
 class LOD_OT_move_preset_map(Operator):
     """Move texture map rule up or down in the evaluation sequence."""
 
-    bl_idname = "lod_tool.move_preset_map"
+    bl_idname = "omnimesh.move_preset_map"
     bl_label = "Move Map Rule"
     bl_description = "Moves selected map rule up or down, automatically synchronizing classifier priority"
     bl_options = {"REGISTER"}
@@ -500,7 +500,7 @@ class LOD_OT_move_preset_map(Operator):
 class LOD_OT_add_export_preset_map(Operator):
     """Add a new texture map rule to the active export preset."""
 
-    bl_idname = "lod_tool.add_export_preset_map"
+    bl_idname = "omnimesh.add_export_preset_map"
     bl_label = "Add Export Map Definition"
     bl_description = "Adds a new texture map rule to the active export preset"
     bl_options = {"REGISTER"}
@@ -541,7 +541,7 @@ class LOD_OT_add_export_preset_map(Operator):
 class LOD_OT_add_export_map_template(Operator):
     """Add a standard PBR export texture map rule preconfigured with suffixes and channels."""
 
-    bl_idname = "lod_tool.add_export_map_template"
+    bl_idname = "omnimesh.add_export_map_template"
     bl_label = "Add Standard Export Map"
     bl_description = "Adds a standard PBR export map with preconfigured suffix, color space, and socket routing"
     bl_options = {"REGISTER"}
@@ -619,7 +619,7 @@ class LOD_OT_add_export_map_template(Operator):
 class LOD_OT_delete_export_preset_map(Operator):
     """Delete the selected texture map rule from the active export preset."""
 
-    bl_idname = "lod_tool.delete_export_preset_map"
+    bl_idname = "omnimesh.delete_export_preset_map"
     bl_label = "Delete Export Map Definition"
     bl_description = "Removes the selected texture map rule from the active export preset"
     bl_options = {"REGISTER"}
@@ -660,7 +660,7 @@ class LOD_OT_delete_export_preset_map(Operator):
 class LOD_OT_move_export_preset_map(Operator):
     """Move export texture map rule up or down in the export list."""
 
-    bl_idname = "lod_tool.move_export_preset_map"
+    bl_idname = "omnimesh.move_export_preset_map"
     bl_label = "Move Export Map Rule"
     bl_description = "Moves selected export map rule up or down"
     bl_options = {"REGISTER"}

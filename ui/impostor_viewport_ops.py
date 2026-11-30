@@ -151,7 +151,7 @@ def is_impostor_viewport_timer_running(base_name: str) -> bool:
 class LOD_OT_impostor_viewport_tracker(Operator):
     """Dynamically synchronizes the preview rig to free 3D Viewport perspective navigation"""
 
-    bl_idname = "lod_tool.impostor_viewport_tracker"
+    bl_idname = "omnimesh.impostor_viewport_tracker"
     bl_label = "Toggle Impostor Viewport Tracker"
     bl_description = "Continuously tracks free 3D Viewport camera navigation for the impostor preview rig"
     bl_options = {"REGISTER"}

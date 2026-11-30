@@ -32,7 +32,7 @@ except (ImportError, ValueError):
 class LOD_OT_toggle_simulator(Operator):
     """Start or Stop Real-Time LOD Simulation in 3D Viewport"""
 
-    bl_idname = "lod_tool.toggle_simulator"
+    bl_idname = "omnimesh.toggle_simulator"
     bl_label = "Toggle LOD Simulator"
     bl_description = "Start or stop live distance-based LOD visibility switching in the 3D Viewport"
     bl_options = {"REGISTER"}  # Omit UNDO for modal execution
@@ -188,7 +188,7 @@ class LOD_OT_toggle_simulator(Operator):
 class LOD_OT_reset_virtual_distance(Operator):
     """Reset virtual distance override and restore default viewport LOD visibility"""
 
-    bl_idname = "lod_tool.reset_virtual_distance"
+    bl_idname = "omnimesh.reset_virtual_distance"
     bl_label = "Reset Distance"
     bl_description = "Reset virtual inspection distance to 0m and restore LOD0 viewport visibility"
     bl_options = {"REGISTER"}
@@ -223,15 +223,15 @@ class LOD_OT_reset_virtual_distance(Operator):
 class LOD_OT_toggle_live_simulator(Operator):
     """Alias operator for backward compatibility delegating to primary operator."""
 
-    bl_idname = "lod_tool.toggle_live_simulator"
+    bl_idname = "omnimesh.toggle_live_simulator"
     bl_label = "Toggle LOD Simulator"
     bl_description = "Toggle real-time distance-based LOD visibility switching in the 3D Viewport"
     bl_options = {"INTERNAL"}
 
     def execute(self, context: Any) -> set[Any]:
         ops: Any = getattr(bpy, "ops", None)
-        if ops and hasattr(ops.lod_tool, "toggle_simulator"):
-            return ops.lod_tool.toggle_simulator()
+        if ops and hasattr(ops.omnimesh, "toggle_simulator"):
+            return ops.omnimesh.toggle_simulator()
         return {"CANCELLED"}
 
 

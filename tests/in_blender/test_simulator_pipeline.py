@@ -50,8 +50,8 @@ class TestSimulatorPipeline(unittest.TestCase):
             if props:
                 props.export_base_name = "SM_SimAsset"
 
-            cast(Any, bpy.ops).lod_tool.analyze_and_configure()
-            cast(Any, bpy.ops).lod_tool.generate_all()
+            cast(Any, bpy.ops).omnimesh.analyze_and_configure()
+            cast(Any, bpy.ops).omnimesh.generate_all()
 
             # Index scene assets
             tracked_count = LODSimulatorEngine.index_scene_assets(scene, blend_data=bpy.context.blend_data)

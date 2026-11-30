@@ -67,7 +67,7 @@ class TestImpostorPipeline(unittest.TestCase):
             props.auto_impostor_resolution = False
             props.impostor_resolution = "512"
 
-            ops: Any = cast(Any, bpy.ops).lod_tool
+            ops: Any = cast(Any, bpy.ops).omnimesh
             res = ops.generate_impostor()
             self.assertEqual(res, {"FINISHED"})
 
@@ -124,7 +124,7 @@ class TestImpostorPipeline(unittest.TestCase):
             props.auto_impostor_resolution = False
             props.impostor_resolution = "512"
 
-            ops: Any = cast(Any, bpy.ops).lod_tool
+            ops: Any = cast(Any, bpy.ops).omnimesh
             res = ops.generate_impostor()
             self.assertEqual(res, {"FINISHED"})
 
@@ -177,7 +177,7 @@ class TestImpostorPipeline(unittest.TestCase):
             props.auto_impostor_resolution = False
             props.impostor_resolution = "512"
 
-            ops: Any = cast(Any, bpy.ops).lod_tool
+            ops: Any = cast(Any, bpy.ops).omnimesh
             res = ops.generate_impostor()
             self.assertEqual(res, {"FINISHED"})
 
@@ -274,7 +274,7 @@ class TestImpostorPipeline(unittest.TestCase):
             props.pbr_export_preset = "unreal_engine_5"
             props.export_directory = export_dir
 
-            ops: Any = cast(Any, bpy.ops).lod_tool
+            ops: Any = cast(Any, bpy.ops).omnimesh
             res = ops.generate_impostor()
             self.assertEqual(res, {"FINISHED"})
 

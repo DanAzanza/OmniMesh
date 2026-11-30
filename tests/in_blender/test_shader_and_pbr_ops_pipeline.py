@@ -118,7 +118,7 @@ class TestShaderAndPBROpsPipeline(unittest.TestCase):
             if not props:
                 return
 
-            ops: Any = cast(Any, bpy.ops).lod_tool
+            ops: Any = cast(Any, bpy.ops).omnimesh
 
             # 1. Initialize Preset Maps
             res_init = ops.init_preset_maps()
@@ -194,7 +194,7 @@ class TestShaderAndPBROpsPipeline(unittest.TestCase):
             bpy.context.view_layer.objects.active = target_obj
             target_obj.select_set(True)
 
-            ops: Any = cast(Any, bpy.ops).lod_tool
+            ops: Any = cast(Any, bpy.ops).omnimesh
 
             # Negative test: invalid folder
             res_bad_match = ops.auto_match_pbr_folder(directory="/non_existent/folder_xyz/")

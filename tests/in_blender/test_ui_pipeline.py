@@ -58,7 +58,7 @@ class TestUIPipeline(unittest.TestCase):
                 obj.select_set(True)
             bpy.context.view_layer.objects.active = mesh_objs[0]
 
-            ops_lod: Any = cast(Any, bpy.ops).lod_tool
+            ops_lod: Any = cast(Any, bpy.ops).omnimesh
             ops_lod.analyze_and_configure()
 
             props: Any = getattr(scene, "lod_tool", None)
@@ -92,7 +92,7 @@ class TestUIPipeline(unittest.TestCase):
             bpy.context.view_layer.objects.active = mesh_objs[0]
 
             ops_om: Any = cast(Any, bpy.ops).omnimesh
-            ops_lod: Any = cast(Any, bpy.ops).lod_tool
+            ops_lod: Any = cast(Any, bpy.ops).omnimesh
 
             # Initialize asset hierarchy
             ops_om.initialize_asset(asset_name="SM_AddAsset")
@@ -130,7 +130,7 @@ class TestUIPipeline(unittest.TestCase):
             base_obj: Any = mesh_objs[0]
 
             ops_om: Any = cast(Any, bpy.ops).omnimesh
-            ops_lod: Any = cast(Any, bpy.ops).lod_tool
+            ops_lod: Any = cast(Any, bpy.ops).omnimesh
 
             ops_om.initialize_asset(asset_name="SM_SBSAsset")
 
