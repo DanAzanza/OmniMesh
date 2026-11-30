@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, cast
 
 from .chunk_merger import HLODClusterMerger
 from .chunking import SpatialGridSpec
+from .compat import remove_datablock_safe
 from .decimator import MeshDecimator
 
 if TYPE_CHECKING:
@@ -278,10 +279,7 @@ class RecursiveHLODManager:
 
                 old_mesh = cast("bpy.types.Mesh", obj.data)
                 obj.data = new_mesh
-                try:
-                    bdata_meshes.remove(old_mesh)
-                except (RuntimeError, ReferenceError, AttributeError) as exc:
-                    logger.debug("Could not remove old mesh: %s", exc)
+                remove_datablock_safe(bdata_meshes, old_mesh, label="old mesh")
                 return True
             else:
                 obj.modifiers.remove(mod)

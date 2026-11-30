@@ -14,6 +14,8 @@ from pathlib import Path
 import re
 from typing import TYPE_CHECKING, Sequence, cast
 
+from .compat import reload_image_buffer
+
 if TYPE_CHECKING:
     import bpy
     from bpy.types import BlendData, Material, Node, NodeSocket, NodeTree, Object, ShaderNodeTexImage
@@ -143,7 +145,7 @@ class PBRTextureResolver:
         results: list[bpy.types.ShaderNodeTexImage] = []
         for node in node_tree.nodes if node_tree and node_tree.nodes else ():
             if node.type == "TEX_IMAGE":
-                results.append(node)  # type: ignore[arg-type]
+                results.append(cast("bpy.types.ShaderNodeTexImage", node))
             elif node.type == "GROUP":
                 nested_tree = cast("bpy.types.ShaderNodeGroup", node).node_tree
                 if nested_tree:
@@ -327,10 +329,7 @@ class PBRTextureResolver:
                                 node.image = img
                         elif img is not None:
                             img.filepath = new_path_str
-                            try:
-                                img.reload()
-                            except (RuntimeError, AttributeError) as exc:
-                                logger.warning("Could not reload image buffer '%s': %s", img.name, exc)
+                            reload_image_buffer(img)
 
                         relinked_count += 1
                         node_name = node.name or "TexImage"

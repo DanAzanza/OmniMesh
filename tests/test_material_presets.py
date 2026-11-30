@@ -12,7 +12,7 @@ if _TC:
 else:
     _MockBase = object
 
-from typing import Any
+from typing import Any, cast
 from unittest.mock import MagicMock
 
 
@@ -101,6 +101,15 @@ def test_set_principled_socket_missing_socket():
 
     success_none = set_principled_socket(None, "Alpha", "Alpha", 1.0)
     assert success_none is False
+
+    class _ReadOnlySocket:
+        @property
+        def default_value(self) -> float:
+            return 0.0
+
+    bad_node = MockNode()
+    bad_node.inputs["Alpha"] = cast("Any", _ReadOnlySocket())
+    assert set_principled_socket(bad_node, "Alpha", "Alpha", 0.5) is False
 
 
 def test_configure_material_transparency_eevee_next():

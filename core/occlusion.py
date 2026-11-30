@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Dict, List, Sequence, Set, cast
 
 import numpy as np
 
-from .compat import Vector
+from .compat import Vector, free_image_buffers
 from .exceptions import TopologyError
 
 logger = logging.getLogger(__name__)
@@ -150,10 +150,7 @@ class RobustTransparencyEvaluator:
         finally:
             buf = None
             alpha_samples = None
-            try:
-                img.buffers_free()
-            except (RuntimeError, AttributeError) as exc:
-                logger.debug("Failed freeing image buffers: %s", exc)
+            free_image_buffers(img)
 
 
 class HardenedOcclusionCuller:

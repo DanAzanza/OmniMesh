@@ -42,11 +42,11 @@ else:
     except ImportError:
         bpy = None
         mathutils = None
-        Matrix = None  # type: ignore
+        Matrix = None
         from .impostor_math import Vector
     BlendData = object
 
-
+from .compat import set_colorspace_name, set_image_generated_color
 from .exceptions import ImpostorBakeError
 from .impostor_harness import ImpostorShaderHarness
 from .impostor_math import ImpostorMath, normalize_impostor_grid_size
@@ -623,13 +623,15 @@ class ImpostorAtlasBaker:
             bk.cage_extrusion, bk.max_ray_distance = max(1.0, max_span * 1.0), max(4.0, max_span * 2.5)
             res = atlas_resolution
             img_diff = bdata_imgs.new(f"__om_diff_{base_name}", width=res, height=res, alpha=True)
-            img_diff.colorspace_settings.name, img_diff.generated_color = "sRGB", (0.0, 0.0, 0.0, 0.0)  # type: ignore[assignment]
+            set_colorspace_name(img_diff.colorspace_settings, "sRGB")
+            set_image_generated_color(img_diff, (0.0, 0.0, 0.0, 0.0))
             img_norm = bdata_imgs.new(f"__om_norm_{base_name}", width=res, height=res, alpha=True)
-            img_norm.colorspace_settings.name, img_norm.generated_color = "Non-Color", (0.5, 0.5, 1.0, 0.0)  # type: ignore[assignment]
+            set_colorspace_name(img_norm.colorspace_settings, "Non-Color")
+            set_image_generated_color(img_norm, (0.5, 0.5, 1.0, 0.0))
             img_rough = bdata_imgs.new(f"__om_rough_{base_name}", width=res, height=res, alpha=True)
-            img_rough.colorspace_settings.name = "Non-Color"  # type: ignore[assignment]
+            set_colorspace_name(img_rough.colorspace_settings, "Non-Color")
             img_ao = bdata_imgs.new(f"__om_ao_{base_name}", width=res, height=res, alpha=True)
-            img_ao.colorspace_settings.name = "Non-Color"  # type: ignore[assignment]
+            set_colorspace_name(img_ao.colorspace_settings, "Non-Color")
             temp_images.extend([img_diff, img_norm, img_rough, img_ao])
 
             imp_data = cast("bpy.types.Mesh | None", target_impostor.data)
@@ -704,7 +706,7 @@ class ImpostorAtlasBaker:
 
             img_orm = bdata_imgs.new(f"__om_orm_{base_name}", width=res, height=res, alpha=True)
             temp_images.append(img_orm)
-            img_orm.colorspace_settings.name = "Non-Color"  # type: ignore[assignment]
+            set_colorspace_name(img_orm.colorspace_settings, "Non-Color")
             cast(Any, img_orm.pixels).foreach_set(orm_pix.flatten())
             orm_path = os.path.join(output_dir, f"T_{base_name}_Impostor_ORM.png")
             img_orm.filepath_raw, img_orm.file_format = orm_path, "PNG"

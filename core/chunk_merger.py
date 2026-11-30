@@ -24,10 +24,10 @@ else:
         import bpy
         from mathutils import Matrix, Vector
     except ImportError:
-        bpy = None  # type: ignore
-        bmesh = None  # type: ignore
-        Matrix = None  # type: ignore
-        Vector = None  # type: ignore
+        bpy = None
+        bmesh = None
+        Matrix = None
+        Vector = None
     BlendData = object
 
 logger = logging.getLogger(__name__)

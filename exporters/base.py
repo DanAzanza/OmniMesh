@@ -14,12 +14,11 @@ if TYPE_CHECKING:
     import bpy
 
 try:
-    from ..core.exceptions import ExportPipelineError
+    from ..core.compat import set_euler_rotation
+    from ..core.exceptions import ExportPipelineError as ExportPipelineError
 except (ImportError, ValueError):
-    try:
-        from core.exceptions import ExportPipelineError
-    except (ImportError, ValueError):
-        ExportPipelineError = RuntimeError  # type: ignore
+    from core.compat import set_euler_rotation
+    from core.exceptions import ExportPipelineError as ExportPipelineError
 
 logger = logging.getLogger(__name__)
 
@@ -104,7 +103,7 @@ def scoped_export_visibility(
         for obj, constraint, _mute, _rot in orig_billboards:
             try:
                 constraint.mute = True
-                obj.rotation_euler = (0.0, 0.0, 0.0)  # type: ignore[assignment]
+                set_euler_rotation(obj, (0.0, 0.0, 0.0))
             except (RuntimeError, AttributeError, ReferenceError) as exc:
                 local_warnings.append(f"mute billboard {obj.name}: {exc}")
 
@@ -120,7 +119,7 @@ def scoped_export_visibility(
         for obj, constraint, orig_mute, orig_rot in orig_billboards:
             try:
                 constraint.mute = orig_mute
-                obj.rotation_euler = orig_rot  # type: ignore[assignment]
+                set_euler_rotation(obj, orig_rot)
             except (RuntimeError, AttributeError, ReferenceError) as exc:
                 local_warnings.append(f"restore billboard {obj.name}: {exc}")
 

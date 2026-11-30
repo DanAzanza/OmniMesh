@@ -35,9 +35,9 @@ else:
     except ImportError:
         bpy = None
         mathutils = None
-        from .compat import Vector  # type: ignore
+        from .compat import Vector
 
-        Matrix = None  # type: ignore
+        Matrix = None
     BlendData = object  # runtime fallback for type annotations
 
 

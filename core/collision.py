@@ -11,6 +11,7 @@ import logging
 from typing import TYPE_CHECKING, List, cast
 
 from .collision_decomposer import CollisionDecomposer
+from .compat import safe_free_bmesh
 
 if TYPE_CHECKING:
     import bmesh
@@ -21,8 +22,8 @@ else:
         import bmesh
         import bpy
     except ImportError:
-        bpy = None  # type: ignore
-        bmesh = None  # type: ignore
+        bpy = None
+        bmesh = None
 
     BlendData = object  # runtime fallback for type annotations
 
@@ -171,10 +172,7 @@ class CollisionManager:
                     hull_index += 1
             finally:
                 for bm_hull in hulls:
-                    try:
-                        bm_hull.free()
-                    except (RuntimeError, ReferenceError, AttributeError) as exc:
-                        logger.debug("bm_hull.free() skipped: %s", exc)
+                    safe_free_bmesh(bm_hull)
         else:
             # PER_OBJECT Area-Weighted Decomposition
             total_area = (
@@ -224,10 +222,7 @@ class CollisionManager:
                         hull_index += 1
                 finally:
                     for bm_hull in hulls:
-                        try:
-                            bm_hull.free()
-                        except (RuntimeError, ReferenceError, AttributeError) as exc:
-                            logger.debug("bm_hull.free() skipped: %s", exc)
+                        safe_free_bmesh(bm_hull)
 
         logger.info("Generated %d collision hulls in collection '%s'", len(created_collider_objs), coll_name)
         return created_collider_objs

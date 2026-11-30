@@ -18,10 +18,7 @@ from .unity_export import UnityExporter
 try:
     from ..core.exceptions import ExportPipelineError
 except (ImportError, ValueError):
-    try:
-        from core.exceptions import ExportPipelineError
-    except (ImportError, ValueError):
-        ExportPipelineError = RuntimeError  # type: ignore
+    from core.exceptions import ExportPipelineError
 
 logger = logging.getLogger(__name__)
 

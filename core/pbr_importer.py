@@ -18,7 +18,7 @@ import os
 import re
 from typing import TYPE_CHECKING, Any, ClassVar, Optional, cast
 
-from .compat import set_node_prop, set_socket_default_value
+from .compat import remove_datablock_safe, set_colorspace_name, set_node_prop, set_socket_default_value
 from .io_utils import resolve_blender_path, split_drive_portable
 
 if TYPE_CHECKING:
@@ -77,7 +77,7 @@ class OCIOColorSpaceResolver:
         for candidate in target_chain:
             if not available_spaces or candidate in available_spaces:
                 try:
-                    cs_settings.name = candidate  # type: ignore[assignment]
+                    set_colorspace_name(cs_settings, candidate)
                     return
                 except (TypeError, ValueError):
                     continue
@@ -525,10 +525,7 @@ class ShaderGraphBuilder:
         if not preserve_existing and bdata_images:
             for img in list(bdata_images):
                 if img.users == 0:
-                    try:
-                        bdata_images.remove(img)
-                    except (RuntimeError, ReferenceError, AttributeError) as exc:
-                        logger.debug("Orphan image removal skipped: %s", exc)
+                    remove_datablock_safe(bdata_images, img, label="orphan image")
 
         return has_any_link
 

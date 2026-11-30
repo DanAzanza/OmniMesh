@@ -28,7 +28,7 @@ else:
         Object = object
     BlendData = object
 
-from .compat import ensure_unique_mesh_data, run_cleanup_step
+from .compat import ensure_unique_mesh_data, remove_datablock_safe, run_cleanup_step
 from .hierarchy import get_or_create_engine_import_collection
 from .msfs.project_scanner import MSFSProjectManifest
 
@@ -343,13 +343,19 @@ class GLTFAssemblyEngine:
         bdata_armatures = blend_data.armatures if blend_data else None
         for arm_obj in redundant_armatures:
             if arm_obj != master_armature and bdata_objs:
-                arm_data = cast("bpy.types.Armature | None", arm_obj.data)
                 try:
-                    bdata_objs.remove(arm_obj, do_unlink=True)
-                    if arm_data and bdata_armatures and arm_data.users == 0:
-                        bdata_armatures.remove(arm_data)
-                except (RuntimeError, ReferenceError, AttributeError) as exc:
-                    logger.debug("Failed removing redundant armature %s: %s", arm_obj.name, exc)
+                    arm_name = arm_obj.name
+                    arm_data = cast("bpy.types.Armature | None", arm_obj.data)
+                except (RuntimeError, ReferenceError, AttributeError):
+                    continue
+                if remove_datablock_safe(bdata_objs, arm_obj, do_unlink=True, label=f"redundant armature {arm_name}"):
+                    if arm_data and bdata_armatures:
+                        remove_datablock_safe(
+                            bdata_armatures,
+                            arm_data,
+                            only_if_unused=True,
+                            label=f"armature data {arm_name}",
+                        )
 
         return retargeted_count
 

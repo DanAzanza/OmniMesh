@@ -68,12 +68,9 @@ def compute_bounding_sphere(
     cz = (min_z + max_z) * 0.5
 
     center = Vector((cx, cy, cz))
-    if isinstance(valid_coords[0], Vector):
-        radius = max((v - center).length for v in valid_coords)  # type: ignore[operator]
-    else:
-        radius = max(
-            math.sqrt((float(c[0]) - cx) ** 2 + (float(c[1]) - cy) ** 2 + (float(c[2]) - cz) ** 2) for c in valid_coords
-        )
+    radius = max(
+        math.sqrt((float(c[0]) - cx) ** 2 + (float(c[1]) - cy) ** 2 + (float(c[2]) - cz) ** 2) for c in valid_coords
+    )
 
     return center, max(1e-4, radius)
 

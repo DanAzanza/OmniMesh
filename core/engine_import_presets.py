@@ -7,7 +7,6 @@ Manages decoupled JSON-based templates for importing full game/simulation engine
 from __future__ import annotations
 
 import logging
-import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Optional
 
@@ -19,6 +18,7 @@ else:
     except ImportError:
         bpy = None
 
+from .io_utils import resolve_user_presets_dir
 from .pbr_presets import BasePresetManager
 
 logger = logging.getLogger(__name__)
@@ -41,22 +41,7 @@ class EngineImportPresetManager(BasePresetManager):
     @classmethod
     def get_user_dir(cls) -> Path:
         """Returns path to user custom presets directory for engine imports."""
-        custom_root = os.environ.get("OMNIMESH_PRESETS_DIR")
-        if custom_root:
-            base = Path(custom_root) / "engine_import"
-        elif bpy:
-            try:
-                base = Path(bpy.utils.user_resource("SCRIPTS")) / "omnimesh_presets" / "engine_import"
-            except (RuntimeError, ValueError, AttributeError, TypeError):
-                base = Path.home() / ".omnimesh" / "presets" / "engine_import"
-        else:
-            base = Path.home() / ".omnimesh" / "presets" / "engine_import"
-
-        try:
-            base.mkdir(parents=True, exist_ok=True)
-        except OSError as exc:
-            logger.warning("Could not create user engine import preset directory '%s': %s", base, exc)
-        return base
+        return resolve_user_presets_dir("engine_import", bpy_mod=bpy)
 
     @classmethod
     def validate_preset_schema(cls, data: object) -> Optional[dict[str, Any]]:

@@ -37,6 +37,7 @@ else:
         mathutils = None
     BlendData = object  # runtime fallback for type annotations
 
+from .compat import remove_datablock_safe, set_colorspace_name
 from .exceptions import ImpostorBakeError
 from .impostor_math import ImpostorMath, Vector, normalize_impostor_grid_size
 from .impostor_preview_material import create_octahedral_preview_material
@@ -438,8 +439,7 @@ class ImpostorManager:
                 tex_base_node = cast("bpy.types.ShaderNodeTexImage", tex_base)
                 tex_base_node.image = img
                 tex_base_node.mute = False
-                if img.colorspace_settings:
-                    img.colorspace_settings.name = "sRGB"  # type: ignore[assignment]
+                set_colorspace_name(img.colorspace_settings, "sRGB")
 
         if normal_path and os.path.exists(normal_path):
             tex_norm = nodes.get("Tex_Normal")
@@ -448,8 +448,7 @@ class ImpostorManager:
                 tex_norm_node = cast("bpy.types.ShaderNodeTexImage", tex_norm)
                 tex_norm_node.image = img
                 tex_norm_node.mute = False
-                if img.colorspace_settings:
-                    img.colorspace_settings.name = "Non-Color"  # type: ignore[assignment]
+                set_colorspace_name(img.colorspace_settings, "Non-Color")
 
         if orm_path and os.path.exists(orm_path):
             tex_orm = nodes.get("Tex_ORM")
@@ -458,8 +457,7 @@ class ImpostorManager:
                 tex_orm_node = cast("bpy.types.ShaderNodeTexImage", tex_orm)
                 tex_orm_node.image = img
                 tex_orm_node.mute = False
-                if img.colorspace_settings:
-                    img.colorspace_settings.name = "Non-Color"  # type: ignore[assignment]
+                set_colorspace_name(img.colorspace_settings, "Non-Color")
 
     @classmethod
     def generate_impostor_for_objects(
@@ -622,10 +620,7 @@ class ImpostorManager:
             return impostor_obj
         finally:
             if not impostor_created and impostor_mesh and effective_bdata.meshes.get(impostor_mesh.name):
-                try:
-                    effective_bdata.meshes.remove(impostor_mesh)
-                except (RuntimeError, ReferenceError, AttributeError) as clean_exc:
-                    logger.debug("Failed removing impostor mesh in cleanup handler: %s", clean_exc)
+                remove_datablock_safe(effective_bdata.meshes, impostor_mesh, label="impostor mesh")
 
 
 def resolve_impostor_export_dir(

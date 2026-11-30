@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Optional
 
@@ -20,7 +19,7 @@ else:
     except ImportError:
         bpy = None
 
-from .io_utils import atomic_write_text
+from .io_utils import atomic_write_text, resolve_user_presets_dir
 from .pbr_presets import BasePresetManager
 
 logger = logging.getLogger(__name__)
@@ -43,22 +42,7 @@ class LODPresetManager(BasePresetManager):
     @classmethod
     def get_user_dir(cls) -> Path:
         """Returns path to user custom presets directory for LOD tier configurations."""
-        custom_root = os.environ.get("OMNIMESH_PRESETS_DIR")
-        if custom_root:
-            base = Path(custom_root) / "lod_presets"
-        elif bpy:
-            try:
-                base = Path(bpy.utils.user_resource("SCRIPTS")) / "omnimesh_presets" / "lod_presets"
-            except (RuntimeError, ValueError, AttributeError, TypeError):
-                base = Path.home() / ".omnimesh" / "presets" / "lod_presets"
-        else:
-            base = Path.home() / ".omnimesh" / "presets" / "lod_presets"
-
-        try:
-            base.mkdir(parents=True, exist_ok=True)
-        except OSError as exc:
-            logger.warning("Could not create user LOD preset directory '%s': %s", base, exc)
-        return base
+        return resolve_user_presets_dir("lod_presets", bpy_mod=bpy)
 
     @classmethod
     def validate_preset_schema(cls, data: object) -> Optional[dict[str, Any]]:

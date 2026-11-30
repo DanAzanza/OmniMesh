@@ -411,3 +411,23 @@ def test_audit_catches_legacy_lod_tool_operator_idnames_in_ui(tmp_path: Path) ->
     assert any("bpy.ops.lod_tool" in r for r in reasons)
     assert any("cast(Any, bpy.ops).lod_tool" in r for r in reasons)
     assert any('getattr(cast(Any, bpy.ops), "lod_tool")' in r for r in reasons)
+
+
+def test_audit_catches_type_ignore_suppressions_in_core_exporters(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import scripts.audit_architecture as audit_mod
+
+    monkeypatch.setattr(audit_mod, "TYPE_IGNORE_RATCHET_BASELINE", 0)
+
+    core_dir = tmp_path / "core"
+    core_dir.mkdir(parents=True, exist_ok=True)
+    (core_dir / "suppressed.py").write_text(
+        "def f(x: int) -> int:\n    a = x  # type: ignore\n    b = x  # type: ignore[assignment]\n    return a + b\n",
+        encoding="utf-8",
+    )
+
+    violations = scan_repository(tmp_path)
+    ratchet = violations["type_ignore_ratchet_in_core_exporters"]
+    assert len(ratchet) == 1
+    assert "# type: ignore suppressions (2) exceed ratchet baseline (0)" in str(ratchet[0][2])

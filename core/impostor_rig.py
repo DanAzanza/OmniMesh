@@ -31,7 +31,7 @@ else:
         from .impostor_math import Vector
     BlendData = object
 
-from .compat import run_cleanup_step
+from .compat import remove_datablock_safe, run_cleanup_step, set_render_engine
 from .metrics import compute_bounding_sphere
 
 
@@ -48,7 +48,7 @@ def _configure_bake_render_engine(bake_scene: bpy.types.Scene, is_bg: bool) -> N
     sample_count = 4 if is_bg else 8
     for eng in ("CYCLES", "BLENDER_EEVEE_NEXT", "BLENDER_EEVEE"):
         try:
-            render.engine = eng  # type: ignore[assignment]
+            set_render_engine(render, eng)
             if render.engine != eng:
                 continue
             if eng == "CYCLES" and cycles is not None:
@@ -160,9 +160,9 @@ class EphemeralBakeSceneGuard:
                     w = self.bake_scene.world
                     self.bake_scene.world = None
                     if bdata_worlds and w:
-                        bdata_worlds.remove(w, do_unlink=True)
+                        remove_datablock_safe(bdata_worlds, w, do_unlink=True, label="bake world")
                 if bdata_scenes:
-                    bdata_scenes.remove(self.bake_scene, do_unlink=True)
+                    remove_datablock_safe(bdata_scenes, self.bake_scene, do_unlink=True, label="bake scene")
         except (RuntimeError, ReferenceError, AttributeError) as exc:
             logger.debug("Failed cleaning ephemeral bake scene: %s", exc)
 

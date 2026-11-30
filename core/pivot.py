@@ -13,6 +13,8 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, cast
 
+from .compat import invert_matrix_or_none
+
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
@@ -243,10 +245,9 @@ class PivotPreservationEngine:
             else:
                 sock_clone.parent = target_pivot
                 if target_pivot is not None and target_pivot.matrix_world is not None:
-                    try:
-                        sock_clone.matrix_parent_inverse = target_pivot.matrix_world.inverted()
-                    except (ValueError, AttributeError, RuntimeError) as exc:
-                        logger.debug("Matrix inversion failed: %s", exc)
+                    inv = invert_matrix_or_none(target_pivot.matrix_world)
+                    if inv is not None:
+                        sock_clone.matrix_parent_inverse = inv
                 sock_clone.matrix_world = sock_world
 
             cloned_sockets.append(sock_clone)

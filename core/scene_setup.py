@@ -16,6 +16,8 @@ import logging
 import re
 from typing import TYPE_CHECKING, Any, Optional, cast
 
+from .compat import set_length_unit
+
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
@@ -140,7 +142,7 @@ def configure_game_scene_settings(
         if unit_settings is not None:
             unit_settings.system = "METRIC"
             unit_settings.scale_length = float(opts.unit_scale)
-            unit_settings.length_unit = opts.length_unit  # type: ignore[assignment]
+            set_length_unit(unit_settings, opts.length_unit)
     except (AttributeError, TypeError, ValueError) as exc:
         result["unit_settings_warning"] = str(exc)
         logger.debug("Could not set unit_settings: %s", exc)

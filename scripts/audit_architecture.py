@@ -29,12 +29,16 @@ HASATTR_RATCHET_BASELINE = 0
 GETATTR_RATCHET_BASELINE = 26
 
 # Monotonic ratchet baseline for log-only exception handlers in core/ and exporters/
-LOG_ONLY_EXCEPT_RATCHET_BASELINE = 99
+LOG_ONLY_EXCEPT_RATCHET_BASELINE = 73
 
 # Monotonic ratchet baseline for except-pass exception handlers in core/ and exporters/
 EXCEPT_PASS_RATCHET_BASELINE = 0
 
+# Monotonic ratchet baseline for # type: ignore suppressions in core/ and exporters/
+TYPE_IGNORE_RATCHET_BASELINE = 0
+
 _PYRIGHT_DIRECTIVE_RE = re.compile(r"#\s*pyright\s*:")
+_TYPE_IGNORE_RE = re.compile(r"#\s*type\s*:\s*ignore\b")
 
 # Strictly scoped allowlist for cast(Any, ...) justified exclusively by verified Blender stub defects:
 # Key: relative file path -> { target_expr: (max_allowed_occurrences, documented_defect_rationale) }
@@ -163,6 +167,7 @@ def scan_repository(repo_root: Path | None = None) -> dict[str, list[tuple[objec
         "any_in_core_exporter_signatures": [],
         "unallowed_cast_any_in_core_exporters": [],
         "pyright_suppression_in_core_exporters": [],
+        "type_ignore_ratchet_in_core_exporters": [],
         "bpy_data_ratchet_in_core_exporters": [],
         "hasattr_ratchet_in_core_exporters": [],
         "getattr_ratchet_in_core_exporters": [],
@@ -186,6 +191,7 @@ def scan_repository(repo_root: Path | None = None) -> dict[str, list[tuple[objec
     total_getattr_count = 0
     total_log_only_except_count = 0
     total_except_pass_count = 0
+    total_type_ignore_count = 0
     cast_any_occurrences: dict[str, list[tuple[int, str]]] = {}
 
     for fpath in py_files:
@@ -241,6 +247,8 @@ def scan_repository(repo_root: Path | None = None) -> dict[str, list[tuple[objec
             for idx, line in enumerate(lines, 1):
                 if _PYRIGHT_DIRECTIVE_RE.search(line):
                     violations["pyright_suppression_in_core_exporters"].append((rel_path, idx, line.strip()))
+                if _TYPE_IGNORE_RE.search(line):
+                    total_type_ignore_count += 1
 
         bpy_names = {"bpy", "_bpy"}
         if is_core_or_exporter:
@@ -576,6 +584,16 @@ def scan_repository(repo_root: Path | None = None) -> dict[str, list[tuple[objec
             )
         )
 
+    # Validate # type: ignore ratchet baseline in core/ and exporters/
+    if total_type_ignore_count > TYPE_IGNORE_RATCHET_BASELINE:
+        violations["type_ignore_ratchet_in_core_exporters"].append(
+            (
+                "GLOBAL_RATCHET",
+                total_type_ignore_count,
+                f"# type: ignore suppressions ({total_type_ignore_count}) exceed ratchet baseline ({TYPE_IGNORE_RATCHET_BASELINE})",
+            )
+        )
+
     return violations
 
 
@@ -595,6 +613,7 @@ def main() -> int:
         "any_in_core_exporter_signatures",
         "unallowed_cast_any_in_core_exporters",
         "pyright_suppression_in_core_exporters",
+        "type_ignore_ratchet_in_core_exporters",
         "bpy_data_ratchet_in_core_exporters",
         "hasattr_ratchet_in_core_exporters",
         "getattr_ratchet_in_core_exporters",

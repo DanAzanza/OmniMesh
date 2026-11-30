@@ -11,8 +11,18 @@ import re
 import shutil
 import tempfile
 import time
+from typing import Protocol, cast
 
 logger = logging.getLogger(__name__)
+
+
+class _BpyUtilsProto(Protocol):
+    def user_resource(self, resource_type: str) -> str: ...
+
+
+class _BpyWithUtilsProto(Protocol):
+    utils: _BpyUtilsProto
+
 
 DEFAULT_RETRY_DELAYS: tuple[float, ...] = (0.05, 0.1, 0.2, 0.4)
 _INVALID_FILENAME_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
@@ -215,3 +225,35 @@ def atomic_write_bytes(
         create_parents=create_parents,
         retry_delays=retry_delays,
     )
+
+
+def ensure_directory(path: Path) -> bool:
+    """Creates ``path`` (and missing parents), logging a warning and returning False on OSError."""
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        return True
+    except OSError as exc:
+        logger.warning("Could not create directory '%s': %s", path, exc)
+        return False
+
+
+def resolve_user_presets_dir(subdir: str, *, bpy_mod: object | None = None) -> Path:
+    """Resolves and ensures the user custom presets directory for ``subdir``."""
+    custom_root = os.environ.get("OMNIMESH_PRESETS_DIR")
+    if custom_root:
+        base = Path(custom_root) / subdir
+    elif bpy_mod is not None:
+        try:
+            scripts_root = cast(_BpyWithUtilsProto, bpy_mod).utils.user_resource("SCRIPTS")
+            base = (
+                Path(scripts_root) / "omnimesh_presets" / subdir
+                if scripts_root
+                else Path.home() / ".omnimesh" / "presets" / subdir
+            )
+        except (RuntimeError, ValueError, AttributeError, TypeError):
+            base = Path.home() / ".omnimesh" / "presets" / subdir
+    else:
+        base = Path.home() / ".omnimesh" / "presets" / subdir
+
+    ensure_directory(base)
+    return base

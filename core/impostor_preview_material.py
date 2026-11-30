@@ -12,7 +12,7 @@ import logging
 import os
 from typing import TYPE_CHECKING, Any, Optional, cast
 
-from .compat import set_node_prop, set_socket_default_value
+from .compat import reload_image_buffer, set_node_prop, set_socket_default_value
 from .io_utils import resolve_blender_path
 
 logger = logging.getLogger(__name__)
@@ -56,10 +56,7 @@ def safe_load_image(
             existing_abs = os.path.abspath(resolved_fp)
 
             if existing_abs == abs_target:
-                try:
-                    img.reload()
-                except (RuntimeError, ValueError, AttributeError) as reload_err:
-                    logger.debug("Failed reloading existing image %s: %s", filepath, reload_err)
+                reload_image_buffer(img)
                 return img
 
     try:

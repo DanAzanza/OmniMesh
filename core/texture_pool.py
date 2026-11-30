@@ -93,6 +93,7 @@ class TexturePoolManager:
                     results.append(False)
         except (TimeoutError, RuntimeError, ValueError) as exc:
             logger.error("Exception in TexturePoolManager.wait_all: %s", exc)
+            results.append(False)
         finally:
             cls.compact_memory()
 

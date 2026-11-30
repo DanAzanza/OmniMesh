@@ -7,7 +7,6 @@ Manages JSON templates for generating MSFS configuration objects
 from __future__ import annotations
 
 import logging
-import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Optional
 
@@ -19,6 +18,7 @@ else:
     except ImportError:
         bpy = None
 
+from .io_utils import resolve_user_presets_dir
 from .pbr_presets import BasePresetManager
 
 logger = logging.getLogger(__name__)
@@ -41,22 +41,7 @@ class ConfigPresetManager(BasePresetManager):
     @classmethod
     def get_user_dir(cls) -> Path:
         """Returns path to user custom presets directory for config objects."""
-        custom_root = os.environ.get("OMNIMESH_PRESETS_DIR")
-        if custom_root:
-            base = Path(custom_root) / "config"
-        elif bpy:
-            try:
-                base = Path(bpy.utils.user_resource("SCRIPTS")) / "omnimesh_presets" / "config"
-            except (RuntimeError, ValueError, AttributeError, TypeError):
-                base = Path.home() / ".omnimesh" / "presets" / "config"
-        else:
-            base = Path.home() / ".omnimesh" / "presets" / "config"
-
-        try:
-            base.mkdir(parents=True, exist_ok=True)
-        except OSError as exc:
-            logger.warning("Could not create user config preset directory '%s': %s", base, exc)
-        return base
+        return resolve_user_presets_dir("config", bpy_mod=bpy)
 
     @classmethod
     def validate_preset_schema(cls, data: object) -> Optional[dict[str, Any]]:

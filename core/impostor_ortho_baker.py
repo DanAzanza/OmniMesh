@@ -27,9 +27,11 @@ else:
         from mathutils import Matrix, Vector
     except ImportError:
         bpy = None
-        Matrix = None  # type: ignore
-        from .compat import Vector  # type: ignore
+        Matrix = None
+        from .compat import Vector
     BlendData = object
+
+from .compat import set_euler_rotation
 
 from .exceptions import ImpostorBakeError
 from .impostor_harness import ImpostorShaderHarness
@@ -312,7 +314,7 @@ def bake_ortho_quads_atlas(
                             bake_scene.render.resolution_y = y1 - y0
                             cam_data.ortho_scale = spec.ortho_scale
                             cam_obj.location = spec.cam_loc
-                            cam_obj.rotation_euler = spec.cam_rot_euler  # type: ignore[assignment]
+                            set_euler_rotation(cam_obj, spec.cam_rot_euler)
 
                             out_tile_path = os.path.join(temp_dir, f"{chan_name}_face_{idx}.png")
                             bake_scene.render.filepath = out_tile_path

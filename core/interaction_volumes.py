@@ -29,6 +29,7 @@ else:
         Matrix = None
         Vector = None
 
+from .compat import invert_matrix_or_none
 from .hierarchy import get_or_create_engine_import_collection
 from .material_presets import create_or_update_material_preset
 
@@ -155,10 +156,9 @@ def create_interaction_volume(
         obj.rotation_euler = parent_obj.rotation_euler
         obj.parent = parent_obj
         if Matrix:
-            try:
-                obj.matrix_parent_inverse = parent_obj.matrix_world.inverted()
-            except (ValueError, AttributeError, RuntimeError) as exc:
-                logger.debug("Could not invert parent matrix for interaction volume: %s", exc)
+            inv = invert_matrix_or_none(parent_obj.matrix_world)
+            if inv is not None:
+                obj.matrix_parent_inverse = inv
 
     logger.info("Created interaction volume '%s' (Role: %s, Shape: %s)", obj.name, role_upper, shape_upper)
     return obj

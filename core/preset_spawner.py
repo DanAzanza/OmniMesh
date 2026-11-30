@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, Callable, cast
 
 logger = logging.getLogger(__name__)
 
-from .compat import Vector
+from .compat import Vector, invert_matrix_or_none
 from .preset_anchor import compute_preset_anchor_position
 
 if TYPE_CHECKING:
@@ -49,10 +49,9 @@ class ConfigPresetSpawner:
         if not datum_obj or obj == datum_obj:
             return
         obj.parent = datum_obj
-        try:
-            obj.matrix_parent_inverse = datum_obj.matrix_world.inverted()
-        except (ValueError, AttributeError, RuntimeError) as exc:
-            logger.debug("Could not invert parent matrix: %s", exc)
+        inv = invert_matrix_or_none(datum_obj.matrix_world)
+        if inv is not None:
+            obj.matrix_parent_inverse = inv
 
     @classmethod
     def _spawn_datum_if_missing(
@@ -462,7 +461,7 @@ class ConfigPresetSpawner:
         Coordinates full instantiation of all missing config markers from preset.
         Returns total count of newly created objects.
         """
-        _bpy = bpy_module if bpy_module is not None else bpy  # type: ignore[assignment]
+        _bpy: object = bpy_module if bpy_module is not None else bpy
         if not _bpy or not context:
             return 0
 

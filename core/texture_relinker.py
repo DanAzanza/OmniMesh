@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Sequence
 
+from .compat import reload_image_buffer
 from .io_utils import resolve_blender_path, split_drive_portable
 
 if TYPE_CHECKING:
@@ -359,10 +360,7 @@ class ProjectTextureRelinker:
             try:
                 img.filepath = new_path_str
                 # Reload buffers into Blender memory
-                try:
-                    img.reload()
-                except RuntimeError as exc:
-                    logger.warning("Could not reload image buffer '%s': %s", img.name, exc)
+                reload_image_buffer(img)
                 relinked_pairs.append((img.name, new_path_str))
             except (RuntimeError, TypeError, ValueError, AttributeError, OSError) as exc:
                 logger.warning("Failed assigning relinked path to image '%s': %s", img.name, exc)

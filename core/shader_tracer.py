@@ -18,7 +18,7 @@ class _CyclesSamplesProtocol(Protocol):
 
 import numpy as np
 
-from .compat import get_socket_default_value, run_cleanup_step
+from .compat import free_image_buffers, get_socket_default_value, run_cleanup_step, set_colorspace_name
 
 if TYPE_CHECKING:
     import bpy
@@ -339,10 +339,7 @@ class ShaderTracer:
             logger.warning("Failed reading pixels from '%s': %s", img.name, exc)
             return fallback
         finally:
-            try:
-                img.buffers_free()
-            except (RuntimeError, AttributeError) as exc:
-                logger.debug("Failed freeing image buffers: %s", exc)
+            free_image_buffers(img)
 
         np.nan_to_num(raw_floats, copy=False, nan=default_nan, posinf=1.0, neginf=0.0)
 
@@ -550,7 +547,7 @@ class ShaderTracer:
             cs = temp_img.colorspace_settings
             if cs is not None:
                 try:
-                    cs.name = "Non-Color"  # type: ignore[assignment]
+                    set_colorspace_name(cs, "Non-Color")
                 except (TypeError, ValueError, AttributeError) as exc:
                     logger.debug("Setting colorspace Non-Color skipped: %s", exc)
             tex_node = cast("bpy.types.ShaderNodeTexImage", nodes.new(type="ShaderNodeTexImage"))

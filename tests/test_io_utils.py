@@ -143,3 +143,42 @@ def test_filename_drive_path_and_backup_helpers(tmp_path: Path) -> None:
     bak = create_timestamped_backup(existing)
     assert bak is not None and bak.exists()
     assert bak.read_text(encoding="utf-8") == "[WEIGHT_AND_BALANCE]\n"
+
+
+def test_ensure_directory_and_resolve_user_presets_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from types import SimpleNamespace
+    from core.io_utils import ensure_directory, resolve_user_presets_dir
+
+    created = tmp_path / "a" / "b"
+    assert ensure_directory(created) is True
+    assert created.is_dir()
+
+    caplog.set_level(logging.WARNING)
+    with patch.object(Path, "mkdir", side_effect=OSError("disk full")):
+        assert ensure_directory(tmp_path / "fail_dir") is False
+    assert "Could not create directory" in caplog.text
+
+    # 1. Explicit OMNIMESH_PRESETS_DIR override
+    monkeypatch.setenv("OMNIMESH_PRESETS_DIR", str(tmp_path / "env_presets"))
+    res_env = resolve_user_presets_dir("config")
+    assert res_env == tmp_path / "env_presets" / "config"
+    assert res_env.is_dir()
+
+    # 2. Blender user_resource("SCRIPTS") path
+    monkeypatch.delenv("OMNIMESH_PRESETS_DIR", raising=False)
+    bpy_ok = SimpleNamespace(utils=SimpleNamespace(user_resource=lambda _kind: str(tmp_path / "bl_scripts")))
+    res_bl = resolve_user_presets_dir("lods", bpy_mod=bpy_ok)
+    assert res_bl == tmp_path / "bl_scripts" / "omnimesh_presets" / "lods"
+    assert res_bl.is_dir()
+
+    # 3. Fallback when bpy.utils.user_resource raises RuntimeError
+    def _boom_res(_kind: str) -> str:
+        raise RuntimeError("no user scripts")
+
+    bpy_err = SimpleNamespace(utils=SimpleNamespace(user_resource=_boom_res))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "fake_home"))
+    res_fb = resolve_user_presets_dir("import", bpy_mod=bpy_err)
+    assert res_fb == tmp_path / "fake_home" / ".omnimesh" / "presets" / "import"
+    assert res_fb.is_dir()

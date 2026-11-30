@@ -11,6 +11,7 @@ Constructs unlit emission shader overrides for the required PBR and depth passes
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 import logging
 from typing import TYPE_CHECKING, Optional, cast
 
@@ -147,7 +148,7 @@ def _copy_node_attributes(src_node: bpy.types.Node, dst_node: bpy.types.Node, id
 def _find_socket_index(sockets: object, target_sock: object) -> int:
     """Finds the positional index of a node socket, returning -1 if not found."""
     try:
-        for idx, sock in enumerate(sockets):  # type: ignore[arg-type]
+        for idx, sock in enumerate(cast("Iterable[object]", sockets)):
             if sock == target_sock:
                 return idx
     except TypeError as exc:

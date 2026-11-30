@@ -12,9 +12,20 @@ import hashlib
 import json
 import logging
 import os
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
-from .compat import ensure_unique_mesh_data, get_socket_default_value, set_socket_default_value
+from .compat import (
+    ensure_unique_mesh_data,
+    get_socket_default_value,
+    remove_datablock_safe,
+    set_socket_default_value,
+)
+
+
+class _PositionalPopCollection(Protocol):
+    def pop(self, index: int = ..., /) -> object: ...
+
+
 from .io_utils import resolve_blender_path
 
 logger = logging.getLogger(__name__)
@@ -265,7 +276,7 @@ class HeadlessSlotCompactor:
                     mesh.materials.pop(index=idx_to_pop)
                 except TypeError:
                     # Standard Python list accepts positional argument: pop(idx)
-                    mesh.materials.pop(idx_to_pop)  # type: ignore[call-arg]
+                    cast(_PositionalPopCollection, mesh.materials).pop(idx_to_pop)
         elif mesh.materials is not None:
             mesh.materials.clear()
             for mat in new_materials:
@@ -595,10 +606,7 @@ class MaterialOptimizer:
 
         # Purge remapped duplicates
         for dup_mat in mat_remap.keys():
-            try:
-                bdata_mats.remove(dup_mat, do_unlink=True)
-            except (RuntimeError, ReferenceError, AttributeError) as exc:
-                logger.debug("Duplicate material remove exception: %s", exc)
+            remove_datablock_safe(bdata_mats, dup_mat, do_unlink=True, label="duplicate material")
 
         return merged_count
 
@@ -610,10 +618,7 @@ class MaterialOptimizer:
             return 0
         orphans = [m for m in bdata_mats if m.users == 0]
         for m in orphans:
-            try:
-                bdata_mats.remove(m, do_unlink=True)
-            except (RuntimeError, ReferenceError, AttributeError) as exc:
-                logger.debug("Orphan material remove exception: %s", exc)
+            remove_datablock_safe(bdata_mats, m, do_unlink=True, label="orphan material")
         return len(orphans)
 
     @classmethod

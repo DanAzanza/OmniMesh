@@ -15,7 +15,9 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Protocol, Tuple, ca
 from .compat import (
     ensure_action_fcurve,
     extract_action_fcurves,
+    remove_datablock_safe,
     safe_invert_matrix as _safe_invert_matrix,
+    set_pose_bone_rotation_mode,
 )
 
 
@@ -428,13 +430,10 @@ class AnimationRigSanitizer:
             bake_succeeded = True
         finally:
             if not bake_succeeded and bdata_actions:
-                try:
-                    bdata_actions.remove(baked_action, do_unlink=True)
-                except (RuntimeError, ReferenceError, AttributeError) as clean_exc:
-                    logger.debug("Failed removing orphaned action: %s", clean_exc)
+                remove_datablock_safe(bdata_actions, baked_action, do_unlink=True, label="orphaned action")
             for pb, orig_mode in orig_rot_modes:
                 try:
-                    pb.rotation_mode = orig_mode  # type: ignore[assignment]
+                    set_pose_bone_rotation_mode(pb, orig_mode)
                 except (RuntimeError, ReferenceError, AttributeError) as mode_exc:
                     logger.debug("Failed restoring bone rotation_mode: %s", mode_exc)
             if source_armature.animation_data:

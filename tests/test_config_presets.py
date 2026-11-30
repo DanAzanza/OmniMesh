@@ -285,6 +285,8 @@ def test_add_config_preset_non_destructive(monkeypatch: pytest.MonkeyPatch):
             self.location = [0.0, 0.0, 0.0]
             self.rotation_euler = [0.0, 0.0, 0.0]
             self.parent: Any = None
+            self.matrix_world: Any = None
+            self.matrix_parent_inverse: Any = None
             self.children: list[Any] = []
             self._props: dict[str, Any] = {}
 
@@ -453,6 +455,8 @@ def test_smart_replace_and_autofit_geometry(monkeypatch: pytest.MonkeyPatch):
             self.data = data
             self.location = (0.0, 0.0, 0.0)
             self.parent: Any = None
+            self.matrix_world: Any = None
+            self.matrix_parent_inverse: Any = None
             self.children: list[Any] = []
             self._dict: dict[str, Any] = {}
 

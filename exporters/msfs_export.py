@@ -69,16 +69,20 @@ else:
     )
     from .engine_export import AssetMeshResolver
 
-try:
+if TYPE_CHECKING:
     from ..core.msfs.project_scanner import MSFSModelOptions
     from ..core.msfs.xml_merger import ModelXMLMerger
-except (ImportError, ValueError):
+else:
     try:
-        from core.msfs.project_scanner import MSFSModelOptions
-        from core.msfs.xml_merger import ModelXMLMerger
+        from ..core.msfs.project_scanner import MSFSModelOptions
+        from ..core.msfs.xml_merger import ModelXMLMerger
     except (ImportError, ValueError):
-        ModelXMLMerger = None  # type: ignore
-        MSFSModelOptions = None  # type: ignore
+        try:
+            from core.msfs.project_scanner import MSFSModelOptions
+            from core.msfs.xml_merger import ModelXMLMerger
+        except (ImportError, ValueError):
+            ModelXMLMerger = None
+            MSFSModelOptions = None
 
 
 def _get_msfs_props(scene: bpy.types.Scene | None) -> MSFSExportSettingsProtocol | None:

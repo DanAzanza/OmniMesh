@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any, Optional, Sequence, cast
 
-from .compat import ensure_unique_mesh_data
+from .compat import ensure_unique_mesh_data, set_socket_default_value
 
 logger = logging.getLogger(__name__)
 
@@ -45,11 +45,7 @@ def set_principled_socket(
 
     socket = node.inputs.get(name_v2) or node.inputs.get(name_v1)
     if socket is not None:
-        try:
-            cast("bpy.types.NodeSocketStandard", socket).default_value = value  # type: ignore[assignment]
-            return True
-        except (TypeError, ValueError, AttributeError) as exc:
-            logger.debug("Failed setting socket '%s'/'%s': %s", name_v1, name_v2, exc)
+        return set_socket_default_value(socket, value)
     return False
 
 

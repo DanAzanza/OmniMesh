@@ -30,7 +30,12 @@ else:
 logger = logging.getLogger(__name__)
 
 
-from .compat import MatrixLike, safe_invert_matrix as _safe_invert_matrix
+from .compat import (
+    MatrixLike,
+    safe_free_bmesh,
+    safe_invert_matrix as _safe_invert_matrix,
+    set_armature_pose_position,
+)
 
 
 def normalize_weights_pure(
@@ -140,7 +145,7 @@ def armature_rest_pose_context(armature_obj: bpy.types.Object | None, context: b
         try:
             arm_data_restore = cast("bpy.types.Armature | None", armature_obj.data) if armature_obj else None
             if arm_data_restore is not None and orig_pose_pos is not None:
-                arm_data_restore.pose_position = orig_pose_pos  # type: ignore[assignment]
+                set_armature_pose_position(arm_data_restore, orig_pose_pos)
                 if vl:
                     vl.update()
         except (RuntimeError, AttributeError, TypeError) as exc:
@@ -260,10 +265,7 @@ class WeightSanitizer:
             logger.error("Weight normalization failed on '%s': %s", obj.name, exc)
             raise RiggingError(f"Weight normalization failed on '{obj.name}': {exc}") from exc
         finally:
-            try:
-                bm.free()
-            except (RuntimeError, ReferenceError, AttributeError) as free_exc:
-                logger.debug("Failed freeing BMesh in weight normalization: %s", free_exc)
+            safe_free_bmesh(bm)
 
         # Safely determine which vertex group names are actually used across all vertices (including loose/edges)
         used_vg_names: set[str] = set()
@@ -392,15 +394,12 @@ class KinematicBonePruner:
                     changed = True
                     continue
 
-                zero_vec = Vector((0.0, 0.0, 0.0)) if Vector else None
-                if zero_vec is not None:
-                    mins = Vector(tuple(min(c[i] for c in assigned_coords) for i in range(3)))
-                    maxs = Vector(tuple(max(c[i] for c in assigned_coords) for i in range(3)))
-                    center = (mins + maxs) * 0.5
-                    radius = max((co - center).length for co in assigned_coords)
-                else:
-                    center_s = (min(assigned_coords) + max(assigned_coords)) * 0.5  # type: ignore[type-var]
-                    radius = max(abs(co - center_s) for co in assigned_coords)  # type: ignore[operator]
+                mins_c = [min(float(c[i]) for c in assigned_coords) for i in range(3)]
+                maxs_c = [max(float(c[i]) for c in assigned_coords) for i in range(3)]
+                center_c = [(mins_c[i] + maxs_c[i]) * 0.5 for i in range(3)]
+                radius = max(
+                    math.sqrt(sum((float(co[i]) - center_c[i]) ** 2 for i in range(3))) for co in assigned_coords
+                )
 
                 if not math.isfinite(radius) or radius < 0.0:
                     radius = 0.0

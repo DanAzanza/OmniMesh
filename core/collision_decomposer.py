@@ -22,8 +22,8 @@ else:
         import bmesh
         from mathutils.bvhtree import BVHTree
     except ImportError:
-        bmesh = None  # type: ignore[assignment]
-        BVHTree = None  # type: ignore[assignment]
+        bmesh = None
+        BVHTree = None
 
 
 logger = logging.getLogger(__name__)
