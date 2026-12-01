@@ -1,6 +1,6 @@
 {
   "schema_type": "omnimesh_lod_preset",
-  "name": "Unreal Engine 5 (Skinned / Non-Nanite / UCX & Live Bridge)",
+  "name": "Unreal Engine 5 (Skinned / Non-Nanite / UCX)",
   "version": 2,
   "target_engine": "UE5",
   "budget_mode": "PERCENTAGE",

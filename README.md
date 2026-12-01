@@ -8,7 +8,7 @@
 
 > ⚠️ **Work in Progress (WIP):** This project is actively under development and may change significantly over time.
 
-**OmniMesh** is an open-source 3D mesh optimization and engine-export pipeline for **Blender 5.0+**.
+**OmniMesh** is a deterministic, file-based 3D mesh optimization and multi-engine package pipeline for **Blender 5.0+**.
 
 It bridges the gap between raw, multi-million-polygon photogrammetry, CAD, sculpted heroes, or kitbash models and ready-to-ship game assets. Instead of running destructive decimation scripts or paying thousands of dollars for proprietary external software, OmniMesh provides a seamless, non-destructive 4-tab pipeline directly inside Blender targeting **Unreal Engine 5 (5.4+)**, **Unity 6 (6000.x LTS)**, and **Microsoft Flight Simulator 2024**.
 
@@ -104,7 +104,7 @@ graph LR
 ```
 
 ### 1. 📥 Import (Engine Project & PBR Texture Set Importer)
-* **Engine Project Import**: One-click package ingestion (`MSFS 2024 / 2020`) importing multi-LOD glTF hierarchies (exterior, interior, and variants), spatial markers, lights, cameras, and attachments with automatic texture relinking.
+* **Engine Project Import**: One-click package ingestion (`MSFS 2024`) importing multi-LOD glTF hierarchies (exterior, interior, and variants), spatial markers, lights, cameras, and attachments with automatic texture relinking.
 * **PBR Texture Set Import**: Drop a texture folder into Blender; OmniMesh inspects filenames, resolves color spaces (`sRGB` vs. `Non-Color`), demuxes/repacks ORM/MaskMap/COMP channels, handles DirectX (`-Y`) to OpenGL (`+Y`) normal conversion, and wires Principled BSDF shader networks.
 
 ### 2. 🛡️ Modify (Cleanup, Chunking, Physics, Impostors & Configurator)
@@ -119,12 +119,11 @@ graph LR
 * **Compact Collapsible LOD Cards**: Displays per-tier triangle counts, material slot counts, sync state (`Source`, `Planned`, `Baked`, `Out of Sync`), and expandable per-tier triangle % / screen-size sliders.
 * **Side-by-Side Preview & Live Testing**: Includes a 25 Hz Live Viewport Simulator, a Virtual Distance scrubber, and X-axis Side-by-Side LOD layout inspection.
 
-### 4. 📦 Export (Multi-Engine Packaging & Batch Export)
+### 4. 📦 Export (Deterministic File-Based Packaging)
 * **Target-Engine Packages**:
   * **Microsoft Flight Simulator 2024**: Multi-model glTF 2.0 export, SDK-compliant `ModelInfo` XML with `<LOD minSize="...">`, and lossless `.cfg` roundtrip sync.
   * **Unity 6 LTS**: Exports FBX meshes with URP/HDRP MaskMaps and octahedral impostor HLSL shader code.
   * **Unreal Engine 5**: Exports skinned (`SK_`) and non-Nanite (`SM_`) FBX meshes, `UCX_` collision hulls, packed ORM textures, HLSL/Material setup instructions, and an auto-generated UE5 Editor Python import script (`{AssetName}_ue5_import.py`).
-* **Batch Folder Export**: Supports batch package export workflows across asset collections and directories.
 
 ---
 

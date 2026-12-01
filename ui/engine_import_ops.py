@@ -1,7 +1,7 @@
 # pyright: reportInvalidTypeForm=none
 """
 OmniMesh Engine Project Importer Operators.
-Provides directory-driven one-click ingestion of engine project packages (MSFS 2024 / 2020),
+Provides directory-driven one-click ingestion of engine project packages (MSFS 2024),
 including glTF LOD hierarchies, spatial markers, lighting, and cameras with neutral multi-engine naming.
 """
 
