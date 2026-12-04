@@ -412,7 +412,8 @@ def assign_objects_to_asset_hierarchy(
             try:
                 target_col.objects.link(obj)
             except RuntimeError as exc:
-                logger.debug("Could not link %s to %s: %s", obj_name, target_col.name, exc)
+                summary.setdefault("link_warnings", []).append(f"{obj_name} -> {target_col.name}: {exc}")
+                logger.warning("Could not link %s to %s: %s", obj_name, target_col.name, exc)
                 continue
 
         if unlink_from_others:

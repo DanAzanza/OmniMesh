@@ -7,7 +7,10 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from core import gltf_assembly
+from core.exceptions import ImportPipelineError
 from exporters import msfs_export, ue5_export, unity_export
 from exporters.base import scoped_export_visibility
 from exporters.engine_export import AssetMeshResolver
@@ -368,3 +371,26 @@ def test_asset_mesh_resolver_ignores_other_scene_objects() -> None:
     assert payload.impostor_object is None
     assert payload.has_impostor_tier is False
     assert payload.lod_tiers == {0: [lod0_mesh]}
+
+
+def test_import_gltf_into_collection_raises_on_blender_import_failure(tmp_path: Path) -> None:
+    """Verify GLTFAssemblyEngine.import_gltf_into_collection raises ImportPipelineError when glTF op fails."""
+    gltf_file = tmp_path / "broken.glb"
+    gltf_file.write_bytes(b"glTF")
+
+    target_col: Any = _FakeCollection("Asset_LOD0")
+    bdata: Any = SimpleNamespace(objects=[], collections=[target_col])
+    ctx: Any = SimpleNamespace(
+        view_layer=SimpleNamespace(
+            layer_collection=SimpleNamespace(collection=target_col, children=[]),
+            active_layer_collection=None,
+        )
+    )
+    fake_bpy = MagicMock()
+    fake_bpy.ops.import_scene.gltf.side_effect = RuntimeError("corrupt glb")
+
+    with (
+        patch.object(gltf_assembly, "bpy", fake_bpy),
+        pytest.raises(ImportPipelineError, match="Failed importing glTF"),
+    ):
+        gltf_assembly.GLTFAssemblyEngine.import_gltf_into_collection(ctx, gltf_file, target_col, blend_data=bdata)

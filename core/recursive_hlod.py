@@ -90,15 +90,12 @@ class RecursiveHLODManager:
 
         # 3. Fallback: world-space bounding box center against grid_spec
         if grid_spec and obj.matrix_world is not None and obj.bound_box:
-            try:
-                mat = obj.matrix_world
-                corners = [mat @ Vector(b) for b in obj.bound_box] if Vector and mat else obj.bound_box
-                cx = sum(c[0] for c in corners) / len(corners)
-                cy = sum(c[1] for c in corners) / len(corners)
-                cz = sum(c[2] for c in corners) / len(corners)
-                return grid_spec.get_cell_index((cx, cy, cz))
-            except (TypeError, ValueError, AttributeError) as exc:
-                logger.debug("Bounding box coordinate resolution skipped: %s", exc)
+            mat = obj.matrix_world
+            corners = [mat @ Vector(b) for b in obj.bound_box] if Vector and mat else obj.bound_box
+            cx = sum(c[0] for c in corners) / len(corners)
+            cy = sum(c[1] for c in corners) / len(corners)
+            cz = sum(c[2] for c in corners) / len(corners)
+            return grid_spec.get_cell_index((cx, cy, cz))
 
         return (0, 0, 0)
 

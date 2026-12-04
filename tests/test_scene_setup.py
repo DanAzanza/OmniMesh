@@ -378,3 +378,27 @@ def test_assign_objects_to_asset_hierarchy():
     # Skipped objects remain in initial_col
     assert "ExternalMesh" in initial_col.objects
     assert "PathCurve" in initial_col.objects
+
+
+def test_assign_objects_to_asset_hierarchy_records_link_warnings() -> None:
+    """Verify collection link failures are surfaced in summary['link_warnings'] instead of dropped."""
+    dummy_bpy = DummyBpy()
+    scene = DummyScene()
+    ctx = DummyContext(scene=scene)
+    colls = setup_asset_collections(
+        ctx,
+        "WarnAsset",
+        options=AssetCollectionOptions(create_lod0=True),
+        bpy_module=dummy_bpy,
+        blend_data=dummy_bpy.data,
+    )
+
+    def _fail_link(_obj: Any) -> None:
+        raise RuntimeError("link rejected")
+
+    colls["lod0"].objects.link = _fail_link  # type: ignore[method-assign]
+    mesh = DummyObject("BrokenMesh", "MESH")
+    summary = assign_objects_to_asset_hierarchy([mesh], colls, scene=scene)
+    assert "link_warnings" in summary
+    assert any("BrokenMesh" in entry and "link rejected" in entry for entry in summary["link_warnings"])
+    assert "BrokenMesh" not in summary["moved_to_lod0"]

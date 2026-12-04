@@ -39,6 +39,7 @@ try:
         duplicate_engine_import_preset,
         get_engine_import_preset,
     )
+    from ..core.exceptions import OmniMeshError
     from ..core.gltf_assembly import (
         GLTFAssemblyEngine,
         bind_manifest_to_omnimesh,
@@ -62,6 +63,7 @@ except (ImportError, ValueError):
         duplicate_engine_import_preset,
         get_engine_import_preset,
     )
+    from core.exceptions import OmniMeshError
     from core.gltf_assembly import (
         GLTFAssemblyEngine,
         bind_manifest_to_omnimesh,
@@ -397,7 +399,12 @@ class OMNIMESH_OT_import_engine_project(Operator):
         relinked_count = 0
         if do_geo and manifest.has_geometry:
             self._clear_existing_geometry_collections(manifest, asset_name, props, preset, bdata)
-            _, lod_mesh_map = self._import_geometry_models(context, manifest, asset_name, props, preset)
+            try:
+                _, lod_mesh_map = self._import_geometry_models(context, manifest, asset_name, props, preset)
+            except OmniMeshError as exc:
+                logger.error("Engine import glTF ingestion failed: %s", exc)
+                self.report({"ERROR"}, str(exc))
+                return {"CANCELLED"}
 
             # Automatic Texture Verification & Relinking across LOD0 materials
             lod0_objs = lod_mesh_map.get(0, [])

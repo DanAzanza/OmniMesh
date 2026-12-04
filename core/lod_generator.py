@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from .compat import get_lod_tool
 from .decimator import MeshDecimator
-from .exceptions import OmniMeshError
+from .exceptions import DecimationError, OmniMeshError
 from .hierarchy import CollectionCloneDAG, LayerCollectionGuard, MeshMergeEngine
 from .lod_protocols import LODSettingsProtocol, LODTierProtocol
 from .lod_stats import _compute_lod0_stats, _count_triangles
@@ -418,8 +418,7 @@ def _create_shared_ref_merged(
             blend_data=blend_data,
         )
     except (RuntimeError, ValueError, AttributeError) as exc:
-        logger.warning("Failed creating shared ref_merged_obj: %s", exc)
-        return None
+        raise DecimationError(f"Failed creating shared reference merged mesh: {exc}") from exc
 
 
 def _dispatch_cloned_tier(

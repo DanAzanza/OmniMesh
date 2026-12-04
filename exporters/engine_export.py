@@ -10,8 +10,10 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Optional, Protocol, cast
 
 try:
+    from ..core.asset_scanner import resolve_effective_asset_name
     from ..core.compat import get_lod_tool
 except (ImportError, ValueError):
+    from core.asset_scanner import resolve_effective_asset_name
     from core.compat import get_lod_tool
 
 from .base import TECHNICAL_COLLECTION_SUFFIXES
@@ -359,17 +361,9 @@ def resolve_export_asset_name(context: bpy.types.Context | None, props: object =
     if active_asset and active_asset not in ("AUTO", "NONE"):
         return str(active_asset)
     raw_name = ""
-    try:
-        try:
-            from ..core.asset_scanner import resolve_effective_asset_name
-        except ImportError:
-            from core.asset_scanner import resolve_effective_asset_name
-
-        bdata = context.blend_data if context else None
-        if bdata is not None:
-            raw_name = resolve_effective_asset_name(context, props_obj, blend_data=bdata)
-    except (ImportError, AttributeError, TypeError, ValueError) as e:
-        logger.debug("Failed resolving effective asset name: %s", e)
+    bdata = context.blend_data if context else None
+    if bdata is not None:
+        raw_name = resolve_effective_asset_name(context, props_obj, blend_data=bdata)
     if not raw_name or raw_name in ("AUTO", "NONE", "Asset"):
         raw_name = str(props_obj.export_base_name).strip() if props_obj else ""
     return raw_name or "SM_Asset"

@@ -353,19 +353,16 @@ def detect_wheel_submeshes(
             center_y = (min_y + max_y) * 0.5
             candidates.append((obj_name, (center_x, center_y, min_z)))
         elif obj.bound_box and obj.matrix_world:
-            try:
-                mw = obj.matrix_world
-                world_pts = [mw @ Vector(pt) for pt in obj.bound_box] if Vector else list(obj.bound_box)
-                min_x = min(float(p[0]) for p in world_pts)
-                max_x = max(float(p[0]) for p in world_pts)
-                min_y = min(float(p[1]) for p in world_pts)
-                max_y = max(float(p[1]) for p in world_pts)
-                min_z = min(float(p[2]) for p in world_pts)
-                center_x = (min_x + max_x) * 0.5
-                center_y = (min_y + max_y) * 0.5
-                candidates.append((obj_name, (center_x, center_y, min_z)))
-            except (TypeError, ValueError, AttributeError, IndexError) as exc:
-                logger.debug("Bounding box extraction failed for wheel candidate: %s", exc)
+            mw = obj.matrix_world
+            world_pts = [mw @ Vector(pt) for pt in obj.bound_box] if Vector else list(obj.bound_box)
+            min_x = min(float(p[0]) for p in world_pts)
+            max_x = max(float(p[0]) for p in world_pts)
+            min_y = min(float(p[1]) for p in world_pts)
+            max_y = max(float(p[1]) for p in world_pts)
+            min_z = min(float(p[2]) for p in world_pts)
+            center_x = (min_x + max_x) * 0.5
+            center_y = (min_y + max_y) * 0.5
+            candidates.append((obj_name, (center_x, center_y, min_z)))
 
     if not candidates:
         return results

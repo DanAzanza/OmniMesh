@@ -29,6 +29,7 @@ else:
     BlendData = object
 
 from .compat import ensure_unique_mesh_data, get_lod_tool, remove_datablock_safe, run_cleanup_step
+from .exceptions import ImportPipelineError
 from .hierarchy import get_or_create_engine_import_collection
 from .msfs.project_scanner import MSFSProjectManifest
 
@@ -170,8 +171,7 @@ class GLTFAssemblyEngine:
             # Execute Blender's glTF importer
             bpy.ops.import_scene.gltf(filepath=str(path))
         except (RuntimeError, ValueError, AttributeError) as exc:
-            logger.error("Failed importing glTF '%s': %s", path, exc)
-            return []
+            raise ImportPipelineError(f"Failed importing glTF '{path}': {exc}") from exc
         finally:
             if prev_active_lc:
                 try:

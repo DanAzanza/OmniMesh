@@ -100,12 +100,8 @@ class CollisionManager:
                 else:
                     c_children.link(target_coll)
             # Unlink from scene root if nested under root_coll
-            if sc and sc.collection:
-                try:
-                    if target_coll.name in sc.collection.children:
-                        sc.collection.children.unlink(target_coll)
-                except (RuntimeError, ReferenceError, AttributeError) as e:
-                    logger.debug("Failed unlinking target collection from scene root: %s", e)
+            if sc and sc.collection and target_coll.name in sc.collection.children:
+                sc.collection.children.unlink(target_coll)
         elif sc and sc.collection and target_coll.name not in sc.collection.children:
             sc.collection.children.link(target_coll)
 

@@ -516,3 +516,16 @@ def test_generate_all_lods_guards_and_full_pipeline() -> None:
             )
             assert ok2 is True
             assert "out-of-sync" in msg2
+
+
+def test_create_shared_ref_merged_raises_decimation_error() -> None:
+    """Verify _create_shared_ref_merged raises DecimationError instead of swallowing merge errors."""
+    import pytest
+    from core import lod_generator as lg_mod
+    from core.exceptions import DecimationError
+
+    with (
+        patch.object(lg_mod.MeshMergeEngine, "consolidate_and_merge_meshes", side_effect=RuntimeError("merge boom")),
+        pytest.raises(DecimationError, match="Failed creating shared reference merged mesh"),
+    ):
+        lg_mod._create_shared_ref_merged([MagicMock()], None, None, blend_data=MagicMock())

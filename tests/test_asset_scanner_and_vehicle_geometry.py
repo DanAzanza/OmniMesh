@@ -253,15 +253,18 @@ def test_vehicle_geometry_wheels_ground_and_negative_extrema() -> None:
         _FakeMeshObj("Wheel_Rear_Right", [(1.1, -1.5, 0.0), (1.2, -1.4, 0.3), (0.9, -1.6, -0.2)]),
         _FakeMeshObj("Wheel_Center_Unnamed", [], bound_box=[(-0.1, 0.9, -0.5), (0.1, 1.1, 0.1)]),
         _FakeMeshObj("Door_Lever", [(0, 0, 0), (1, 0, 0), (0, 1, 0)]),  # excluded by pattern
-        _FakeMeshObj("Wheel_Broken_BBox", [], bound_box=cast(Any, [("bad",)])),  # triggers bound_box error log cleanly
     ]
+    broken_wheel = _FakeMeshObj("Wheel_Broken_BBox", [], bound_box=cast(Any, [("bad",)]))
     # Note: fake _FakeMeshObj with matrix_world ndarray requires a mock matrix multiplication for bound_box
     with patch("core.vehicle_geometry.Vector", side_effect=lambda x: x):
-        wheel_objs[-3].matrix_world = MagicMock()
-        wheel_objs[-3].matrix_world.__matmul__.side_effect = lambda pt: pt
-        wheel_objs[-1].matrix_world = MagicMock()
-        wheel_objs[-1].matrix_world.__matmul__.side_effect = TypeError("bad pt")
+        wheel_objs[-2].matrix_world = MagicMock()
+        wheel_objs[-2].matrix_world.__matmul__.side_effect = lambda pt: pt
         detected = detect_wheel_submeshes(wheel_objs)  # type: ignore[arg-type]
+
+        broken_wheel.matrix_world = MagicMock()
+        broken_wheel.matrix_world.__matmul__.side_effect = TypeError("bad pt")
+        with pytest.raises(TypeError, match="bad pt"):
+            detect_wheel_submeshes([broken_wheel])  # type: ignore[arg-type]
 
     assert "WHEEL_NOSE" in detected
     assert "WHEEL_TAIL" in detected
