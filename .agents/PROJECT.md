@@ -5,6 +5,36 @@
 
 ---
 
+## Product Vision & Scope Principle
+
+* **Swiss Army Knife for Game Asset Production**: OmniMesh provides the essential, practical production tools across the full asset pipeline (import, cleanup, chunking, physics colliders, impostors, LODs, rigging, and multi-engine packaging) directly inside Blender. Users who need deep, specialized capabilities beyond those essentials should pair or replace individual stages with dedicated tools (such as Simplygon or InstaLOD).
+* **Intentional Breadth**:
+  * Do **not** propose removing features, shrinking the toolset, or labeling any feature as `experimental` or `beta`.
+  * Do **not** elevate a single "core workflow" over the other pipeline stages.
+* **In-Feature Scope Discipline**: Reject speculative additions and scope creep inside individual features beyond their essential scope unless the user explicitly requests them.
+* **Per-Feature Quality Bar**: Every feature must pair (1) a documented scope contract below, (2) automated behavior/quality tests, (3) negative/boundary tests, and (4) manual verification in Blender.
+
+### Feature Scope Contracts
+
+| Feature | Essential scope (included) | Out of scope (use specialized tools) | Acceptance tests |
+| :--- | :--- | :--- | :--- |
+| Engine Project Import (MSFS 2024) | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ |
+| PBR Texture Set Import | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ |
+| Mesh Sanitization & Interior/Slender Culling | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ |
+| Material Cleanup | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ |
+| Spatial Chunking & HLOD | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ |
+| Physics Colliders (ACD/UCX) | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ |
+| Billboard & Octahedral Impostors | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ |
+| Interaction Triggers & Vehicle Configurator | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ |
+| Perceptual SSE LOD Generation | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ |
+| Skeletal Rig Clamping & Bone Pruning | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ |
+| Live Simulator & LOD Preview | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ |
+| Export MSFS 2024 | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ |
+| Export Unity 6 | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ |
+| Export Unreal Engine 5 | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ |
+
+---
+
 ## 0. Repository Gates & Workflow Contracts
 
 ### 0.1 Central Pre-Commit Verification Gate

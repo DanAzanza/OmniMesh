@@ -16,7 +16,7 @@ It bridges the gap between raw, multi-million-polygon photogrammetry, CAD, sculp
 
 ## ⚡ Why OmniMesh?
 
-Optimizing 3D assets for modern real-time engines usually means choosing between destructive built-in tools or expensive, isolated commercial software. OmniMesh combines the mathematical rigor of high-end enterprise tools with native Blender integration.
+Preparing 3D assets for real-time engines inside Blender usually means chaining destructive built-in modifiers with manual Outliner work, or leaving Blender for heavy, standalone commercial suites whose specialized depth goes far beyond everyday production needs. OmniMesh takes a Swiss-army-knife approach: it brings the essential cleanup, optimization, collision, impostor, LOD, and packaging tools together in one native Blender pipeline—while leaving deep specialization to dedicated external tools when a project truly needs it.
 
 | Feature / Capability | Blender Standard (Decimate) | Proprietary Tools (Simplygon / InstaLOD) | OmniMesh 🚀 |
 | :--- | :---: | :---: | :---: |
