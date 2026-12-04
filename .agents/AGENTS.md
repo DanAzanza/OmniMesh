@@ -19,8 +19,8 @@
 * **Incremental & Complete Deliverables**: Deliver cohesive, complete, syntactically valid changes—never placeholders, partial snippets, or truncated blocks.
 * **Evidence-Based Dependency & Technology Selection**:
   * Rely on standard libraries and established project utilities first. Require explicit architectural justification and user approval before introducing third-party dependencies.
-  * **Verify Current State of the Art (No Stale Training Data)**: Before selecting, introducing, or upgrading packages, frameworks, SDKs, or external components, actively research current ecosystem status, official documentation, maintenance health, known CVEs, and license compatibility instead of relying on training memory.
-  * **Best & Most Stable Over Blindly Newest**: Do not default to bleeding-edge `.0` or pre-release versions; prefer the currently best-supported, battle-tested stable or LTS release and briefly justify version trade-offs.
+  * **Verify Current State of the Art (No Stale Training Data)**: Before selecting, introducing, or upgrading programming languages, runtimes, toolchains, packages, frameworks, SDKs, or external components, actively research current ecosystem status, official documentation, maintenance health, known CVEs, and license compatibility instead of relying on training memory.
+  * **Best & Most Stable Over Blindly Newest**: Do not default to bleeding-edge `.0` or pre-release versions; prefer the currently best-supported, battle-tested stable or LTS release with mature ecosystem/package compatibility (avoiding brand-new language or major releases before key libraries and binary packages support them), and briefly justify version trade-offs.
   * **Verified Version Pinning**: Never guess version numbers or APIs from memory; verify exact versions against package registries, release notes, or lockfiles.
 * **Root-Cause-First Debugging**: Reproduce defects deterministically (prefer a minimal failing test) and confirm the root cause before patching; avoid symptom workarounds or speculative trial-and-error.
 * **Non-Blocking Execution**: Yield cleanly on long-running or asynchronous tasks instead of polling in tight loops.
