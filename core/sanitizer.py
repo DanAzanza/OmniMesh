@@ -15,6 +15,7 @@ import logging
 import math
 from typing import TYPE_CHECKING, Any, Dict, List
 
+from .exceptions import TopologyError
 from .topology_repair import TopologyRepairEngine, TopologyRepairOptions
 
 logger = logging.getLogger(__name__)
@@ -74,8 +75,7 @@ class MeshSanitizer:
         try:
             bm.faces.ensure_lookup_table()
         except BMESH_OP_ERRORS as exc:
-            logger.debug("Lookup table init error: %s", exc)
-            return 0
+            raise TopologyError(f"BMesh faces lookup table failed: {exc}. Verify BMesh instance is valid.") from exc
 
         vert_set_to_faces: Dict[frozenset[bmesh.types.BMVert], List[bmesh.types.BMFace]] = {}
 
@@ -128,8 +128,7 @@ class MeshSanitizer:
                 bm.verts.ensure_lookup_table()
                 return len(faces_to_delete)
             except BMESH_OP_ERRORS as exc:
-                logger.warning("Delete duplicate faces error: %s", exc)
-                return 0
+                raise TopologyError(f"Failed deleting duplicate faces: {exc}. Verify mesh topology is valid.") from exc
 
         return 0
 
@@ -149,8 +148,9 @@ class MeshSanitizer:
             bm.edges.ensure_lookup_table()
             bm.faces.ensure_lookup_table()
         except BMESH_OP_ERRORS as exc:
-            logger.debug("Lookup table init error in tier0: %s", exc)
-            return {"zero_faces": 0, "zero_edges": 0, "wire_edges": 0, "loose_verts": 0, "duplicate_faces": 0}
+            raise TopologyError(
+                f"BMesh lookup table initialization failed in Tier 0: {exc}. Verify BMesh instance is valid."
+            ) from exc
 
         total_stats = {
             "zero_faces": 0,
@@ -277,8 +277,7 @@ class MeshSanitizer:
             bm.verts.index_update()
             return max(0, initial_verts - len(bm.verts))
         except BMESH_OP_ERRORS as exc:
-            logger.warning("Merge doubles error: %s", exc)
-            return 0
+            raise TopologyError(f"Merge doubles failed: {exc}. Verify mesh topology and weld distance.") from exc
 
     split_bowtie_vertices = staticmethod(TopologyRepairEngine.split_bowtie_vertices)
     split_non_manifold_edges = staticmethod(TopologyRepairEngine.split_non_manifold_edges)
@@ -304,8 +303,9 @@ class MeshSanitizer:
             bm.faces.ensure_lookup_table()
             bm.edges.ensure_lookup_table()
         except BMESH_OP_ERRORS as exc:
-            logger.warning("Lookup table init error in tier2: %s", exc)
-            return {"recalculated_normals": False}
+            raise TopologyError(
+                f"BMesh lookup table initialization failed in Tier 2: {exc}. Verify BMesh instance is valid."
+            ) from exc
 
         if normal_recalc_policy == "MANIFOLD_ONLY":
             # Identify truly closed manifold shells: group connected faces and check if the ENTIRE shell has zero boundary edges
@@ -340,15 +340,17 @@ class MeshSanitizer:
                     bmesh.ops.recalc_face_normals(bm, faces=all_closed_faces)
                     return {"recalculated_normals": True, "manifold_faces_aligned": len(all_closed_faces)}
                 except BMESH_OP_ERRORS as exc:
-                    logger.warning("Manifold normal recalc fallback: %s", exc)
-                    return {"recalculated_normals": False, "error": str(exc)}
+                    raise TopologyError(
+                        f"Manifold normal recalculation failed: {exc}. Verify mesh topology is valid."
+                    ) from exc
         elif normal_recalc_policy == "FORCE_ALL":
             try:
                 bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
                 return {"recalculated_normals": True, "forced_all_aligned": len(bm.faces)}
             except BMESH_OP_ERRORS as exc:
-                logger.warning("Forced normal recalc fallback: %s", exc)
-                return {"recalculated_normals": False, "error": str(exc)}
+                raise TopologyError(
+                    f"Forced normal recalculation failed: {exc}. Verify mesh topology is valid."
+                ) from exc
 
         return {"recalculated_normals": False}
 

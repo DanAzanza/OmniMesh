@@ -196,3 +196,39 @@ def test_remap_fan_raises_topology_error_on_corrupted_rollback():
 
     with pytest.raises(TopologyError, match="Catastrophic topology corruption"):
         _remap_fan_to_new_vertex(mock_bm, [mock_face], v_orig, v_new, [])
+
+
+def test_sanitizer_fail_fast_raises_topology_error_on_bmesh_failures():
+    from unittest.mock import patch
+    from core.exceptions import TopologyError
+
+    mock_bm = MagicMock()
+    mock_bm.faces = MagicMock()
+    mock_bm.faces.__len__.return_value = 1
+    mock_bm.faces.ensure_lookup_table.side_effect = RuntimeError("corrupt bmesh")
+
+    mock_bmesh = MagicMock()
+    with patch("core.sanitizer.bmesh", mock_bmesh):
+        with pytest.raises(TopologyError):
+            MeshSanitizer._purge_duplicate_faces(mock_bm)
+        with pytest.raises(TopologyError):
+            MeshSanitizer.execute_tier0_pure_hygiene(mock_bm)
+        with pytest.raises(TopologyError):
+            MeshSanitizer.execute_tier2_pipeline_guards(mock_bm)
+
+        mock_bm_weld = MagicMock()
+        mock_bm_weld.verts = [MagicMock(), MagicMock()]
+        mock_bm_weld.verts = MagicMock()
+        mock_bm_weld.verts.__len__.return_value = 2
+        mock_bmesh.ops.remove_doubles.side_effect = RuntimeError("remove_doubles failed")
+        with pytest.raises(TopologyError):
+            MeshSanitizer.merge_doubles_boundary_safe(mock_bm_weld, dist=0.01)
+
+        mock_bm_t2 = MagicMock()
+        mock_bm_t2.faces = [MagicMock()]
+        mock_bm_t2.faces = MagicMock()
+        mock_bm_t2.faces.__len__.return_value = 1
+        mock_bm_t2.faces.__iter__.return_value = []
+        mock_bmesh.ops.recalc_face_normals.side_effect = RuntimeError("recalc failed")
+        with pytest.raises(TopologyError):
+            MeshSanitizer.execute_tier2_pipeline_guards(mock_bm_t2, normal_recalc_policy="FORCE_ALL")
