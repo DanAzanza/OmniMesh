@@ -10,8 +10,11 @@ from __future__ import annotations
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from core.animations import AnimationRigSanitizer
 from core.compat import Matrix
+from core.exceptions import AnimationError
 
 try:
     from mathutils import Quaternion
@@ -274,9 +277,8 @@ def test_validate_action_bounds_fcurve_exceptions():
     mock_fc.range.side_effect = RuntimeError("Curve corrupted")
 
     with patch.object(AnimationRigSanitizer, "get_action_fcurves", return_value=[mock_fc]):
-        res = AnimationRigSanitizer.validate_action_bounds(mock_action)  # type: ignore[arg-type]
-        assert res["valid"] is False
-        assert "invalid keyframe ranges" in res["error"]
+        with pytest.raises(AnimationError):
+            AnimationRigSanitizer.validate_action_bounds(mock_action)  # type: ignore[arg-type]
 
 
 def test_snap_action_to_integer_frames_safeties():
@@ -317,6 +319,11 @@ def test_setup_clean_nla_export_null_guards():
     with patch("core.animations.bpy", mock_bpy):
         assert AnimationRigSanitizer.setup_clean_nla_export(None, MockAction()) is False  # type: ignore[arg-type]
         assert AnimationRigSanitizer.setup_clean_nla_export(MockArmatureObject(), None) is False  # type: ignore[arg-type]
+
+        bad_arm = MockArmatureObject("BrokenRig")
+        bad_arm.animation_data.nla_tracks.new = MagicMock(side_effect=RuntimeError("nla error"))
+        with pytest.raises(AnimationError):
+            AnimationRigSanitizer.setup_clean_nla_export(bad_arm, MockAction())  # type: ignore[arg-type]
 
 
 # ==============================================================================

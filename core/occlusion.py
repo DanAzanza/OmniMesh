@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Dict, List, Sequence, Set, cast
 import numpy as np
 
 from .compat import Vector, free_image_buffers
-from .exceptions import TopologyError
+from .exceptions import MaterialError
 
 logger = logging.getLogger(__name__)
 
@@ -143,8 +143,7 @@ class RobustTransparencyEvaluator:
             alpha_samples = buf[3 :: 4 * step]
             return bool(np.any(alpha_samples < 0.98))
         except (RuntimeError, ValueError, AttributeError) as exc:
-            logger.debug("Fast alpha sample fallback: %s", exc)
-            return False
+            raise MaterialError(f"Failed sampling image alpha channel: {exc}.") from exc
         finally:
             buf = None
             alpha_samples = None
@@ -305,12 +304,9 @@ class HardenedOcclusionCuller:
             bm.verts.ensure_lookup_table()
 
             # Seal severed boundary holes with small loop threshold to avoid capping natural openings
-            try:
-                from .topology_repair import TopologyRepairEngine
+            from .topology_repair import TopologyRepairEngine
 
-                TopologyRepairEngine.fill_small_boundary_holes(bm, max_edges=6)
-            except (TopologyError, RuntimeError, ValueError, ReferenceError) as exc:
-                logger.debug("Hole fill bypassed: %s", exc)
+            TopologyRepairEngine.fill_small_boundary_holes(bm, max_edges=6)
 
             MeshSanitizer.clean_loose_and_degenerates(bm)
 

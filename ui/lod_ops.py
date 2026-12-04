@@ -23,6 +23,7 @@ else:
         Operator = object
 
 try:
+    from ..core.exceptions import OmniMeshError
     from ..core.lod_generator import generate_all_lods
     from ..core.metrics import (
         compute_distance_from_screen_size,
@@ -49,6 +50,7 @@ try:
         tag_view3d_redraw,
     )
 except (ImportError, ValueError):
+    from core.exceptions import OmniMeshError
     from core.lod_generator import generate_all_lods
     from core.metrics import (
         compute_distance_from_screen_size,
@@ -189,16 +191,20 @@ class LOD_OT_generate_all(Operator):
         bdata = getattr(context, "blend_data", None) or (bpy.data if bpy and hasattr(bpy, "data") else None)
         if bdata is None:
             return {"CANCELLED"}
-        success, msg = generate_all_lods(
-            context=context,
-            props=props,
-            mesh_objs=mesh_objs,
-            armature_obj=armature_obj,
-            base_name=base_name,
-            only_out_of_sync=bool(self.only_out_of_sync),
-            blend_data=bdata,
-            impostor_callback=lambda _ctx: cast("Any", bpy.ops).omnimesh.generate_impostor(),
-        )
+        try:
+            success, msg = generate_all_lods(
+                context=context,
+                props=props,
+                mesh_objs=mesh_objs,
+                armature_obj=armature_obj,
+                base_name=base_name,
+                only_out_of_sync=bool(self.only_out_of_sync),
+                blend_data=bdata,
+                impostor_callback=lambda _ctx: cast("Any", bpy.ops).omnimesh.generate_impostor(),
+            )
+        except OmniMeshError as exc:
+            safe_report(self, {"ERROR"}, str(exc))
+            return {"CANCELLED"}
 
         if success:
             tag_view3d_redraw(context)

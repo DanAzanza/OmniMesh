@@ -8,6 +8,7 @@ import logging
 from typing import TYPE_CHECKING, Any, cast
 
 from .compat import ensure_unique_mesh_data
+from .exceptions import TopologyError
 
 if TYPE_CHECKING:
     import bpy
@@ -44,8 +45,7 @@ class NormalManager:
                 sharp_attr = mesh.attributes.new(name="sharp_edge", type="BOOLEAN", domain="EDGE")
             return sharp_attr
         except (RuntimeError, ValueError, AttributeError) as exc:
-            logger.debug("Failed to create sharp_edge attribute: %s", exc)
-            return None
+            raise TopologyError(f"Failed to create sharp_edge attribute on mesh: {exc}.") from exc
 
     @classmethod
     def reproject_custom_split_normals(
@@ -130,15 +130,12 @@ class NormalManager:
             vl_objects = vl.objects if vl else None
 
             # Move modifier to top of stack so reprojection evaluates against undeformed geometry
-            try:
-                if ctx:
-                    with cast(Any, ctx).temp_override(active_object=lod_obj, object=lod_obj):
-                        bpy.ops.object.modifier_move_to_index(modifier=dt_mod.name, index=0)
-                elif vl_objects is not None:
-                    vl_objects.active = lod_obj
+            if ctx:
+                with cast(Any, ctx).temp_override(active_object=lod_obj, object=lod_obj):
                     bpy.ops.object.modifier_move_to_index(modifier=dt_mod.name, index=0)
-            except (RuntimeError, ValueError, AttributeError) as exc:
-                logger.debug("Failed moving DATA_TRANSFER modifier to index 0: %s", exc)
+            elif vl_objects is not None:
+                vl_objects.active = lod_obj
+                bpy.ops.object.modifier_move_to_index(modifier=dt_mod.name, index=0)
 
             if ctx:
                 with cast(Any, ctx).temp_override(active_object=lod_obj, object=lod_obj, selected_objects=[lod_obj]):
@@ -231,17 +228,12 @@ class NormalManager:
                     tgt_norm = Vector((0.0, 0.0, 1.0)) if Vector else (0.0, 0.0, 1.0)
                 custom_normals.append(tgt_norm)
 
-            try:
-                tgt_mesh.normals_split_custom_set(custom_normals)
-                cls.ensure_sharp_edge_attribute(tgt_mesh)
-                tgt_mesh.update()
-                return True
-            except (AttributeError, RuntimeError) as exc:
-                logger.debug("Failed setting custom normals: %s", exc)
-            return False
+            tgt_mesh.normals_split_custom_set(custom_normals)
+            cls.ensure_sharp_edge_attribute(tgt_mesh)
+            tgt_mesh.update()
+            return True
         except (RuntimeError, ValueError, AttributeError, TypeError) as exc:
-            logger.error("KDTree normal fallback failed: %s", exc)
-            return False
+            raise TopologyError(f"KDTree normal transfer fallback failed: {exc}.") from exc
 
     @classmethod
     def transfer_boundary_loop_normals_kdtree(

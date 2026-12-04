@@ -162,3 +162,17 @@ def test_occlusion_zero_vector_normal_safety():
 
     dirs = HardenedOcclusionCuller._stratified_hemisphere_dirs(zero_vec, 16)
     assert dirs == []
+
+
+def test_transparency_evaluator_alpha_sample_raises_material_error(monkeypatch):
+    import pytest
+    from core.exceptions import MaterialError
+
+    monkeypatch.setattr("core.occlusion.bpy", MagicMock())
+    bad_img = MagicMock()
+    bad_img.channels = 4
+    bad_img.alpha_mode = "STRAIGHT"
+    bad_img.size = (4, 4)
+    bad_img.pixels.foreach_get.side_effect = RuntimeError("no pixels")
+    with pytest.raises(MaterialError):
+        RobustTransparencyEvaluator.fast_sample_image_alpha(bad_img)

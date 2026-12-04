@@ -20,6 +20,7 @@ from .compat import (
     safe_invert_matrix as _safe_invert_matrix,
     set_pose_bone_rotation_mode,
 )
+from .exceptions import AnimationError
 
 
 @runtime_checkable
@@ -106,7 +107,7 @@ class AnimationRigSanitizer:
                     min_frames.append(r[0])
                     max_frames.append(r[1])
             except (RuntimeError, ValueError, AttributeError) as exc:
-                logger.debug("FCurve range extraction failed: %s", exc)
+                raise AnimationError(f"FCurve range extraction failed for action '{action.name}': {exc}.") from exc
 
         if not min_frames or not max_frames:
             return {"valid": False, "error": "Action has invalid keyframe ranges."}
@@ -175,7 +176,7 @@ class AnimationRigSanitizer:
             try:
                 fc.update()
             except (RuntimeError, ReferenceError, AttributeError) as exc:
-                logger.debug("FCurve update failed: %s", exc)
+                raise AnimationError(f"FCurve update failed after frame snap: {exc}.") from exc
 
         return snapped_count
 
@@ -432,7 +433,7 @@ class AnimationRigSanitizer:
                     try:
                         c.update()
                     except (RuntimeError, ReferenceError, AttributeError) as exc:
-                        logger.debug("F-Curve update bypassed: %s", exc)
+                        raise AnimationError(f"F-Curve update failed after bake: {exc}.") from exc
             bake_succeeded = True
         finally:
             cleanup_warnings: list[str] = []
@@ -486,5 +487,4 @@ class AnimationRigSanitizer:
 
             return True
         except (RuntimeError, AttributeError, TypeError) as exc:
-            logger.error("Failed to setup clean NLA export: %s", exc)
-            return False
+            raise AnimationError(f"Failed to setup clean NLA export on '{armature.name}': {exc}.") from exc

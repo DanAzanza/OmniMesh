@@ -301,11 +301,8 @@ class SlenderFeatureCuller:
 
             if culled_faces:
                 bmesh.ops.delete(bm, geom=culled_faces, context="FACES")
-                try:
-                    from .sanitizer import MeshSanitizer
+                from .sanitizer import MeshSanitizer
 
-                    MeshSanitizer.clean_loose_and_degenerates(bm)
-                except (RuntimeError, ValueError, ReferenceError, IndexError) as exc:
-                    logger.debug("Clean loose after slender culling skipped: %s", exc)
+                MeshSanitizer.clean_loose_and_degenerates(bm)
 
         return {"culled_islands": culled_islands_count, "culled_faces": len(culled_faces)}

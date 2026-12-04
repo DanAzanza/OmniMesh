@@ -148,8 +148,7 @@ class MeshDecimator:
                                 pinned_vert_indices.add(v1.index)
                                 break
                     except (KeyError, IndexError, AttributeError, TypeError) as exc:
-                        logger.debug("UV seam check skipped on edge: %s", exc)
-                        continue
+                        raise DecimationError(f"UV seam check failed on edge: {exc}.") from exc
 
         return pinned_vert_indices
 
@@ -300,23 +299,18 @@ class MeshDecimator:
                     n2_len_sq = n2[0] * n2[0] + n2[1] * n2[1] + n2[2] * n2[2]
                     if n1_len_sq > 1e-8 and n2_len_sq > 1e-8:
                         try:
-                            try:
-                                angle = n1.angle(n2, 0.0)
-                            except (AttributeError, TypeError):
-                                dot_val = max(
-                                    -1.0,
-                                    min(
-                                        1.0,
-                                        (n1[0] * n2[0] + n1[1] * n2[1] + n1[2] * n2[2])
-                                        / math.sqrt(n1_len_sq * n2_len_sq),
-                                    ),
-                                )
-                                angle = math.acos(dot_val)
-                            if angle > max_dihedral:
-                                max_dihedral = angle
-                        except (ValueError, ZeroDivisionError, AttributeError) as exc:
-                            logger.debug("Dihedral angle calculation skipped: %s", exc)
-                            continue
+                            angle = n1.angle(n2, 0.0)
+                        except (AttributeError, TypeError):
+                            dot_val = max(
+                                -1.0,
+                                min(
+                                    1.0,
+                                    (n1[0] * n2[0] + n1[1] * n2[1] + n1[2] * n2[2]) / math.sqrt(n1_len_sq * n2_len_sq),
+                                ),
+                            )
+                            angle = math.acos(dot_val)
+                        if angle > max_dihedral:
+                            max_dihedral = angle
 
             # Strict protection for pinned boundaries / seams / non-manifold vertices
             if vert.index in pinned_vert_indices:
@@ -502,12 +496,14 @@ class MeshDecimator:
             if ctx:
                 with cast(Any, ctx.temp_override)(active_object=obj, object=obj, selected_objects=[obj]):
                     obj.shape_key_clear()
-                    bpy.ops.object.shape_key_remove(all=True)
+                    if mesh_data.shape_keys is not None:
+                        bpy.ops.object.shape_key_remove(all=True)
             else:
                 obj.shape_key_clear()
-                bpy.ops.object.shape_key_remove(all=True)
+                if mesh_data.shape_keys is not None:
+                    bpy.ops.object.shape_key_remove(all=True)
         except (RuntimeError, AttributeError, TypeError) as exc:
-            logger.debug("Shape key purge bypassed: %s", exc)
+            raise DecimationError(f"Failed purging shape keys on '{obj.name}': {exc}.") from exc
 
     @classmethod
     def prepare_and_clean_shape_keys(

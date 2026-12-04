@@ -141,7 +141,7 @@ def armature_rest_pose_context(armature_obj: bpy.types.Object | None, context: b
         if vl:
             vl.update()
     except (RuntimeError, AttributeError, TypeError) as exc:
-        logger.warning("Failed to set armature to REST pose: %s", exc)
+        raise RiggingError(f"Failed to set armature '{armature_obj.name}' to REST pose: {exc}.") from exc
 
     try:
         yield
@@ -289,7 +289,7 @@ class WeightSanitizer:
         try:
             armature = obj.find_armature()
         except (RuntimeError, AttributeError) as exc:
-            logger.debug("find_armature failed: %s", exc)
+            raise RiggingError(f"Armature lookup failed on '{obj.name}': {exc}.") from exc
         if not armature and obj.modifiers:
             for m in obj.modifiers:
                 if m.type == "ARMATURE":
@@ -311,7 +311,7 @@ class WeightSanitizer:
                 obj.vertex_groups.remove(vg)
                 purged_vg_count += 1
             except (RuntimeError, ReferenceError, AttributeError) as exc:
-                logger.debug("Failed to remove unused vertex group '%s': %s", vg.name, exc)
+                raise RiggingError(f"Failed to remove unused vertex group '{vg.name}': {exc}.") from exc
 
         return {
             "normalized": normalized_count,
@@ -447,8 +447,7 @@ class KinematicBonePruner:
             try:
                 tgt_vg = obj.vertex_groups.new(name=target_name)
             except (RuntimeError, AttributeError, ValueError) as exc:
-                logger.error("Failed to create vertex group '%s': %s", target_name, exc)
-                return
+                raise RiggingError(f"Failed to create vertex group '{target_name}': {exc}.") from exc
 
         src_idx = src_vg.index
         tgt_idx = tgt_vg.index

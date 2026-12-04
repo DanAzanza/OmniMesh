@@ -144,3 +144,27 @@ def test_reproject_custom_split_normals_context_decoupled():
     NormalManager.reproject_custom_split_normals(mock_tgt, mock_src, context=None)
     assert NormalManager._kdtree_normal_transfer_fallback(cast(Any, object()), None) is False
     assert NormalManager._kdtree_normal_transfer_fallback(None, cast(Any, object())) is False
+
+
+def test_normal_manager_raises_topology_error_on_failures(monkeypatch):
+    import pytest
+    from core.exceptions import TopologyError
+
+    bad_mesh = MagicMock()
+    bad_mesh.attributes.get.return_value = None
+    bad_mesh.attributes.new.side_effect = RuntimeError("attr error")
+    monkeypatch.setattr("core.normals.bpy", MagicMock())
+    with pytest.raises(TopologyError):
+        NormalManager.ensure_sharp_edge_attribute(bad_mesh)
+
+    mock_src = MagicMock()
+    mock_src.data.vertices = [MagicMock(co=(0, 0, 0), normal=(0, 0, 1))]
+    mock_tgt = MagicMock()
+    mock_tgt.data.vertices = [MagicMock(co=(0, 0, 0), normal=(0, 0, 1))]
+    mock_tgt.data.loops = [MagicMock(vertex_index=0)]
+    mock_tgt.data.normals_split_custom_set.side_effect = RuntimeError("custom normal failed")
+    mock_kd = MagicMock()
+    mock_kd.find.return_value = ((0.0, 0.0, 0.0), 0, 0.0)
+    monkeypatch.setattr("core.normals.KDTree", lambda _n: mock_kd)
+    with pytest.raises(TopologyError):
+        NormalManager._kdtree_normal_transfer_fallback(mock_tgt, mock_src)

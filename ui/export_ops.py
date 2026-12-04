@@ -25,6 +25,7 @@ else:
 
 try:
     from ..core.animations import AnimationRigSanitizer
+    from ..core.exceptions import OmniMeshError
     from ..core.impostor import resolve_impostor_export_dir
     from ..core.impostor_math import normalize_impostor_grid_size, resolve_effective_impostor_mode
     from ..core.impostor_repacker import ImpostorTextureRepacker, find_canonical_impostor_sources
@@ -43,6 +44,7 @@ try:
     )
 except (ImportError, ValueError):
     from core.animations import AnimationRigSanitizer
+    from core.exceptions import OmniMeshError
     from core.impostor import resolve_impostor_export_dir
     from core.impostor_math import normalize_impostor_grid_size, resolve_effective_impostor_mode
     from core.impostor_repacker import ImpostorTextureRepacker, find_canonical_impostor_sources
@@ -362,14 +364,21 @@ class LOD_OT_bake_rig_animation(Operator):
             return {"CANCELLED"}
 
         action = armature.animation_data.action
-        baked = AnimationRigSanitizer.bake_deform_animation(context, armature, action, blend_data=context.blend_data)
-        if baked:
-            AnimationRigSanitizer.setup_clean_nla_export(armature, baked)
-            self.report({"INFO"}, f"Successfully baked deform Action '{baked.name}' and assigned to solo NLA track.")
-            return {"FINISHED"}
-        else:
-            self.report({"ERROR"}, "Failed to bake deform animation.")
+        try:
+            baked = AnimationRigSanitizer.bake_deform_animation(
+                context, armature, action, blend_data=context.blend_data
+            )
+            if baked:
+                AnimationRigSanitizer.setup_clean_nla_export(armature, baked)
+                self.report(
+                    {"INFO"}, f"Successfully baked deform Action '{baked.name}' and assigned to solo NLA track."
+                )
+                return {"FINISHED"}
+        except OmniMeshError as exc:
+            self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
+        self.report({"ERROR"}, "Failed to bake deform animation.")
+        return {"CANCELLED"}
 
 
 class LOD_OT_export_engine_package(Operator):

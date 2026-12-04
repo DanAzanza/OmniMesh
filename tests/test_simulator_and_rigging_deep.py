@@ -194,9 +194,12 @@ def test_rigging_weights_rest_pose_and_transfer_guards() -> None:
         def pose_position(self, val: str) -> None:
             raise RuntimeError("readonly")
 
-    broken_ctx_arm = SimpleNamespace(type="ARMATURE", data=_BrokenData())
-    with rigging.armature_rest_pose_context(broken_ctx_arm, None):  # type: ignore[arg-type]
-        pass
+    from core.exceptions import RiggingError
+
+    broken_ctx_arm = SimpleNamespace(name="BrokenArm", type="ARMATURE", data=_BrokenData())
+    with pytest.raises(RiggingError):
+        with rigging.armature_rest_pose_context(broken_ctx_arm, None):  # type: ignore[arg-type]
+            pass
 
     # compute_rest_pose_inverted_matrix fallbacks & matrix multiplication error
     assert rigging.compute_rest_pose_inverted_matrix(None, None, None, None, "fallback") == "fallback"  # type: ignore[arg-type]
@@ -228,9 +231,10 @@ def test_rigging_weights_rest_pose_and_transfer_guards() -> None:
         tgt_vg.add.assert_called_once_with([0], pytest.approx(0.9), "REPLACE")
         src_vg.remove.assert_called_once_with([0])
 
-        # Failing vertex_groups.new aborts cleanly
+        # Failing vertex_groups.new raises RiggingError instead of dropping weights silently
         mesh_obj.vertex_groups = SimpleNamespace(
             get=lambda n: src_vg if n == "Bone_Tip" else None,
             new=MagicMock(side_effect=RuntimeError("no vgs")),
         )
-        rigging.KinematicBonePruner._transfer_weights(mesh_obj, "Bone_Tip", "Bone_Parent")  # type: ignore[arg-type]
+        with pytest.raises(RiggingError):
+            rigging.KinematicBonePruner._transfer_weights(mesh_obj, "Bone_Tip", "Bone_Parent")  # type: ignore[arg-type]

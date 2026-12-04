@@ -25,6 +25,7 @@ else:
         Object = object
 
 from .animations import AnimationRigSanitizer
+from .exceptions import AnimationError
 
 
 SIMVAR_MAPPINGS: dict[str, str] = {
@@ -109,7 +110,7 @@ def _extract_action_info(action: Action | None, bound_object: Object | None) -> 
         try:
             action["_omnimesh_guid"] = guid
         except (TypeError, ValueError, AttributeError) as exc:
-            logger.debug("Could not cache _omnimesh_guid on action: %s", exc)
+            raise AnimationError(f"Could not cache _omnimesh_guid on action '{raw_name}': {exc}.") from exc
 
     return {
         "name": raw_name,

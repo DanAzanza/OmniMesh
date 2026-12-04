@@ -91,7 +91,7 @@ def _replace_face_preserving_uvs(
             try:
                 saved_uvs[(uv_lay, lp_i)] = lp[uv_lay].uv.copy()
             except BMESH_INSPECTION_ERRORS as exc:
-                logger.debug("Loop UV copy error: %s", exc)
+                raise TopologyError(f"Loop UV copy failed in {op_label}: {exc}.") from exc
 
     orig_face_verts = list(face.verts)
     bm.faces.remove(face)
@@ -126,7 +126,9 @@ def _replace_face_preserving_uvs(
                 try:
                     bm.verts.remove(ov)
                 except BMESH_OP_ERRORS as rm_exc:
-                    logger.debug("Orphan vert removal failed: %s", rm_exc)
+                    raise TopologyError(
+                        f"Failed removing orphan vertex during {op_label} rollback: {rm_exc}."
+                    ) from rm_exc
         return False
 
 
@@ -395,7 +397,7 @@ class TopologyRepairEngine:
                 if diag < w_crit:
                     culled_faces.extend(island)
             except BMESH_INSPECTION_ERRORS as exc:
-                logger.debug("Island bounding box calculation error: %s", exc)
+                raise TopologyError(f"Island bounding box calculation failed: {exc}.") from exc
 
         if culled_faces and len(culled_faces) < len(bm.faces):
             culled_count = len(culled_faces)
