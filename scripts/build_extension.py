@@ -5,7 +5,6 @@ Builds the official Blender extension ZIP archive for Blender 5.0+ and 5.2 LTS.
 
 from __future__ import annotations
 
-import ast
 import logging
 import os
 from pathlib import Path
@@ -33,7 +32,7 @@ INCLUDE_FILES = [
 
 
 def get_version(repo_root: Path) -> str:
-    """Reads and validates the version string across blender_manifest.toml and __init__.py."""
+    """Reads and validates the version string from blender_manifest.toml."""
     manifest_path = repo_root / "blender_manifest.toml"
     manifest_version = None
     if manifest_path.exists():
@@ -49,29 +48,6 @@ def get_version(repo_root: Path) -> str:
 
     if not isinstance(manifest_version, str) or not manifest_version:
         raise FileNotFoundError(f"Blender manifest with a valid version not found: {manifest_path}")
-
-    # Validate parity with __init__.py bl_info
-    init_path = repo_root / "__init__.py"
-    if init_path.exists():
-        try:
-            tree = ast.parse(init_path.read_text(encoding="utf-8"))
-            for node in tree.body:
-                if isinstance(node, ast.Assign):
-                    for target in node.targets:
-                        if isinstance(target, ast.Name) and target.id == "bl_info":
-                            bl_dict = ast.literal_eval(node.value)
-                            bl_ver = bl_dict.get("version")
-                            if isinstance(bl_ver, (tuple, list)):
-                                bl_ver_str = ".".join(str(x) for x in bl_ver)
-                                if bl_ver_str != manifest_version:
-                                    raise ValueError(
-                                        f"Version mismatch: blender_manifest.toml specifies '{manifest_version}' "
-                                        f"but __init__.py specifies '{bl_ver_str}'."
-                                    )
-        except Exception as exc:
-            if isinstance(exc, ValueError):
-                raise
-            logger.debug("Could not verify bl_info version: %s", exc)
 
     return manifest_version
 

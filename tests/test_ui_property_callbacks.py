@@ -95,7 +95,6 @@ class _FakeConfigSettings:
 class _FakePBRProps:
     pbr_import_preset: str = "standard_pbr_split"
     pbr_export_preset: str = "unreal_engine_5"
-    pbr_preset: str = "unreal_engine_5"
     pbr_active_maps: _FakeCollection = field(default_factory=lambda: _FakeCollection(_FakeImportItem))
     pbr_active_maps_preset_id: str = ""
     pbr_active_map_index: int = 0
@@ -461,7 +460,6 @@ def test_sync_export_maps_from_and_to_preset_roundtrip_and_invalid_enum_fallback
 
     mock_last.assert_called_once_with("ue5_custom")
     assert props.pbr_export_preset == "ue5_custom"
-    assert props.pbr_preset == "ue5_custom"
     out_maps = saved_exp[0][0]["maps"]
     assert out_maps[0]["export_suffix"] == "_albedo"
     assert out_maps[0]["channels"] == {"rgb": {"target": "Base Color", "invert": False}}

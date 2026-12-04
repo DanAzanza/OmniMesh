@@ -161,7 +161,6 @@ def test_pbr_preset_crud_operators(tmp_path: Path) -> None:
     props = MagicMock()
     props.pbr_import_preset = "custom_imp"
     props.pbr_export_preset = "custom_exp"
-    props.pbr_preset = "custom_exp"
     props.lod_preset = "custom_lod"
     props.target_engine = "UE5"
     props.pbr_export_texture_strategy = "CONVERT_PNG"

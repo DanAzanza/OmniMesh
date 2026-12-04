@@ -532,7 +532,6 @@ def test_callbacks_target_engine_and_export_preset_sync(monkeypatch):
     props = MagicMock()
     props.target_engine = "MSFS_2024"
     props.pbr_export_preset = "unreal_engine_5"
-    props.pbr_preset = "unreal_engine_5"
     props.pbr_export_texture_strategy = "SMART_AUTO"
     props.pbr_export_bit_depth = "8"
     props.pbr_export_naming_pattern = "{material}{suffix}"
@@ -541,7 +540,6 @@ def test_callbacks_target_engine_and_export_preset_sync(monkeypatch):
     # 1. Switching target_engine to MSFS_2024 updates pbr_export_preset to msfs_2024_comp
     cb.on_target_engine_updated(props, None)
     assert props.pbr_export_preset == "msfs_2024_comp"
-    assert props.pbr_preset == "msfs_2024_comp"
 
     # 2. When StateRestorationGuard is active, on_target_engine_updated is a no-op for preset switching
     props.target_engine = "UE5"

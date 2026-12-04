@@ -176,16 +176,11 @@ class LODPresetManager(BasePresetManager):
             data.get("consolidate_hierarchy", data.get("hierarchy_mode") in {"MERGE_ALL", "MERGE_AT_TIER"})
         )
 
-        # Validate tau_sse / tau_sse_pct migration
+        # Validate tau_sse / tau_sse_pct (screen-height percentage)
         if "tau_sse_pct" in data:
             tau_val = float(data["tau_sse_pct"])
         elif "tau_sse" in data:
-            raw_tau = float(data["tau_sse"])
-            # If >= 0.4, convert legacy raw pixel baseline (1080p) to screen percentage
-            if raw_tau >= 0.4:
-                tau_val = round((raw_tau / 1080.0) * 100.0, 3)
-            else:
-                tau_val = raw_tau
+            tau_val = float(data["tau_sse"])
         else:
             tau_val = 0.08
 

@@ -63,15 +63,15 @@ def test_screen_projected_thickness():
 
 
 def test_world_tolerance_calculation():
-    # tau_sse 1.0, screen_size_pct 25%, res_y 1080, radius 2m
+    # tau_sse 0.1% of viewport height, screen_size_pct 25%, radius 2m
     delta_world = SlenderFeatureCuller.compute_world_tolerance(
-        tau_sse=1.0,
+        tau_sse=0.1,
         screen_size_pct=25.0,
         resolution_y=1080,
         root_radius_m=2.0,
     )
-    # delta = 1.0 * (4.0 / (0.25 * 1080)) = 4.0 / 270 = 0.0148m (14.8mm)
-    assert math.isclose(delta_world, 4.0 / 270.0, rel_tol=1e-3)
+    # delta = (0.001 * 4.0) / 0.25 = 0.016m (16.0mm)
+    assert math.isclose(delta_world, 0.016, rel_tol=1e-3)
 
 
 def test_hydraulic_thickness_zero_volume_and_area():
@@ -98,10 +98,10 @@ def test_cull_slender_features_null_and_empty():
 
 def test_small_compact_island_culling():
     # A small cube/screw with max extent 0.005m (5mm)
-    # At 25% screen, res_y 1080, radius 2m, delta_world = 14.8mm
-    # So 5mm <= 14.8mm -> small part is sub-pixel and culled!
+    # At 0.1% SSE, 25% screen, radius 2m -> delta_world = 16.0mm
+    # So 5mm <= 16.0mm -> small part is sub-pixel and culled!
     delta_world = SlenderFeatureCuller.compute_world_tolerance(
-        tau_sse=1.0, screen_size_pct=25.0, resolution_y=1080, root_radius_m=2.0
+        tau_sse=0.1, screen_size_pct=25.0, resolution_y=1080, root_radius_m=2.0
     )
     assert 0.005 <= delta_world
 

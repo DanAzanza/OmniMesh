@@ -4,7 +4,7 @@
   "version": 2,
   "target_engine": "UE5",
   "budget_mode": "PERCENTAGE",
-  "tau_sse": 1.2,
+  "tau_sse_pct": 0.111,
   "impostor": {
     "enabled": true,
     "mode": "CROSS_QUADS",

@@ -20,16 +20,14 @@ from scripts.build_extension import get_version
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
-def _read_bl_info_version() -> tuple[int, ...]:
+def _has_bl_info() -> bool:
     source = (REPO_ROOT / "__init__.py").read_text(encoding="utf-8")
     tree = ast.parse(source)
-    for node in tree.body:
-        if isinstance(node, ast.Assign) and any(
-            isinstance(target, ast.Name) and target.id == "bl_info" for target in node.targets
-        ):
-            bl_info = ast.literal_eval(node.value)
-            return tuple(bl_info["version"])
-    raise AssertionError("bl_info assignment not found")
+    return any(
+        isinstance(node, ast.Assign)
+        and any(isinstance(target, ast.Name) and target.id == "bl_info" for target in node.targets)
+        for node in tree.body
+    )
 
 
 def _read_manifest_version() -> str:
@@ -60,11 +58,10 @@ def _read_pyproject_version() -> str:
 
 def test_extension_versions_are_consistent() -> None:
     manifest_version = _read_manifest_version()
-    expected_bl_info = tuple(int(part) for part in manifest_version.split("."))
 
     assert get_version(REPO_ROOT) == manifest_version
     assert _read_pyproject_version() == manifest_version
-    assert _read_bl_info_version() == expected_bl_info
+    assert not _has_bl_info()
 
 
 def test_manifest_version_matches_latest_release_tag() -> None:

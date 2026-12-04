@@ -114,7 +114,7 @@ class LOD_OT_reset_pbr_preset(Operator):
         props, _, _ = resolve_lod_context(context)
         if not props and hasattr(context, "scene"):
             props = getattr(context.scene, "lod_tool", None)
-        preset_id = getattr(props, "pbr_import_preset", "") or getattr(props, "pbr_preset", DEFAULT_PRESET_ID)
+        preset_id = getattr(props, "pbr_import_preset", "") or DEFAULT_PRESET_ID
         deleted = PBRImportPresetManager.delete_custom_preset(preset_id)
         if props:
             sync_maps_from_preset(props, PBRImportPresetManager.get_preset(preset_id))
@@ -293,8 +293,6 @@ class LOD_OT_create_export_preset(Operator):
                     try:
                         if hasattr(props, "pbr_export_preset"):
                             props.pbr_export_preset = new_id
-                        if hasattr(props, "pbr_preset"):
-                            props.pbr_preset = new_id
                     except (TypeError, ValueError):
                         pass
                 sync_export_maps_from_preset(props, PBRExportPresetManager.get_preset(new_id))
@@ -323,7 +321,7 @@ class LOD_OT_rename_export_preset(Operator):
         props, _, _ = resolve_lod_context(context)
         if not props and hasattr(context, "scene"):
             props = getattr(context.scene, "lod_tool", None)
-        preset_id = getattr(props, "pbr_export_preset", "") or getattr(props, "pbr_preset", DEFAULT_PRESET_ID)
+        preset_id = getattr(props, "pbr_export_preset", "") or DEFAULT_PRESET_ID
         if PBRExportPresetManager.is_builtin(preset_id):
             safe_report(self, {"ERROR"}, "Built-in factory presets cannot be renamed. Duplicate it first.")
             return {"CANCELLED"}
@@ -341,7 +339,7 @@ class LOD_OT_rename_export_preset(Operator):
         props, _, _ = resolve_lod_context(context)
         if not props and hasattr(context, "scene"):
             props = getattr(context.scene, "lod_tool", None)
-        old_id = getattr(props, "pbr_export_preset", "") or getattr(props, "pbr_preset", DEFAULT_PRESET_ID)
+        old_id = getattr(props, "pbr_export_preset", "") or DEFAULT_PRESET_ID
         if PBRExportPresetManager.is_builtin(old_id):
             safe_report(self, {"ERROR"}, "Cannot rename built-in factory presets.")
             return {"CANCELLED"}
@@ -356,8 +354,6 @@ class LOD_OT_rename_export_preset(Operator):
                     try:
                         if hasattr(props, "pbr_export_preset"):
                             props.pbr_export_preset = new_id
-                        if hasattr(props, "pbr_preset"):
-                            props.pbr_preset = new_id
                     except (TypeError, ValueError):
                         pass
             PBRExportPresetManager.set_last_active_preset(new_id)
@@ -401,7 +397,7 @@ class LOD_OT_duplicate_preset(Operator):
             source_id = getattr(props, "lod_preset", "") or DEFAULT_LOD_PRESET_ID
             preset = LODPresetManager.get_preset(source_id)
         else:
-            source_id = getattr(props, "pbr_export_preset", "") or getattr(props, "pbr_preset", DEFAULT_PRESET_ID)
+            source_id = getattr(props, "pbr_export_preset", "") or DEFAULT_PRESET_ID
             preset = PBRExportPresetManager.get_preset(source_id)
         self.new_name = f"{preset.get('name', source_id)} (Copy)"
         return context.window_manager.invoke_props_dialog(self, width=300)
@@ -425,7 +421,7 @@ class LOD_OT_duplicate_preset(Operator):
             source_id = getattr(props, "lod_preset", "") or DEFAULT_LOD_PRESET_ID
             mgr = LODPresetManager
         else:
-            source_id = getattr(props, "pbr_export_preset", "") or getattr(props, "pbr_preset", DEFAULT_PRESET_ID)
+            source_id = getattr(props, "pbr_export_preset", "") or DEFAULT_PRESET_ID
             mgr = PBRExportPresetManager
         try:
             new_id = mgr.duplicate_preset(source_id, self.new_name)
@@ -453,8 +449,6 @@ class LOD_OT_duplicate_preset(Operator):
                 else:
                     if hasattr(target_prop, "pbr_export_preset"):
                         target_prop.pbr_export_preset = target_nid
-                    if hasattr(target_prop, "pbr_preset"):
-                        target_prop.pbr_preset = target_nid
                     sync_export_maps_from_preset(target_prop, preset_data)
 
             for p in targets:
@@ -534,7 +528,7 @@ class LOD_OT_save_export_preset(Operator):
         props, _, _ = resolve_lod_context(context)
         if not props:
             props = getattr(context.scene, "lod_tool", None)
-        preset_id = getattr(props, "pbr_export_preset", "") or getattr(props, "pbr_preset", DEFAULT_PRESET_ID)
+        preset_id = getattr(props, "pbr_export_preset", "") or DEFAULT_PRESET_ID
         if PBRExportPresetManager.is_builtin(preset_id):
             safe_report(self, {"ERROR"}, "Cannot overwrite built-in factory preset. Click 'Duplicate' first.")
             return {"CANCELLED"}
@@ -658,7 +652,7 @@ class LOD_OT_delete_export_preset(Operator):
         props = getattr(context.scene, "lod_tool", None) if context and hasattr(context, "scene") else None
         if not props:
             props, _, _ = resolve_lod_context(context)
-        preset_id = getattr(props, "pbr_export_preset", "") or getattr(props, "pbr_preset", DEFAULT_PRESET_ID)
+        preset_id = getattr(props, "pbr_export_preset", "") or DEFAULT_PRESET_ID
         if PBRExportPresetManager.is_builtin(preset_id):
             safe_report(self, {"ERROR"}, "Cannot delete built-in factory presets.")
             return {"CANCELLED"}
@@ -672,7 +666,7 @@ class LOD_OT_delete_export_preset(Operator):
         if obj_props and obj_props not in targets:
             targets.append(obj_props)
         props = targets[0] if targets else None
-        preset_id = getattr(props, "pbr_export_preset", "") or getattr(props, "pbr_preset", DEFAULT_PRESET_ID)
+        preset_id = getattr(props, "pbr_export_preset", "") or DEFAULT_PRESET_ID
         if PBRExportPresetManager.is_builtin(preset_id):
             safe_report(self, {"ERROR"}, "Cannot delete factory presets.")
             return {"CANCELLED"}
@@ -681,8 +675,6 @@ class LOD_OT_delete_export_preset(Operator):
             for p in targets:
                 if hasattr(p, "pbr_export_preset") and p.pbr_export_preset == preset_id:
                     p.pbr_export_preset = fallback_id
-                if hasattr(p, "pbr_preset") and p.pbr_preset == preset_id:
-                    p.pbr_preset = fallback_id
                 if hasattr(p, "pbr_import_preset") and p.pbr_import_preset == preset_id:
                     p.pbr_import_preset = fallback_id
             if PBRExportPresetManager.delete_custom_preset(preset_id):

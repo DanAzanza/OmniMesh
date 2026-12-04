@@ -172,10 +172,9 @@ def find_config_role_collection(
     *,
     role: str,
     suffix: str,
-    legacy_names: Sequence[str] = (),
     asset_name: str = "",
 ) -> Any | None:
-    """Locate an existing ``{Asset}_Config/{Asset}_{Suffix}`` subcollection by role or legacy name."""
+    """Locate an existing ``{Asset}_Config/{Asset}_{Suffix}`` subcollection by role or name."""
     if not bpy_mod or not hasattr(bpy_mod, "data"):
         return None
     collections = bpy_mod.data.collections
@@ -196,9 +195,6 @@ def find_config_role_collection(
             if not target_asset or col.name == col_name or col.get("_omnimesh_parent") == target_asset:
                 return col
 
-    for legacy_name in legacy_names:
-        if legacy_name in collections:
-            return collections[legacy_name]
     return None
 
 
@@ -208,7 +204,6 @@ def get_or_create_config_role_collection(
     *,
     role: str,
     suffix: str,
-    legacy_names: Sequence[str] = (),
     asset_name: str = "",
     logger_inst: logging.Logger | None = None,
 ) -> Any | None:
@@ -222,7 +217,6 @@ def get_or_create_config_role_collection(
         context,
         role=role,
         suffix=suffix,
-        legacy_names=legacy_names,
         asset_name=asset_name,
     )
     if existing:

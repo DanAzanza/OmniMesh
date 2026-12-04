@@ -60,7 +60,7 @@ DATUM_POINT_ID = "WEIGHT_AND_BALANCE:reference_datum_position"
 
 
 def find_cameras_collection(context: Any, asset_name: str = "") -> Optional[Collection]:
-    """Finds existing cameras collection scoped by asset name, role tag, or legacy name."""
+    """Finds existing cameras collection scoped by asset name or role tag."""
     from .rna_helpers import find_config_role_collection
 
     return find_config_role_collection(
@@ -68,7 +68,6 @@ def find_cameras_collection(context: Any, asset_name: str = "") -> Optional[Coll
         context,
         role="CAMERAS",
         suffix="Cameras",
-        legacy_names=("Cameras", "MSFS_Spatial_Cameras"),
         asset_name=asset_name,
     )
 
@@ -86,7 +85,6 @@ def get_or_create_cameras_collection(
         context,
         role="CAMERAS",
         suffix="Cameras",
-        legacy_names=("Cameras", "MSFS_Spatial_Cameras"),
         asset_name=target_asset,
         logger_inst=logger,
     )

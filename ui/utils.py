@@ -698,7 +698,7 @@ def resolve_active_pbr_preset(
         from core.pbr_presets import PBRExportPresetManager
 
     mgr = preset_manager or PBRExportPresetManager
-    preset_id = getattr(props, "pbr_export_preset", "") or getattr(props, "pbr_preset", "")
+    preset_id = getattr(props, "pbr_export_preset", "")
     if not preset_id:
         preset_id = resolve_factory_preset_id_for_engine(target_engine)
     try:

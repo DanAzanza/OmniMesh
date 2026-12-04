@@ -85,18 +85,14 @@ class SlenderFeatureCuller:
         """
         Computes maximum allowable world-space thickness below which an element is sub-pixel:
         delta_world = (2 * tau_frac * R_root) / S_frac
-
-        If tau_sse >= 0.4, it is treated as legacy pixel tolerance:
-        delta_world = (tau_sse * 2 * R_root) / (S_frac * resolution_y)
+        where tau_sse is expressed as a percentage of viewport height (tau_frac = tau_sse / 100.0).
         """
+        del resolution_y
         s_frac = max(0.0001, screen_size_pct / 100.0)
         if not math.isfinite(root_radius_m) or root_radius_m <= 1e-6 or not math.isfinite(s_frac) or s_frac <= 0:
             return 0.0
 
-        if tau_sse >= 0.4 and resolution_y > 0:
-            tau_frac = tau_sse / float(resolution_y)
-        else:
-            tau_frac = max(0.0001, tau_sse / 100.0)
+        tau_frac = max(0.0001, tau_sse / 100.0)
 
         return (tau_frac * 2.0 * root_radius_m) / s_frac
 

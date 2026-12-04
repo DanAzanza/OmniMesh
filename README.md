@@ -191,10 +191,10 @@ OmniMesh provides a reproducible headless benchmark harness (`scripts/run_benchm
 4. Select the Zip file. OmniMesh will install and enable automatically.
 
 ### Method B: Manual Installation
-Clone or copy the repository into your Blender scripts folder:
-* **Windows**: `%APPDATA%\Blender Foundation\Blender\5.0\scripts\addons\omnimesh`
-* **Linux**: `~/.config/blender/5.0/scripts/addons/omnimesh`
-* **macOS**: `~/Library/Application Support/Blender/5.0/scripts/addons/omnimesh`
+Clone or copy the repository into your Blender user extensions folder:
+* **Windows**: `%APPDATA%\Blender Foundation\Blender\5.0\extensions\user_default\omnimesh`
+* **Linux**: `~/.config/blender/5.0/extensions/user_default/omnimesh`
+* **macOS**: `~/Library/Application Support/Blender/5.0/extensions/user_default/omnimesh`
 
 ---
 

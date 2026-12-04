@@ -211,12 +211,6 @@ class LODToolSettings(LODToolCleanupSettingsMixin, LODToolEngineSettingsMixin, P
         update=callbacks.on_import_path_mode_updated,
     )
     is_state_restored: BoolProperty(name="State Restored", default=False)
-    pbr_preset: EnumProperty(
-        name="Preset",
-        items=callbacks.get_pbr_export_preset_items,
-        description="Active PBR texture set template (Legacy alias for export preset)",
-        update=callbacks.on_legacy_preset_updated,
-    )
     pbr_import_ao_mode: EnumProperty(
         name="AO Mode",
         items=enums.PBR_IMPORT_AO_MODE_ITEMS,

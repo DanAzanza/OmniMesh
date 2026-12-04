@@ -268,10 +268,6 @@ def _repack_asset_impostor_if_present(
         return 0
 
     source_convention = "CANONICAL"
-    if imp_obj is not None and imp_obj.get("_impostor_canonical") not in (True, 1):
-        legacy_eng = imp_obj.get("_impostor_target_engine")
-        if isinstance(legacy_eng, str) and legacy_eng:
-            source_convention = legacy_eng
 
     mat_paths = _extract_impostor_material_paths(imp_obj)
     raw_dir = getattr(props, "export_directory", "")

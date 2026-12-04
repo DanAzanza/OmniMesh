@@ -57,7 +57,7 @@ logger = logging.getLogger(__name__)
 
 
 def find_lights_collection(context: Any, asset_name: str = "") -> Optional[Collection]:
-    """Finds existing lights collection scoped by asset name, role tag, or legacy name."""
+    """Finds existing lights collection scoped by asset name or role tag."""
     from .rna_helpers import find_config_role_collection
 
     return find_config_role_collection(
@@ -65,7 +65,6 @@ def find_lights_collection(context: Any, asset_name: str = "") -> Optional[Colle
         context,
         role="LIGHTS",
         suffix="Lights",
-        legacy_names=("Lights", "MSFS_Spatial_Lights"),
         asset_name=asset_name,
     )
 
@@ -79,7 +78,6 @@ def get_or_create_lights_collection(context: Any, asset_name: str = "") -> Optio
         context,
         role="LIGHTS",
         suffix="Lights",
-        legacy_names=("Lights", "MSFS_Spatial_Lights"),
         asset_name=asset_name,
         logger_inst=logger,
     )

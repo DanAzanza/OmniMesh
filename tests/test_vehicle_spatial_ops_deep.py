@@ -214,10 +214,11 @@ def test_spatial_collection_discovery_and_fallback(monkeypatch: Any) -> None:
     assert created["_omnimesh_role"] == "SPATIAL"
     assert vsp.find_spatial_collection(ctx, asset_name="Jet") is created
 
-    # Legacy fallback discovery when target asset not directly matched
-    legacy = fake_bpy.data.collections.new("Spatial_Config")
-    assert vsp.find_spatial_collection(_make_context(asset_name=""), asset_name="") is not None
-    assert legacy.name == "Spatial_Config"
+    # Unrelated legacy collection name is not matched without role tag or asset suffix
+    isolated_bpy = _make_fake_bpy()
+    monkeypatch.setattr(vsp, "bpy", isolated_bpy)
+    isolated_bpy.data.collections.new("Spatial_Config")
+    assert vsp.find_spatial_collection(_make_context(asset_name=""), asset_name="") is None
 
 
 def test_import_and_export_msfs_spatial_roundtrip(monkeypatch: Any, tmp_path: Path) -> None:

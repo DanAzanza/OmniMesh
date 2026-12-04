@@ -90,8 +90,6 @@ def on_target_engine_updated(self: Any, context: Any) -> None:
             factory_id = ENGINE_TO_FACTORY_PRESET.get(engine, "unreal_engine_5")
             if hasattr(self, "pbr_export_preset"):
                 self.pbr_export_preset = factory_id
-            if hasattr(self, "pbr_preset"):
-                self.pbr_preset = factory_id
 
             new_preset = PBRExportPresetManager.get_preset(factory_id)
             if hasattr(self, "pbr_export_texture_strategy"):
@@ -127,8 +125,6 @@ def on_export_preset_updated(self: Any, context: Any) -> None:
             self.pbr_export_bit_depth = str(preset.get("bit_depth", 8))
         if hasattr(self, "pbr_export_naming_pattern"):
             self.pbr_export_naming_pattern = preset.get("naming_pattern", "{asset}_{material}{suffix}{udim}")
-        if hasattr(self, "pbr_preset"):
-            self.pbr_preset = export_preset_id
         sync_export_maps_from_preset(self, preset)
 
 
@@ -142,16 +138,6 @@ def on_import_preset_updated(self: Any, _context: Any) -> None:
     PBRImportPresetManager.set_last_active_preset(import_preset_id)
     preset = PBRImportPresetManager.get_preset(import_preset_id)
     sync_maps_from_preset(self, preset)
-
-
-def on_legacy_preset_updated(self: Any, context: Any) -> None:
-    """Syncs legacy pbr_preset assignments to pbr_export_preset."""
-    if StateRestorationGuard.is_active() or PresetSyncGuard.is_locked():
-        return
-    legacy_id = getattr(self, "pbr_preset", "")
-    if legacy_id and hasattr(self, "pbr_export_preset"):
-        with PresetSyncGuard():
-            self.pbr_export_preset = legacy_id
 
 
 def _handle_cow_export_setting(self: Any, context: Any, override_key: str, new_value: Any) -> None:
@@ -169,8 +155,6 @@ def _handle_cow_export_setting(self: Any, context: Any, override_key: str, new_v
         new_id = PBRExportPresetManager.duplicate_preset(preset_id, overrides={override_key: new_value})
         with PresetSyncGuard():
             self.pbr_export_preset = new_id
-            if hasattr(self, "pbr_preset"):
-                self.pbr_preset = new_id
         PBRExportPresetManager.set_last_active_preset(new_id)
     else:
         try:
@@ -247,8 +231,6 @@ def restore_preset_state_on_load(dummy: Any = None) -> None:
                 props.pbr_export_preset = exp_to_set
                 exp_preset = PBRExportPresetManager.get_preset(exp_to_set)
                 sync_export_maps_from_preset(props, exp_preset)
-            if hasattr(props, "pbr_preset"):
-                props.pbr_preset = exp_to_set
             if hasattr(props, "pbr_import_preset"):
                 props.pbr_import_preset = imp_to_set
                 preset = PBRImportPresetManager.get_preset(imp_to_set)
@@ -257,12 +239,6 @@ def restore_preset_state_on_load(dummy: Any = None) -> None:
                 props.lod_preset = lod_to_set
                 lod_preset_data = LODPresetManager.get_preset(lod_to_set)
                 sync_preset_tiers_from_preset(props, lod_preset_data)
-
-            if hasattr(props, "msfs_target_version") and getattr(props, "msfs_target_version", "") == "2020":
-                props.msfs_target_version = "2024"
-            msfs_cfg = getattr(props, "msfs_cfg", None)
-            if msfs_cfg and hasattr(msfs_cfg, "target_version") and getattr(msfs_cfg, "target_version", "") == "2020":
-                msfs_cfg.target_version = "2024"
 
             for key in _PERSISTENT_PIPELINE_KEYS:
                 if key in state and hasattr(props, key):
@@ -496,9 +472,6 @@ def get_pbr_export_preset_items(self: Any, context: Any) -> list[tuple[str, str,
         return [("unreal_engine_5", "Unreal Engine 5", "Default template")]
 
 
-get_pbr_preset_items = get_pbr_export_preset_items
-
-
 def get_engine_import_preset_items(self: Any, context: Any) -> list[tuple[str, str, str]]:
     """Dynamic enum items for Engine / Project Importer Presets."""
     try:
@@ -614,7 +587,6 @@ __all__ = [
     "on_target_engine_updated",
     "on_export_preset_updated",
     "on_import_preset_updated",
-    "on_legacy_preset_updated",
     "on_export_strategy_updated",
     "on_export_bit_depth_updated",
     "on_export_naming_updated",
@@ -630,7 +602,6 @@ __all__ = [
     "on_lod_budget_mode_updated",
     "get_pbr_import_preset_items",
     "get_pbr_export_preset_items",
-    "get_pbr_preset_items",
     "get_engine_import_preset_items",
     "on_engine_import_preset_updated",
     "on_engine_import_setting_updated",

@@ -21,7 +21,6 @@ def test_callbacks_and_presets_deep() -> None:
     props.export_directory = "//exports"
     props.pbr_export_preset = "unreal_engine_5"
     props.pbr_import_preset = "unreal_engine_5"
-    props.pbr_preset = "unreal_engine_5"
     props.pbr_export_texture_strategy = "SMART_AUTO"
     props.pbr_export_bit_depth = "8"
     props.pbr_export_naming_pattern = "{asset}_{material}{suffix}{udim}"
@@ -41,7 +40,7 @@ def test_callbacks_and_presets_deep() -> None:
             props.pbr_export_preset = ""
             callbacks.on_target_engine_updated(props, ctx)
 
-    # 3. on_export_preset_updated & on_import_preset_updated & on_legacy_preset_updated
+    # 3. on_export_preset_updated & on_import_preset_updated
     with (
         patch("core.pbr_presets.PBRExportPresetManager.set_last_active_preset"),
         patch.object(callbacks, "sync_export_maps_from_preset"),
@@ -53,9 +52,6 @@ def test_callbacks_and_presets_deep() -> None:
 
         props.pbr_import_preset = "unreal_engine_5"
         callbacks.on_import_preset_updated(props, ctx)
-
-        props.pbr_preset = "unity_hdrp_maskmap"
-        callbacks.on_legacy_preset_updated(props, ctx)
 
     # 5. CoW export setting handlers (builtin & custom)
     with (

@@ -284,8 +284,6 @@ def sync_export_maps_to_preset(props: Any) -> None:
         with ExportMapSyncGuard(), PresetSyncGuard():
             new_id = PBRExportPresetManager.duplicate_preset(preset_id)
             props.pbr_export_preset = new_id
-            if hasattr(props, "pbr_preset"):
-                props.pbr_preset = new_id
             preset_id = new_id
             PBRExportPresetManager.set_last_active_preset(new_id)
 

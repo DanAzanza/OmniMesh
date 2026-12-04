@@ -512,7 +512,7 @@ class LOD_OT_add_export_preset_map(Operator):
         if not props or not hasattr(props, "pbr_export_active_maps"):
             return {"CANCELLED"}
 
-        preset_id = getattr(props, "pbr_export_preset", "") or getattr(props, "pbr_preset", DEFAULT_PRESET_ID)
+        preset_id = getattr(props, "pbr_export_preset", "") or DEFAULT_PRESET_ID
         if PBRExportPresetManager.is_builtin(preset_id):
             safe_report(self, {"WARNING"}, "Built-in presets are read-only. Duplicate to edit.")
             return {"CANCELLED"}
@@ -558,7 +558,7 @@ class LOD_OT_add_export_map_template(Operator):
         props = getattr(context.scene, "lod_tool", None) if context and hasattr(context, "scene") else None
         if not props:
             props, _, _ = resolve_lod_context(context)
-        preset_id = getattr(props, "pbr_export_preset", "") or getattr(props, "pbr_preset", DEFAULT_PRESET_ID)
+        preset_id = getattr(props, "pbr_export_preset", "") or DEFAULT_PRESET_ID
         if PBRExportPresetManager.is_builtin(preset_id):
             safe_report(self, {"WARNING"}, "Built-in presets are read-only. Duplicate to edit.")
             return {"CANCELLED"}
@@ -576,7 +576,7 @@ class LOD_OT_add_export_map_template(Operator):
         if not props or not hasattr(props, "pbr_export_active_maps"):
             return {"CANCELLED"}
 
-        preset_id = getattr(props, "pbr_export_preset", "") or getattr(props, "pbr_preset", DEFAULT_PRESET_ID)
+        preset_id = getattr(props, "pbr_export_preset", "") or DEFAULT_PRESET_ID
         if PBRExportPresetManager.is_builtin(preset_id):
             safe_report(self, {"WARNING"}, "Built-in presets are read-only. Duplicate to edit.")
             return {"CANCELLED"}
@@ -631,7 +631,7 @@ class LOD_OT_delete_export_preset_map(Operator):
         if not props or not hasattr(props, "pbr_export_active_maps"):
             return {"CANCELLED"}
 
-        preset_id = getattr(props, "pbr_export_preset", "") or getattr(props, "pbr_preset", DEFAULT_PRESET_ID)
+        preset_id = getattr(props, "pbr_export_preset", "") or DEFAULT_PRESET_ID
         if PBRExportPresetManager.is_builtin(preset_id):
             safe_report(self, {"WARNING"}, "Built-in presets are read-only. Duplicate to edit.")
             return {"CANCELLED"}
@@ -678,7 +678,7 @@ class LOD_OT_move_export_preset_map(Operator):
         if not props or not hasattr(props, "pbr_export_active_maps"):
             return {"CANCELLED"}
 
-        preset_id = getattr(props, "pbr_export_preset", "") or getattr(props, "pbr_preset", DEFAULT_PRESET_ID)
+        preset_id = getattr(props, "pbr_export_preset", "") or DEFAULT_PRESET_ID
         if PBRExportPresetManager.is_builtin(preset_id):
             safe_report(self, {"WARNING"}, "Built-in presets are read-only. Duplicate to edit.")
             return {"CANCELLED"}

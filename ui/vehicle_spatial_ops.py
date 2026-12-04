@@ -46,7 +46,7 @@ DATUM_POINT_ID = "WEIGHT_AND_BALANCE:reference_datum_position"
 
 
 def find_spatial_collection(context: Any, asset_name: str = "") -> Optional[Collection]:
-    """Finds existing spatial collection scoped by asset name, role tag, or legacy name."""
+    """Finds existing spatial collection scoped by asset name or role tag."""
     from .rna_helpers import find_config_role_collection
 
     return find_config_role_collection(
@@ -54,7 +54,6 @@ def find_spatial_collection(context: Any, asset_name: str = "") -> Optional[Coll
         context,
         role="SPATIAL",
         suffix="Spatial",
-        legacy_names=("Spatial_Config", "MSFS_Spatial_Config"),
         asset_name=asset_name,
     )
 
@@ -68,7 +67,6 @@ def get_or_create_spatial_collection(context: Any, asset_name: str = "") -> Opti
         context,
         role="SPATIAL",
         suffix="Spatial",
-        legacy_names=("Spatial_Config", "MSFS_Spatial_Config"),
         asset_name=asset_name,
         logger_inst=logger,
     )

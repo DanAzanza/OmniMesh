@@ -36,15 +36,14 @@ def test_schema_validation_rules():
     # Missing name -> Invalid
     assert EngineImportPresetManager.validate_preset_schema({"engine": "MSFS_2024"}) is None
 
-    # Invalid engine -> Falls back to MSFS_2024
-    valid = EngineImportPresetManager.validate_preset_schema({"name": "Custom Test", "engine": "INVALID_ENG"})
-    assert valid is not None
-    assert valid["engine"] == "MSFS_2024"
+    # Invalid or deprecated legacy engines -> Rejected cleanly
+    assert EngineImportPresetManager.validate_preset_schema({"name": "Custom Test", "engine": "INVALID_ENG"}) is None
+    assert EngineImportPresetManager.validate_preset_schema({"name": "Legacy MSFS", "engine": "MSFS_2020"}) is None
 
-    # Valid schema structure with legacy MSFS_2020 engine migrated to MSFS_2024
+    # Valid schema structure with MSFS_2024 engine
     full = {
         "name": "Custom Setup",
-        "engine": "MSFS_2020",
+        "engine": "MSFS_2024",
         "import_geometry": True,
         "import_spatial": False,
         "import_lights": False,
