@@ -409,6 +409,89 @@ def test_audit_catches_log_and_exit_except_swallowing(tmp_path: Path, monkeypatc
     assert "log-only exception handlers (3) exceed ratchet baseline (0)" in str(ratchet[0][2])
 
 
+def test_audit_log_only_allowlist_valid_and_violations(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import scripts.audit_architecture as audit_mod
+
+    monkeypatch.setattr(audit_mod, "LOG_ONLY_EXCEPT_RATCHET_BASELINE", 0)
+    core_dir = tmp_path / "core"
+    core_dir.mkdir(parents=True, exist_ok=True)
+    (core_dir / "allow_mod.py").write_text(
+        "import logging\n"
+        "logger = logging.getLogger(__name__)\n"
+        "class Cleanup:\n"
+        "    def restore(self):\n"
+        "        try:\n"
+        "            risky()\n"
+        "        except RuntimeError as exc:\n"
+        "            logger.debug('Cleanup skipped: %s', exc)\n"
+        "def parse_opt():\n"
+        "    try:\n"
+        "        return read()\n"
+        "    except ValueError as exc:\n"
+        "        logger.warning('Optional field missing: %s', exc)\n"
+        "        return None\n",
+        encoding="utf-8",
+    )
+
+    # 1. Valid allowlist entries satisfy ratchet=0 with zero violations
+    monkeypatch.setattr(
+        audit_mod,
+        "LOG_ONLY_EXCEPT_ALLOWLIST",
+        {
+            "core/allow_mod.py": {
+                "Cleanup.restore": (1, "teardown: best-effort scene cleanup"),
+                "parse_opt": (1, "optional-parse: tolerant field parsing"),
+            }
+        },
+    )
+    violations = scan_repository(tmp_path)
+    assert violations["log_only_except_ratchet_in_core_exporters"] == []
+    assert violations["unallowed_log_only_except_in_core_exporters"] == []
+
+    # 2. Quota exceeded, stale entry, invalid rationale prefix, and non-warning optional-parse
+    (core_dir / "bad_warn.py").write_text(
+        "import logging\n"
+        "logger = logging.getLogger(__name__)\n"
+        "def parse_quiet():\n"
+        "    try:\n"
+        "        return read()\n"
+        "    except ValueError as exc:\n"
+        "        logger.debug('Too quiet: %s', exc)\n"
+        "        return None\n"
+        "def multi():\n"
+        "    try:\n"
+        "        a()\n"
+        "    except ValueError as exc:\n"
+        "        logger.debug('First: %s', exc)\n"
+        "    try:\n"
+        "        b()\n"
+        "    except ValueError as exc:\n"
+        "        logger.debug('Second: %s', exc)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        audit_mod,
+        "LOG_ONLY_EXCEPT_ALLOWLIST",
+        {
+            "core/allow_mod.py": {
+                "Cleanup.restore": (1, "badprefix: invalid"),
+                "parse_opt": (1, "optional-parse: valid"),
+                "missing_fn": (1, "teardown: stale entry"),
+            },
+            "core/bad_warn.py": {
+                "parse_quiet": (1, "optional-parse: must warn"),
+                "multi": (1, "teardown: exceeded quota"),
+            },
+        },
+    )
+    violations = scan_repository(tmp_path)
+    unallowed = [str(item[2]) for item in violations["unallowed_log_only_except_in_core_exporters"]]
+    assert any("Invalid allowlist rationale prefix" in msg for msg in unallowed)
+    assert any("Stale LOG_ONLY_EXCEPT_ALLOWLIST entry" in msg for msg in unallowed)
+    assert any("must log at warning level" in msg for msg in unallowed)
+    assert any("exceeds allowlist quota" in msg for msg in unallowed)
+
+
 def test_audit_catches_pyright_suppression_bpy_alias_and_nested_any(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

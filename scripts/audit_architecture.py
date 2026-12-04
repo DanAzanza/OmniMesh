@@ -41,6 +41,15 @@ TYPE_IGNORE_RATCHET_BASELINE = 0
 _PYRIGHT_DIRECTIVE_RE = re.compile(r"#\s*pyright\s*:")
 _TYPE_IGNORE_RE = re.compile(r"#\s*type\s*:\s*ignore\b")
 
+# Strictly scoped allowlist for log-only exception handlers in core/ and exporters/.
+# Key: relative file path -> { enclosing_qualname: (max_allowed_occurrences, rationale) }
+# Allowed rationale prefixes ONLY:
+#   - "teardown:" (best-effort cleanup / scene-state restoration after the primary operation)
+#   - "optional-parse:" (tolerant parsing of optional external config/XML/preset fields; must log at warning)
+LOG_ONLY_EXCEPT_ALLOWLIST: dict[str, dict[str, tuple[int, str]]] = {}
+
+_ALLOWED_LOG_ONLY_PREFIXES = ("teardown:", "optional-parse:")
+
 # Strictly scoped allowlist for cast(Any, ...) justified exclusively by verified Blender stub defects:
 # Key: relative file path -> { target_expr: (max_allowed_occurrences, documented_defect_rationale) }
 ALLOWED_CAST_ANY: dict[str, dict[str, tuple[int, str]]] = {
@@ -193,6 +202,87 @@ def _is_log_only_except_body(body: list[ast.stmt]) -> bool:
     return _is_swallow_exit_stmt(body[-1]) and all(isinstance(s, ast.Pass) or _is_log_call_stmt(s) for s in body[:-1])
 
 
+def _build_parent_map(tree: ast.AST) -> dict[int, ast.AST]:
+    """Build a child-id -> parent AST map for enclosing scope lookup."""
+    parents: dict[int, ast.AST] = {}
+    for parent in ast.walk(tree):
+        for child in ast.iter_child_nodes(parent):
+            parents[id(child)] = parent
+    return parents
+
+
+def _enclosing_qualname(node: ast.AST, parent_map: dict[int, ast.AST]) -> str:
+    """Return dotted qualname of enclosing class/function scopes, or '<module>'."""
+    parts: list[str] = []
+    cur: ast.AST | None = parent_map.get(id(node))
+    while cur is not None:
+        if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            parts.append(cur.name)
+        cur = parent_map.get(id(cur))
+    return ".".join(reversed(parts)) if parts else "<module>"
+
+
+def _logs_at_warning(body: list[ast.stmt]) -> bool:
+    """Return True if at least one logging call in body logs at warning level."""
+    for stmt in body:
+        if _is_log_call_stmt(stmt) and isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
+            if ast.unparse(stmt.value.func).endswith(".warning"):
+                return True
+    return False
+
+
+def _validate_log_only_allowlist(
+    root: Path,
+    *,
+    check_all_stale: bool,
+    log_only_occurrences: dict[str, list[tuple[int, str, bool]]],
+    violations: dict[str, list[tuple[object, ...]]],
+) -> int:
+    """Validate log-only handlers against LOG_ONLY_EXCEPT_ALLOWLIST and return unallowlisted count."""
+    unallowlisted_count = 0
+    matched_counts: dict[tuple[str, str], int] = {}
+
+    for r_path, entries in LOG_ONLY_EXCEPT_ALLOWLIST.items():
+        for qualname, (_max_allowed, rationale) in entries.items():
+            if not rationale.startswith(_ALLOWED_LOG_ONLY_PREFIXES):
+                violations["unallowed_log_only_except_in_core_exporters"].append(
+                    (r_path, 0, f"Invalid allowlist rationale prefix for '{qualname}': {rationale!r}")
+                )
+
+    for r_path, items in log_only_occurrences.items():
+        allowed_for_file = LOG_ONLY_EXCEPT_ALLOWLIST.get(r_path, {})
+        for lineno, qualname, has_warning in items:
+            if qualname not in allowed_for_file:
+                unallowlisted_count += 1
+                continue
+            max_allowed, rationale = allowed_for_file[qualname]
+            key = (r_path, qualname)
+            matched_counts[key] = matched_counts.get(key, 0) + 1
+            if rationale.startswith("optional-parse:") and not has_warning:
+                violations["unallowed_log_only_except_in_core_exporters"].append(
+                    (r_path, lineno, f"optional-parse allowlist entry '{qualname}' must log at warning level")
+                )
+            if matched_counts[key] > max_allowed:
+                violations["unallowed_log_only_except_in_core_exporters"].append(
+                    (
+                        r_path,
+                        lineno,
+                        f"log-only handler in '{qualname}' ({matched_counts[key]}) exceeds allowlist quota ({max_allowed})",
+                    )
+                )
+
+    for r_path, entries in LOG_ONLY_EXCEPT_ALLOWLIST.items():
+        if not check_all_stale and not (root / r_path).exists():
+            continue
+        for qualname in entries:
+            if matched_counts.get((r_path, qualname), 0) == 0:
+                violations["unallowed_log_only_except_in_core_exporters"].append(
+                    (r_path, 0, f"Stale LOG_ONLY_EXCEPT_ALLOWLIST entry for '{qualname}' matches 0 handlers")
+                )
+
+    return unallowlisted_count
+
+
 def scan_repository(repo_root: Path | None = None) -> dict[str, list[tuple[object, ...]]]:
     root = repo_root or REPO_ROOT
     violations: dict[str, list[tuple[object, ...]]] = {
@@ -210,6 +300,7 @@ def scan_repository(repo_root: Path | None = None) -> dict[str, list[tuple[objec
         "hasattr_ratchet_in_core_exporters": [],
         "getattr_ratchet_in_core_exporters": [],
         "log_only_except_ratchet_in_core_exporters": [],
+        "unallowed_log_only_except_in_core_exporters": [],
         "except_pass_ratchet_in_core_exporters": [],
         "hasattr_blend_data_leak_in_core_exporters": [],
         "optional_blend_data_in_core": [],
@@ -231,6 +322,7 @@ def scan_repository(repo_root: Path | None = None) -> dict[str, list[tuple[objec
     total_except_pass_count = 0
     total_type_ignore_count = 0
     cast_any_occurrences: dict[str, list[tuple[int, str]]] = {}
+    log_only_occurrences: dict[str, list[tuple[int, str, bool]]] = {}
 
     for fpath in py_files:
         rel_path = fpath.relative_to(root).as_posix()
@@ -290,11 +382,15 @@ def scan_repository(repo_root: Path | None = None) -> dict[str, list[tuple[objec
 
         bpy_names = {"bpy", "_bpy"}
         if is_core_or_exporter:
-            for node in ast.walk(tree):
-                if isinstance(node, ast.Import):
-                    for alias in node.names:
-                        if alias.name in ("bpy", "_bpy") and alias.asname:
-                            bpy_names.add(alias.asname)
+            parent_map = _build_parent_map(tree) if is_core_or_exporter else {}
+
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name in ("bpy", "_bpy") and alias.asname:
+                        bpy_names.add(alias.asname)
+
+        parent_map = _build_parent_map(tree) if is_core_or_exporter else {}
 
         for node in ast.walk(tree):
             # Check for hasattr duck typing in core/ and exporters/
@@ -453,7 +549,10 @@ def scan_repository(repo_root: Path | None = None) -> dict[str, list[tuple[objec
                 if is_pass:
                     total_except_pass_count += 1
                 elif is_log_only:
-                    total_log_only_except_count += 1
+                    qualname = _enclosing_qualname(node, parent_map)
+                    log_only_occurrences.setdefault(rel_path, []).append(
+                        (node.lineno, qualname, _logs_at_warning(node.body))
+                    )
 
                 caught_names: list[str] = []
                 if node.type is None:
@@ -548,65 +647,39 @@ def scan_repository(repo_root: Path | None = None) -> dict[str, list[tuple[objec
                     )
                 )
 
-    # Validate bpy.data ratchet baseline
-    if total_bpy_data_count > BPY_DATA_RATCHET_BASELINE:
-        violations["bpy_data_ratchet_in_core_exporters"].append(
-            (
-                "GLOBAL_RATCHET",
-                total_bpy_data_count,
-                f"bpy.data references ({total_bpy_data_count}) exceed ratchet baseline ({BPY_DATA_RATCHET_BASELINE})",
-            )
-        )
+    total_log_only_except_count = _validate_log_only_allowlist(
+        root,
+        check_all_stale=(repo_root is None),
+        log_only_occurrences=log_only_occurrences,
+        violations=violations,
+    )
 
-    # Validate hasattr ratchet baseline in core/ and exporters/
-    if total_hasattr_count > HASATTR_RATCHET_BASELINE:
-        violations["hasattr_ratchet_in_core_exporters"].append(
-            (
-                "GLOBAL_RATCHET",
-                total_hasattr_count,
-                f"hasattr references ({total_hasattr_count}) exceed ratchet baseline ({HASATTR_RATCHET_BASELINE})",
-            )
-        )
-
-    # Validate getattr ratchet baseline in core/ and exporters/
-    if total_getattr_count > GETATTR_RATCHET_BASELINE:
-        violations["getattr_ratchet_in_core_exporters"].append(
-            (
-                "GLOBAL_RATCHET",
-                total_getattr_count,
-                f"getattr references ({total_getattr_count}) exceed ratchet baseline ({GETATTR_RATCHET_BASELINE})",
-            )
-        )
-
-    # Validate log-only exception handler ratchet baseline in core/ and exporters/
-    if total_log_only_except_count > LOG_ONLY_EXCEPT_RATCHET_BASELINE:
-        violations["log_only_except_ratchet_in_core_exporters"].append(
-            (
-                "GLOBAL_RATCHET",
-                total_log_only_except_count,
-                f"log-only exception handlers ({total_log_only_except_count}) exceed ratchet baseline ({LOG_ONLY_EXCEPT_RATCHET_BASELINE})",
-            )
-        )
-
-    # Validate except-pass exception handler ratchet baseline in core/ and exporters/
-    if total_except_pass_count > EXCEPT_PASS_RATCHET_BASELINE:
-        violations["except_pass_ratchet_in_core_exporters"].append(
-            (
-                "GLOBAL_RATCHET",
-                total_except_pass_count,
-                f"except-pass exception handlers ({total_except_pass_count}) exceed ratchet baseline ({EXCEPT_PASS_RATCHET_BASELINE})",
-            )
-        )
-
-    # Validate # type: ignore ratchet baseline in core/ and exporters/
-    if total_type_ignore_count > TYPE_IGNORE_RATCHET_BASELINE:
-        violations["type_ignore_ratchet_in_core_exporters"].append(
-            (
-                "GLOBAL_RATCHET",
-                total_type_ignore_count,
-                f"# type: ignore suppressions ({total_type_ignore_count}) exceed ratchet baseline ({TYPE_IGNORE_RATCHET_BASELINE})",
-            )
-        )
+    ratchet_checks = (
+        (total_bpy_data_count, BPY_DATA_RATCHET_BASELINE, "bpy_data_ratchet_in_core_exporters", "bpy.data references"),
+        (total_hasattr_count, HASATTR_RATCHET_BASELINE, "hasattr_ratchet_in_core_exporters", "hasattr references"),
+        (total_getattr_count, GETATTR_RATCHET_BASELINE, "getattr_ratchet_in_core_exporters", "getattr references"),
+        (
+            total_log_only_except_count,
+            LOG_ONLY_EXCEPT_RATCHET_BASELINE,
+            "log_only_except_ratchet_in_core_exporters",
+            "log-only exception handlers",
+        ),
+        (
+            total_except_pass_count,
+            EXCEPT_PASS_RATCHET_BASELINE,
+            "except_pass_ratchet_in_core_exporters",
+            "except-pass exception handlers",
+        ),
+        (
+            total_type_ignore_count,
+            TYPE_IGNORE_RATCHET_BASELINE,
+            "type_ignore_ratchet_in_core_exporters",
+            "# type: ignore suppressions",
+        ),
+    )
+    for count, baseline, key, label in ratchet_checks:
+        if count > baseline:
+            violations[key].append(("GLOBAL_RATCHET", count, f"{label} ({count}) exceed ratchet baseline ({baseline})"))
 
     return violations
 
@@ -632,6 +705,7 @@ def main() -> int:
         "hasattr_ratchet_in_core_exporters",
         "getattr_ratchet_in_core_exporters",
         "log_only_except_ratchet_in_core_exporters",
+        "unallowed_log_only_except_in_core_exporters",
         "except_pass_ratchet_in_core_exporters",
         "hasattr_blend_data_leak_in_core_exporters",
         "optional_blend_data_in_core",
