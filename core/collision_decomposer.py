@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, List, Tuple, cast
 import numpy as np
 
 from .compat import Vector, run_cleanup_step
+from .exceptions import TopologyError
 
 if TYPE_CHECKING:
     import bmesh
@@ -84,11 +85,7 @@ class CollisionDecomposer:
             if n_faces <= 500:
                 test_faces = bm_source.faces
             else:
-                try:
-                    bm_source.faces.ensure_lookup_table()
-                except BMESH_OP_ERRORS as exc:
-                    test_faces = list(bm_source.faces)[:500]
-                    logger.debug("Failed ensuring face lookup table: %s", exc)
+                bm_source.faces.ensure_lookup_table()
                 step = max(1, n_faces // 450)
                 indices = set(range(0, n_faces, step))
                 indices.add(0)
@@ -102,8 +99,9 @@ class CollisionDecomposer:
                     max_dist = dist
             return float(max_dist)
         except (RuntimeError, ValueError, AttributeError, ReferenceError) as exc:
-            logger.debug("BVH concavity measurement error: %s", exc)
-            return 0.0
+            raise TopologyError(
+                f"BVH concavity measurement failed: {exc}. Verify source and hull BMesh state."
+            ) from exc
 
     @classmethod
     def harden_convex_hull(
@@ -171,7 +169,7 @@ class CollisionDecomposer:
                             bmesh.ops.extrude_vert_indiv(bm, verts=bm.verts[:])
                             bmesh.ops.translate(bm, vec=offset_sec_vec, verts=bm.verts[:])
             except (np.linalg.LinAlgError, RuntimeError, ValueError) as exc:
-                logger.debug("Planar extrusion fallback: %s", exc)
+                raise TopologyError(f"Planar hull extrusion failed: {exc}. Verify mesh geometry is valid.") from exc
 
         # 2. Compute 3D Convex Hull with two-pass internal geometry purge
         try:
@@ -181,8 +179,9 @@ class CollisionDecomposer:
             if to_delete:
                 cls._purge_hull_interior_geom(bm, to_delete)
         except BMESH_OP_ERRORS as exc:
-            logger.debug("BMesh convex hull operation failed: %s", exc)
-            return False
+            raise TopologyError(
+                f"BMesh convex hull operation failed: {exc}. Verify mesh has >= 3 non-degenerate vertices."
+            ) from exc
 
         bm.verts.ensure_lookup_table()
         bm.faces.ensure_lookup_table()
@@ -235,7 +234,9 @@ class CollisionDecomposer:
             bm.faces.ensure_lookup_table()
             bm.edges.ensure_lookup_table()
         except BMESH_OP_ERRORS as exc:
-            logger.debug("Dissolve limit bypassed in budget clamp: %s", exc)
+            raise TopologyError(
+                f"Hull planar dissolve failed during vertex budget clamping: {exc}. Verify BMesh topology."
+            ) from exc
 
         if len(bm.verts) <= max_verts:
             return
@@ -260,8 +261,9 @@ class CollisionDecomposer:
                 bm.faces.ensure_lookup_table()
                 bm.edges.ensure_lookup_table()
             except BMESH_OP_ERRORS as exc:
-                logger.debug("Convex collapse step terminated: %s", exc)
-                break
+                raise TopologyError(
+                    f"Convex hull collapse failed during vertex budget clamping: {exc}. Verify BMesh topology."
+                ) from exc
 
     @classmethod
     def decompose_mesh_to_hulls(

@@ -15,6 +15,7 @@ import pytest
 
 from core import collision_decomposer as cd_mod
 from core.collision_decomposer import CollisionDecomposer
+from core.exceptions import TopologyError
 from core.compat import Vector
 
 
@@ -146,7 +147,8 @@ class TestCollisionDecomposerDeep:
             raise RuntimeError("bvh err")
 
         with patch.object(cd_mod, "BVHTree", SimpleNamespace(FromBMesh=_raise_bvh)):
-            assert CollisionDecomposer.measure_hull_concavity(bm_small, bm_hull) == 0.0  # type: ignore[arg-type]
+            with pytest.raises(TopologyError):
+                CollisionDecomposer.measure_hull_concavity(bm_small, bm_hull)  # type: ignore[arg-type]
 
     def test_harden_convex_hull_planar_needle_purge_and_clamp(self) -> None:
         # 1. Fewer than 3 verts -> False
@@ -168,7 +170,7 @@ class TestCollisionDecomposerDeep:
                 raise RuntimeError("locked vert")
 
         def _fake_dissolve(*_a: Any, **_k: Any) -> None:
-            raise RuntimeError("dissolve skip")
+            ext_calls.append("dissolve_limit")
 
         def _fake_collapse(bm: Any, edges: Any) -> None:
             bm.verts.pop()
@@ -200,7 +202,18 @@ class TestCollisionDecomposerDeep:
             convex_hull_fn=lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("hull failed"))
         )
         with patch.object(cd_mod, "bmesh", err_bmesh), patch.object(cd_mod, "Vector", Vector):
-            assert CollisionDecomposer.harden_convex_hull(sheet_bm) is False  # type: ignore[arg-type]
+            with pytest.raises(TopologyError):
+                CollisionDecomposer.harden_convex_hull(sheet_bm)  # type: ignore[arg-type]
+
+        # 4. Dissolve failure during vertex budget clamping raises TopologyError
+        dissolve_err_bmesh = _make_bmesh_module(
+            convex_hull_fn=_fake_hull,
+            dissolve_fn=lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("dissolve fail")),
+        )
+        big_bm = _FakeBM([_FakeBMVert((float(i), float(i % 2), float(i % 3))) for i in range(8)])
+        with patch.object(cd_mod, "bmesh", dissolve_err_bmesh), patch.object(cd_mod, "Vector", Vector):
+            with pytest.raises(TopologyError):
+                CollisionDecomposer.harden_convex_hull(big_bm, max_verts=4)  # type: ignore[arg-type]
 
     def test_decompose_mesh_to_hulls_paths_and_rollback(self) -> None:
         with patch.object(cd_mod, "bmesh", None):
