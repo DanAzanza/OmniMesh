@@ -362,6 +362,53 @@ def test_audit_catches_compound_log_and_pass_except_handler(tmp_path: Path, monk
     assert "log-only exception handlers (2) exceed ratchet baseline (0)" in str(ratchet[0][2])
 
 
+def test_audit_catches_log_and_exit_except_swallowing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import scripts.audit_architecture as audit_mod
+
+    monkeypatch.setattr(audit_mod, "LOG_ONLY_EXCEPT_RATCHET_BASELINE", 0)
+
+    core_dir = tmp_path / "core"
+    core_dir.mkdir(parents=True, exist_ok=True)
+    (core_dir / "log_exit_mod.py").write_text(
+        "import logging\n"
+        "logger = logging.getLogger(__name__)\n"
+        "def compute_fallback():\n"
+        "    return 42\n"
+        "def f(items):\n"
+        "    for item in items:\n"
+        "        try:\n"
+        "            item()\n"
+        "        except ValueError as e:\n"
+        "            logger.debug('Skip item: %s', e)\n"
+        "            continue\n"
+        "    try:\n"
+        "        return items[0]\n"
+        "    except IndexError as e:\n"
+        "        logger.warning('Missing: %s', e)\n"
+        "        return None\n"
+        "    try:\n"
+        "        return list(items)\n"
+        "    except TypeError as e:\n"
+        "        logger.error('Empty: %s', e)\n"
+        "        return []\n"
+        "    try:\n"
+        "        return items()\n"
+        "    except RuntimeError as e:\n"
+        "        logger.error('Reraise allowed: %s', e)\n"
+        "        raise\n"
+        "    try:\n"
+        "        return items()\n"
+        "    except OSError as e:\n"
+        "        logger.warning('Real fallback allowed: %s', e)\n"
+        "        return compute_fallback()\n",
+        encoding="utf-8",
+    )
+    violations = scan_repository(tmp_path)
+    ratchet = violations["log_only_except_ratchet_in_core_exporters"]
+    assert len(ratchet) == 1
+    assert "log-only exception handlers (3) exceed ratchet baseline (0)" in str(ratchet[0][2])
+
+
 def test_audit_catches_pyright_suppression_bpy_alias_and_nested_any(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -28,8 +28,9 @@ BPY_DATA_RATCHET_BASELINE = 0
 HASATTR_RATCHET_BASELINE = 0
 GETATTR_RATCHET_BASELINE = 5
 
-# Monotonic ratchet baseline for log-only exception handlers in core/ and exporters/
-LOG_ONLY_EXCEPT_RATCHET_BASELINE = 62
+# Monotonic ratchet baseline for log-only (including log-and-exit) exception handlers in core/ and exporters/
+# Raised from 62 to 99 when detection expanded to include log + return/continue/break swallowing.
+LOG_ONLY_EXCEPT_RATCHET_BASELINE = 99
 
 # Monotonic ratchet baseline for except-pass exception handlers in core/ and exporters/
 EXCEPT_PASS_RATCHET_BASELINE = 0
@@ -152,6 +153,44 @@ def _is_bpy_data_access(node: ast.AST, bpy_names: set[str] | None = None) -> boo
             return True
 
     return False
+
+
+def _is_log_call_stmt(stmt: ast.stmt) -> bool:
+    """Returns True if statement is a standalone logger/log/logging call."""
+    return (
+        isinstance(stmt, ast.Expr)
+        and isinstance(stmt.value, ast.Call)
+        and ast.unparse(stmt.value.func).startswith(("logger.", "log.", "logging."))
+    )
+
+
+def _is_empty_or_constant_expr(expr: ast.expr) -> bool:
+    """Returns True if expression is a constant or empty container literal."""
+    if isinstance(expr, ast.Constant):
+        return True
+    if isinstance(expr, (ast.List, ast.Tuple, ast.Set)):
+        return len(expr.elts) == 0
+    if isinstance(expr, ast.Dict):
+        return len(expr.keys) == 0
+    return False
+
+
+def _is_swallow_exit_stmt(stmt: ast.stmt) -> bool:
+    """Returns True if statement exits early with no value, constant, or empty container."""
+    if isinstance(stmt, (ast.Continue, ast.Break)):
+        return True
+    if isinstance(stmt, ast.Return):
+        return stmt.value is None or _is_empty_or_constant_expr(stmt.value)
+    return False
+
+
+def _is_log_only_except_body(body: list[ast.stmt]) -> bool:
+    """Returns True if an except handler body only logs (optionally with pass or empty/constant exit)."""
+    if not body or not any(_is_log_call_stmt(s) for s in body):
+        return False
+    if all(isinstance(s, ast.Pass) or _is_log_call_stmt(s) for s in body):
+        return True
+    return _is_swallow_exit_stmt(body[-1]) and all(isinstance(s, ast.Pass) or _is_log_call_stmt(s) for s in body[:-1])
 
 
 def scan_repository(repo_root: Path | None = None) -> dict[str, list[tuple[object, ...]]]:
@@ -409,21 +448,12 @@ def scan_repository(repo_root: Path | None = None) -> dict[str, list[tuple[objec
 
             # Generic except: pass / except Exception: pass or broad except Exception in domain modules
             if is_core_or_exporter and isinstance(node, ast.ExceptHandler):
-                if node.body:
-                    if all(isinstance(s, ast.Pass) for s in node.body):
-                        total_except_pass_count += 1
-                    elif all(
-                        (
-                            isinstance(s, ast.Pass)
-                            or (
-                                isinstance(s, ast.Expr)
-                                and isinstance(s.value, ast.Call)
-                                and ast.unparse(s.value.func).startswith(("logger.", "log.", "logging."))
-                            )
-                        )
-                        for s in node.body
-                    ):
-                        total_log_only_except_count += 1
+                is_pass = bool(node.body) and all(isinstance(s, ast.Pass) for s in node.body)
+                is_log_only = _is_log_only_except_body(node.body)
+                if is_pass:
+                    total_except_pass_count += 1
+                elif is_log_only:
+                    total_log_only_except_count += 1
 
                 caught_names: list[str] = []
                 if node.type is None:
@@ -442,24 +472,9 @@ def scan_repository(repo_root: Path | None = None) -> dict[str, list[tuple[objec
                 broad_matches = [n for n in caught_names if n in ("bare", "Exception", "BaseException")]
                 if broad_matches:
                     violations["broad_except_in_core_exporters"].append((rel_path, node.lineno, broad_matches[0]))
-                    if node.body:
-                        is_pass = all(isinstance(s, ast.Pass) for s in node.body)
-                        is_log_only = all(
-                            (
-                                isinstance(s, ast.Pass)
-                                or (
-                                    isinstance(s, ast.Expr)
-                                    and isinstance(s.value, ast.Call)
-                                    and ast.unparse(s.value.func).startswith(("logger.", "log.", "logging."))
-                                )
-                            )
-                            for s in node.body
-                        )
-                        if is_pass or is_log_only:
-                            kind = "pass" if is_pass else "log-only"
-                            violations["bare_except_pass"].append(
-                                (rel_path, node.lineno, f"{broad_matches[0]} ({kind})")
-                            )
+                    if is_pass or is_log_only:
+                        kind = "pass" if is_pass else "log-only"
+                        violations["bare_except_pass"].append((rel_path, node.lineno, f"{broad_matches[0]} ({kind})"))
 
             # Check for non-dict Any annotations in core/ and exporters/ function signatures (PROJECT.md §0.5)
             if is_core_or_exporter and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
