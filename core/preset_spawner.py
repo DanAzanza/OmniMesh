@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Callable, cast
 logger = logging.getLogger(__name__)
 
 from .compat import Vector, invert_matrix_or_none
+from .exceptions import OmniMeshError
 from .preset_anchor import compute_preset_anchor_position
 
 if TYPE_CHECKING:
@@ -316,7 +317,7 @@ class ConfigPresetSpawner:
                 )
                 count += 1
             except (RuntimeError, ValueError, AttributeError, TypeError) as exc:
-                logger.debug("Failed spawning interaction from preset: %s", exc)
+                raise OmniMeshError(f"Failed spawning interaction '{i_name}' from preset: {exc}") from exc
         return count
 
     @classmethod
@@ -515,7 +516,7 @@ class ConfigPresetSpawner:
                 # Detect wheel/gear submeshes by name heuristics
                 detected_wheels = detect_wheel_submeshes(base_meshes)
             except (RuntimeError, ValueError, AttributeError, TypeError) as exc:
-                logger.debug("Could not compute geometry extrema: %s", exc)
+                raise OmniMeshError(f"Could not compute geometry extrema for '{asset_name}': {exc}") from exc
 
         def anchor_fn(anchor_name: str, offset_norm: list[float]) -> Vector:
             return compute_preset_anchor_position(

@@ -13,6 +13,8 @@ import tempfile
 import time
 from typing import Protocol, cast
 
+from .exceptions import ExportPipelineError
+
 logger = logging.getLogger(__name__)
 
 
@@ -63,10 +65,7 @@ def resolve_blender_path(
         return os.path.normpath(raw_filepath) if fallback_raw_on_unsaved else ""
 
     if abspath_fn is not None:
-        try:
-            return os.path.normpath(abspath_fn(raw_filepath))
-        except (RuntimeError, ValueError, TypeError, OSError) as exc:
-            logger.debug("Blender path abspath fallback for '%s': %s", raw_filepath, exc)
+        return os.path.normpath(abspath_fn(raw_filepath))
 
     return os.path.normpath(raw_filepath)
 
@@ -227,14 +226,12 @@ def atomic_write_bytes(
     )
 
 
-def ensure_directory(path: Path) -> bool:
-    """Creates ``path`` (and missing parents), logging a warning and returning False on OSError."""
+def ensure_directory(path: Path) -> None:
+    """Creates ``path`` (and missing parents), raising ExportPipelineError on OSError."""
     try:
         path.mkdir(parents=True, exist_ok=True)
-        return True
     except OSError as exc:
-        logger.warning("Could not create directory '%s': %s", path, exc)
-        return False
+        raise ExportPipelineError(f"Could not create directory '{path}': {exc}") from exc
 
 
 def resolve_user_presets_dir(subdir: str, *, bpy_mod: object | None = None) -> Path:

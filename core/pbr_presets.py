@@ -16,6 +16,7 @@ import threading
 import time
 from typing import TYPE_CHECKING, Any, ClassVar, Optional
 
+from .exceptions import OmniMeshError
 from .io_utils import atomic_write_text, resolve_user_presets_dir
 
 if TYPE_CHECKING:
@@ -181,7 +182,7 @@ class BasePresetManager:
                 with open(sf, "r", encoding="utf-8") as f:
                     return json.load(f)
             except (json.JSONDecodeError, OSError, UnicodeDecodeError) as exc:
-                logger.debug("Failed reading pipeline state from '%s': %s", sf, exc)
+                logger.warning("Failed reading pipeline state from '%s': %s", sf, exc)
         return {}
 
     @classmethod
@@ -203,7 +204,7 @@ class BasePresetManager:
                     retry_delays=(0.05, 0.1, 0.2, 0.4, 0.8),
                 )
             except (OSError, TypeError, ValueError) as exc:
-                logger.debug("Failed saving pipeline setting '%s' to '%s': %s", key, sf, exc)
+                raise OmniMeshError(f"Failed saving pipeline setting '{key}' to '{sf}': {exc}") from exc
 
     @classmethod
     def get_builtin_dir(cls) -> Path:
@@ -552,7 +553,7 @@ class BasePresetManager:
                 if os.path.exists(old_filepath):
                     os.remove(old_filepath)
             except OSError as exc:
-                logger.warning("Could not remove old preset file '%s' after rename: %s", old_filepath, exc)
+                raise OmniMeshError(f"Could not remove old preset file '{old_filepath}' after rename: {exc}") from exc
 
         cls.load_presets(force_reload=True)
         return saved_id

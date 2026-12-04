@@ -18,10 +18,19 @@ LOG_ONLY_EXCEPT_ALLOWLIST: dict[str, dict[str, tuple[int, str]]] = {
         "safe_free_bmesh": (1, "teardown: best-effort BMesh memory release during cleanup"),
         "remove_datablock_safe": (1, "teardown: best-effort temporary datablock removal"),
     },
+    "core/io_utils.py": {
+        "_cleanup_temp_file": (1, "teardown: best-effort leftover temp file cleanup in atomic write rollback"),
+    },
     "core/msfs/project_scanner.py": {
         "parse_model_options": (1, "optional-parse: tolerant reading of optional [model.options] section"),
         "parse_model_cfg": (1, "optional-parse: tolerant reading of external MSFS model.cfg"),
         "parse_model_xml": (1, "optional-parse: fail-closed warning on corrupt or DTD-blocked ModelInfo XML"),
+    },
+    "core/pbr_presets.py": {
+        "BasePresetManager.get_pipeline_state": (
+            1,
+            "optional-parse: corrupted persisted pipeline state JSON falls back to empty defaults",
+        ),
     },
     "core/texture_pool.py": {
         "TexturePoolManager.compact_memory": (2, "teardown: best-effort OS heap compaction after texture pool tasks"),

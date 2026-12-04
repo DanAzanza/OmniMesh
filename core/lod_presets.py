@@ -19,6 +19,7 @@ else:
     except ImportError:
         bpy = None
 
+from .exceptions import OmniMeshError
 from .io_utils import atomic_write_text, resolve_user_presets_dir
 from .pbr_presets import BasePresetManager
 
@@ -287,8 +288,7 @@ class LODPresetManager(BasePresetManager):
             cls.load_presets(force_reload=True)
             return True
         except OSError as exc:
-            logger.error("Failed deleting LOD preset '%s': %s", target_path, exc)
-            return False
+            raise OmniMeshError(f"Failed deleting LOD preset '{target_path}': {exc}") from exc
 
     @classmethod
     def get_last_active_preset(cls, preset_type: str = "") -> str:

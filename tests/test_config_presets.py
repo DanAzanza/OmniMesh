@@ -524,3 +524,36 @@ def test_smart_replace_and_autofit_geometry(monkeypatch: pytest.MonkeyPatch):
     total2 = len(spatial_objs) + len(lights_objs) + len(cameras_objs)
     assert total2 == total1
     assert added2 > 0
+
+
+def test_preset_spawner_raises_on_extrema_and_interaction_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify ConfigPresetSpawner surfaces extrema and interaction errors via OmniMeshError."""
+    from core.exceptions import OmniMeshError
+    from core.preset_spawner import ConfigPresetSpawner
+
+    monkeypatch.setattr(
+        "core.vehicle_geometry.extract_world_vertices_numpy",
+        lambda _meshes: (_ for _ in ()).throw(RuntimeError("bad mesh")),
+    )
+    with pytest.raises(OmniMeshError, match="Could not compute geometry extrema"):
+        ConfigPresetSpawner.spawn_preset_objects(
+            context=MagicMock(),
+            asset_name="FaultyPlane",
+            preset_data={"interactions": []},
+            blend_data=MagicMock(),
+            bpy_module=MagicMock(),
+            get_base_meshes_fn=lambda _c, _a: [MagicMock()],
+            get_import_collection_fn=lambda _c, _a, _r: MagicMock(),
+        )
+
+    monkeypatch.setattr(
+        "core.interaction_volumes.create_interaction_volume",
+        lambda **_kw: (_ for _ in ()).throw(RuntimeError("vol fail")),
+    )
+    with pytest.raises(OmniMeshError, match="Failed spawning interaction"):
+        ConfigPresetSpawner._spawn_interactions(
+            MagicMock(),
+            "FaultyPlane",
+            [{"name": "DoorTrigger"}],
+            blend_data=MagicMock(),
+        )

@@ -69,6 +69,7 @@ if not TYPE_CHECKING and Vector is None:
 
 try:
     from ..core.config_presets import DEFAULT_CONFIG_PRESET_ID, ConfigPresetManager
+    from ..core.exceptions import OmniMeshError
     from ..core.preset_spawner import ConfigPresetSpawner
     from .utils import (
         get_asset_base_meshes,
@@ -78,6 +79,7 @@ try:
     )
 except (ImportError, ValueError):
     from core.config_presets import DEFAULT_CONFIG_PRESET_ID, ConfigPresetManager
+    from core.exceptions import OmniMeshError
     from core.preset_spawner import ConfigPresetSpawner
     from ui.utils import (
         get_asset_base_meshes,
@@ -126,16 +128,21 @@ class OMNIMESH_OT_add_config_preset(Operator):
         if bdata is None:
             return {"CANCELLED"}
 
-        added_count = ConfigPresetSpawner.spawn_preset_objects(
-            context=context,
-            asset_name=asset_name,
-            preset_data=preset_data,
-            cfg_props=cfg_props,
-            blend_data=bdata,
-            bpy_module=bpy,
-            get_base_meshes_fn=get_asset_base_meshes,
-            get_import_collection_fn=get_or_create_engine_import_collection,
-        )
+        try:
+            added_count = ConfigPresetSpawner.spawn_preset_objects(
+                context=context,
+                asset_name=asset_name,
+                preset_data=preset_data,
+                cfg_props=cfg_props,
+                blend_data=bdata,
+                bpy_module=bpy,
+                get_base_meshes_fn=get_asset_base_meshes,
+                get_import_collection_fn=get_or_create_engine_import_collection,
+            )
+        except OmniMeshError as exc:
+            logger.error("Failed spawning config preset '%s': %s", preset_id, exc)
+            safe_report(self, {"ERROR"}, f"Spawn failed: {exc}")
+            return {"CANCELLED"}
 
         msg = f"Added {added_count} missing config object(s) from preset '{preset_data.get('name', preset_id)}'."
         if cfg_props:

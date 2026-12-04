@@ -5,10 +5,14 @@ Unit tests for OmniMesh PBR Importer Presets Subsystem (JSON storage, schema val
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 import tempfile
 from unittest.mock import MagicMock, patch
 
+import pytest
+
+from core.exceptions import OmniMeshError
 from core.pbr_presets import (
     DEFAULT_PRESET_ID,
     PBRImporterPresetManager,
@@ -699,3 +703,29 @@ def test_map_template_definitions_and_reordering():
         # Priority should be deterministically re-indexed
         for idx, m in enumerate(items):
             assert m.priority == (idx + 1) * 10
+
+
+def test_pipeline_state_and_rename_error_boundaries(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """Verify get_pipeline_state warns on corrupt JSON and set_pipeline_setting/rename raise OmniMeshError."""
+    state_file = tmp_path / "user_state.json"
+    state_file.write_text("{corrupt", encoding="utf-8")
+
+    with patch.object(PBRImporterPresetManager, "get_state_file", return_value=state_file):
+        caplog.set_level(logging.WARNING)
+        assert PBRImporterPresetManager.get_pipeline_state() == {}
+        assert "Failed reading pipeline state" in caplog.text
+
+        state_file.write_text("{}", encoding="utf-8")
+        with (
+            patch("core.pbr_presets.atomic_write_text", side_effect=OSError("disk full")),
+            pytest.raises(OmniMeshError, match="Failed saving pipeline setting"),
+        ):
+            PBRImporterPresetManager.set_pipeline_setting("last_preset", "studio")
+
+    with patch.object(PBRImporterPresetManager, "get_user_dir", return_value=tmp_path):
+        pid = PBRImporterPresetManager.create_new_preset("Lock Rename")
+        with (
+            patch("core.pbr_presets.os.remove", side_effect=PermissionError("in use")),
+            pytest.raises(OmniMeshError, match="Could not remove old preset file"),
+        ):
+            PBRImporterPresetManager.rename_custom_preset(pid, "Lock Rename Two")

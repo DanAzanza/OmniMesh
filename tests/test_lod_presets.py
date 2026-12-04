@@ -349,3 +349,19 @@ def test_impostor_underside_and_grid_size_preset_schema_and_roundtrip(tmp_path: 
     assert reloaded["impostor"]["mode"] == "OCTAHEDRAL_SPHERE"
     assert reloaded["impostor"]["render_underside"] is True
     assert reloaded["impostor"]["grid_size"] == 16
+
+
+def test_delete_custom_preset_raises_on_unlink_error() -> None:
+    """Verify delete_custom_preset surfaces OSError via OmniMeshError instead of swallowing."""
+    import pytest
+    from core.exceptions import OmniMeshError
+
+    with tempfile.TemporaryDirectory() as tmp_user_dir:
+        tmp_path = Path(tmp_user_dir)
+        with patch.object(LODPresetManager, "get_user_dir", return_value=tmp_path):
+            custom_id = LODPresetManager.duplicate_preset("unreal_engine_5", "Locked Preset")
+            with (
+                patch.object(Path, "unlink", side_effect=PermissionError("locked")),
+                pytest.raises(OmniMeshError, match="Failed deleting LOD preset"),
+            ):
+                LODPresetManager.delete_custom_preset(custom_id)

@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import pytest
 
+from core.exceptions import ExportPipelineError
 from core.io_utils import atomic_write_bytes, atomic_write_text
 
 
@@ -145,20 +146,25 @@ def test_filename_drive_path_and_backup_helpers(tmp_path: Path) -> None:
     assert bak.read_text(encoding="utf-8") == "[WEIGHT_AND_BALANCE]\n"
 
 
-def test_ensure_directory_and_resolve_user_presets_dir(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_ensure_directory_and_resolve_user_presets_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from types import SimpleNamespace
-    from core.io_utils import ensure_directory, resolve_user_presets_dir
+    from core.io_utils import ensure_directory, resolve_blender_path, resolve_user_presets_dir
 
     created = tmp_path / "a" / "b"
-    assert ensure_directory(created) is True
+    assert ensure_directory(created) is None
     assert created.is_dir()
 
-    caplog.set_level(logging.WARNING)
-    with patch.object(Path, "mkdir", side_effect=OSError("disk full")):
-        assert ensure_directory(tmp_path / "fail_dir") is False
-    assert "Could not create directory" in caplog.text
+    with (
+        patch.object(Path, "mkdir", side_effect=OSError("disk full")),
+        pytest.raises(ExportPipelineError, match="Could not create directory"),
+    ):
+        ensure_directory(tmp_path / "fail_dir")
+
+    def _boom_abs(_raw: str) -> str:
+        raise RuntimeError("abspath boom")
+
+    with pytest.raises(RuntimeError, match="abspath boom"):
+        resolve_blender_path("textures/a.png", abspath_fn=_boom_abs)
 
     # 1. Explicit OMNIMESH_PRESETS_DIR override
     monkeypatch.setenv("OMNIMESH_PRESETS_DIR", str(tmp_path / "env_presets"))

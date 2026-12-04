@@ -343,12 +343,14 @@ class TestMaterialsDeep:
         assert SemanticTextureAuditor.is_image_valid(_make_image(filepath=str(real_tex))) is True
         assert SemanticTextureAuditor.is_image_valid(_make_image(filepath=str(tmp_path / "missing.png"))) is False
 
-        monkeypatch.setattr(
-            materials_mod,
-            "bpy",
-            SimpleNamespace(path=SimpleNamespace(abspath=lambda _p: (_ for _ in ()).throw(RuntimeError("boom")))),
-        )
-        assert SemanticTextureAuditor.is_image_valid(_make_image(filepath=str(real_tex))) is True
+        with monkeypatch.context() as mp:
+            mp.setattr(
+                materials_mod,
+                "bpy",
+                SimpleNamespace(path=SimpleNamespace(abspath=lambda _p: (_ for _ in ()).throw(RuntimeError("boom")))),
+            )
+            with pytest.raises(RuntimeError, match="boom"):
+                SemanticTextureAuditor.is_image_valid(_make_image(filepath=str(real_tex)))
 
         # Build material with broken TEX_IMAGE feeding SEPARATE_COLOR -> Roughness/Metallic/Base Color/Normal/Other
         assert SemanticTextureAuditor.repair_missing_textures_in_material(None) == 0
