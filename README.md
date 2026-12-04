@@ -10,7 +10,7 @@
 
 **OmniMesh** is a deterministic, file-based 3D mesh optimization and multi-engine package pipeline for **Blender 5.0+**.
 
-It bridges the gap between raw, multi-million-polygon photogrammetry, CAD, sculpted heroes, or kitbash models and ready-to-ship game assets. Instead of running destructive decimation scripts or paying thousands of dollars for proprietary external software, OmniMesh provides a seamless, non-destructive 4-tab pipeline directly inside Blender targeting **Unreal Engine 5 (5.4+)**, **Unity 6 (6000.x LTS)**, and **Microsoft Flight Simulator 2024**.
+It bridges the gap between raw, multi-million-polygon photogrammetry, CAD, sculpted heroes, or kitbash models and ready-to-ship game assets. Instead of running destructive decimation scripts or switching to standalone commercial tools, OmniMesh provides a 4-tab pipeline directly inside Blender targeting **Unreal Engine 5 (5.4+)**, **Unity 6 (6000.x LTS)**, and **Microsoft Flight Simulator 2024**.
 
 ---
 
@@ -18,22 +18,24 @@ It bridges the gap between raw, multi-million-polygon photogrammetry, CAD, sculp
 
 Preparing 3D assets for real-time engines inside Blender usually means chaining destructive built-in modifiers with manual Outliner work, or leaving Blender for heavy, standalone commercial suites whose specialized depth goes far beyond everyday production needs. OmniMesh takes a Swiss-army-knife approach: it brings the essential cleanup, optimization, collision, impostor, LOD, and packaging tools together in one native Blender pipeline—while leaving deep specialization to dedicated external tools when a project truly needs it.
 
-| Feature / Capability | Blender Standard (Decimate) | Proprietary Tools (Simplygon / InstaLOD) | OmniMesh 🚀 |
-| :--- | :---: | :---: | :---: |
-| **Pricing & License** | Free (Built-in) | Commercial Subscription ($$$ per seat) | **100% Free & Open Source (GPL-3.0)** |
-| **Workflow Paradigm** | Destructive modifier stack | Standalone external app / FBX roundtrip | **100% Native & Non-Destructive inside Blender** |
-| **Selection Model** | Manual viewport selection (misses submeshes) | Manual per-mesh selection | **Collection-First: Zero selection required** |
-| **Multi-Part & Multi-Model Packages** | Manual per-object decimation | Manual hierarchy setup | **Multi-Model Packages (Exterior + Interior + Variants)** |
-| **Hard-Surface & Normal Integrity** | ❌ Destroys custom normals (black gouges) | ✔️ Good | **✔️ High-Precision Split Normal Reprojection** |
-| **Skinned Rigs & Armatures** | ❌ Breaks vertex weights & tears meshes | ✔️ Good | **✔️ Bone Influence Clamping for GPU Skinning (Max 4/8) & Leaf Pruning** |
-| **Physics Collision Hulls** | ❌ None | ⚠️ Limited / Separate steps | **✔️ Auto Convex Decomposition (ACD / UCX)** |
-| **Billboard Impostors** | ❌ None | ✔️ Expensive module | **✔️ 8-Way & Octahedral with Gutter Dilation** |
-| **Massive Open-World Assets** | ❌ Manual slicing | ✔️ Expensive HLOD module | **✔️ Spatial Grid Chunking & Seam-Locking** |
-| **PBR Texture Packing** | ❌ Manual Shader Nodes | ❌ Limited | **✔️ Auto-Packs ORM, MaskMap, COMP & Split** |
-| **Multi-Engine Packaging** | ❌ Manual folder & XML setup | ✔️ Custom scripts | **✔️ 1-Click Package Export & Static Shader Guides (UE5, Unity, MSFS)** |
-| **Perceptual Error Metric** | ❌ Arbitrary % reduction | ✔️ Screen-Space Error | **✔️ Screen-Space Error Bound (SSE) in Pixels** |
+| Capability | Blender Standard | OmniMesh | Verified by |
+| :--- | :---: | :---: | :--- |
+| **Pricing & License** | Free (Built-in) | **Free & Open Source (GPL-3.0)** | [LICENSE](LICENSE) |
+| **Workflow Paradigm** | Destructive modifier stack | **Non-destructive LOD generation (source LOD0 untouched)** | [test_lod_generation_pipeline.py](tests/in_blender/test_lod_generation_pipeline.py) |
+| **Selection Model** | Manual viewport selection | **Collection-First: Zero selection required** | [test_ui_pipeline.py](tests/in_blender/test_ui_pipeline.py) |
+| **Multi-Part & Multi-Model Packages** | Manual per-object decimation | **Multi-Model Packages (Exterior + Interior + Variants)** | [test_export_pipeline.py](tests/in_blender/test_export_pipeline.py) |
+| **Hard-Surface & Normal Integrity** | Breaks custom normals on decimate | **Custom split normal transfer** | [test_normals_pipeline.py](tests/in_blender/test_normals_pipeline.py) |
+| **Skinned Rigs & Armatures** | Manual weight cleanup | **Bone influence clamping (Max 4/8) & leaf pruning** | [test_rigging_pipeline.py](tests/in_blender/test_rigging_pipeline.py) |
+| **Physics Collision Hulls** | Manual hull modeling | **Auto Convex Decomposition (ACD / UCX)** | [test_collision_pipeline.py](tests/in_blender/test_collision_pipeline.py) |
+| **Billboard Impostors** | None built-in | **8-Way & Octahedral with gutter dilation** | [test_impostor_pipeline.py](tests/in_blender/test_impostor_pipeline.py) |
+| **Large Scene Assets** | Manual slicing | **Spatial grid chunking & seam-locking** | [test_spatial_chunking_pipeline.py](tests/in_blender/test_spatial_chunking_pipeline.py) |
+| **PBR Texture Packing** | Manual Shader Nodes | **Auto-packs ORM, MaskMap, COMP & Split** | [test_pbr_pipeline.py](tests/in_blender/test_pbr_pipeline.py) |
+| **Multi-Engine Packaging** | Manual folder & XML setup | **1-Click package export & shader guides (UE5, Unity, MSFS)** | [test_export_pipeline.py](tests/in_blender/test_export_pipeline.py) |
+| **Perceptual Error Metric** | Arbitrary % reduction | **Screen-Space Error Bound (SSE) in pixels** | [test_metrics.py](tests/test_metrics.py) |
 
-> *Decimation Architecture Note:* OmniMesh orchestrates Blender's native Garland-Heckbert Quadric Error Metric (QEM) decimate solver non-destructively, governing it via perceptual Screen-Space Error Bounds ($\tau_{\text{sse}}$), seam-locked vertex groups, and split normal transfer—delivering enterprise-grade pipeline automation without proprietary external software subscriptions.
+For depth beyond the essentials, dedicated specialized tools remain the right choice.
+
+> *Decimation Architecture Note:* OmniMesh orchestrates Blender's native Garland-Heckbert Quadric Error Metric (QEM) decimate solver non-destructively, steered by perceptual Screen-Space Error Bounds ($\tau_{\text{sse}}$), seam-locked vertex groups, and custom split normal transfer.
 
 ---
 
@@ -88,7 +90,7 @@ Unlike traditional Blender add-ons that force artists to manually select objects
         └── 📁 {AssetName}_{Variant}_LOD1
 ```
 
-> **No Viewport Selection Needed**: You never have to select objects in the 3D viewport before clicking operators. OmniMesh automatically resolves the active asset collection from the Outliner or property dropdown, guaranteeing 100% consistent results across multi-part vehicles, multi-model aircraft, and complex hierarchies.
+> **No Viewport Selection Needed**: You never have to select objects in the 3D viewport before clicking operators. OmniMesh automatically resolves the active asset collection from the Outliner or property dropdown across multi-part vehicles, multi-model aircraft, and complex hierarchies.
 
 ---
 
