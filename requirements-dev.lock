@@ -1,0 +1,9 @@
+# Verified exact development & CI tool pins for OmniMesh (Python 3.12).
+numpy==2.4.6
+Pillow==12.2.0
+pytest==9.1.1
+pytest-cov==7.1.0
+coverage==7.16.1
+ruff==0.16.3
+pyright==1.1.414
+fake-bpy-module-latest==20261031
