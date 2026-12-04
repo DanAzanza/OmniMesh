@@ -18,6 +18,11 @@ LOG_ONLY_EXCEPT_ALLOWLIST: dict[str, dict[str, tuple[int, str]]] = {
         "safe_free_bmesh": (1, "teardown: best-effort BMesh memory release during cleanup"),
         "remove_datablock_safe": (1, "teardown: best-effort temporary datablock removal"),
     },
+    "core/msfs/project_scanner.py": {
+        "parse_model_options": (1, "optional-parse: tolerant reading of optional [model.options] section"),
+        "parse_model_cfg": (1, "optional-parse: tolerant reading of external MSFS model.cfg"),
+        "parse_model_xml": (1, "optional-parse: fail-closed warning on corrupt or DTD-blocked ModelInfo XML"),
+    },
 }
 
 # Strictly scoped allowlist for cast(Any, ...) justified exclusively by verified Blender stub defects:

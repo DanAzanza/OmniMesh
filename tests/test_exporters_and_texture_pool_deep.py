@@ -331,10 +331,13 @@ def test_megascans_naming_and_refactored_msfs_preset_guards(tmp_path: Path, capl
         assert parse_float_triple(["1.0", "bad", "3.0"], "test_ctx") is None
         assert parse_float_triple(["1.0", "2.0", "3.0"], "test_ctx") == (1.0, 2.0, 3.0)
 
-    # _safe_glob handles PermissionError cleanly
+    # _safe_glob raises ImportPipelineError on PermissionError
+    from core.exceptions import ImportPipelineError
+
     bad_dir = MagicMock(spec=Path)
     bad_dir.glob.side_effect = PermissionError("access denied")
-    assert _safe_glob(bad_dir, "*") == []
+    with pytest.raises(ImportPipelineError):
+        _safe_glob(bad_dir, "*")
 
     # _parse_legacy_light_fields legacy token count (< 6 vs >= 6 vs malformed)
     assert _parse_legacy_light_fields(["4", "1.0", "2.0"], "light.0") is None

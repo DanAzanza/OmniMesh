@@ -344,7 +344,7 @@ class OMNIMESH_OT_import_engine_project(Operator):
         # 1. Scan the project
         try:
             manifest = MSFSProjectScanner.scan(folder)
-        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as exc:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, Exception) as exc:
             logger.exception("Project scan failed: %s", exc)
             self.report({"ERROR"}, f"Failed scanning project directory: {exc}")
             return {"CANCELLED"}

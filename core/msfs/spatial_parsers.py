@@ -25,7 +25,11 @@ from .transforms import parse_float_triple
 logger = logging.getLogger(__name__)
 
 
-def _parse_legacy_light_fields(tokens: list[str], key: str) -> Optional[tuple[int, tuple[float, float, float]]]:
+def _parse_legacy_light_fields(
+    tokens: list[str],
+    key: str,
+    warnings: list[str] | None = None,
+) -> Optional[tuple[int, tuple[float, float, float]]]:
     """Parses type integer and XYZ coordinates for legacy [LIGHTS] entries."""
     if len(tokens) < 4:
         return None
@@ -34,7 +38,10 @@ def _parse_legacy_light_fields(tokens: list[str], key: str) -> Optional[tuple[in
         coords = (float(tokens[1]), float(tokens[2]), float(tokens[3]))
         return light_type, coords
     except (ValueError, IndexError) as exc:
-        logger.warning("Skipping malformed legacy light entry '%s' (%r): %s", key, tokens[:4], exc)
+        msg = f"Skipping malformed legacy light entry '{key}' ({tokens[:4]!r}): {exc}"
+        logger.warning(msg)
+        if warnings is not None:
+            warnings.append(msg)
         return None
 
 
@@ -53,7 +60,7 @@ class MSFSSpatialParsers:
         key_upper = key.upper()
         if key_upper in ("REFERENCE_DATUM_POSITION", "EMPTY_WEIGHT_CG_POSITION"):
             tokens = [t.strip() for t in val_part.split(",") if t.strip()]
-            coords = parse_float_triple(tokens, f"WEIGHT_AND_BALANCE:{key}")
+            coords = parse_float_triple(tokens, f"WEIGHT_AND_BALANCE:{key}", warnings=config.parse_warnings)
             if coords is not None:
                 record.coordinates = coords
                 record.is_spatial = True
@@ -94,7 +101,9 @@ class MSFSSpatialParsers:
                     )
                     config.station_loads.append(st_pt)
                 except (ValueError, IndexError) as exc:
-                    logger.warning("Failed parsing station_load %s: %s", key, exc)
+                    msg = f"Failed parsing station_load {key}: {exc}"
+                    logger.warning(msg)
+                    config.parse_warnings.append(msg)
 
     @staticmethod
     def parse_contact_point_line(
@@ -148,7 +157,9 @@ class MSFSSpatialParsers:
                 )
                 config.points.append(point)
             except (ValueError, IndexError) as e:
-                logger.warning("Failed parsing contact point %s: %s", key, e)
+                msg = f"Failed parsing contact point {key}: {e}"
+                logger.warning(msg)
+                config.parse_warnings.append(msg)
 
     @staticmethod
     def parse_fuel_line(
@@ -173,7 +184,7 @@ class MSFSSpatialParsers:
             return
 
         tokens = [t.strip() for t in val_part.split(",") if t.strip()]
-        coords = parse_float_triple(tokens, f"FUEL:{key}")
+        coords = parse_float_triple(tokens, f"FUEL:{key}", warnings=config.parse_warnings)
         if coords is not None:
             suffix = tokens[3:]
             record.coordinates = coords
@@ -226,14 +237,14 @@ class MSFSSpatialParsers:
             coords: Optional[tuple[float, float, float]] = None
             if pos_str:
                 pos_tokens = [t.strip() for t in pos_str.split(",") if t.strip()]
-                coords = parse_float_triple(pos_tokens, f"LIGHTS:{key}.LocalPosition")
+                coords = parse_float_triple(pos_tokens, f"LIGHTS:{key}.LocalPosition", warnings=config.parse_warnings)
                 if coords is not None:
                     record.coordinates = coords
 
             rotation: Optional[tuple[float, float, float]] = None
             if rot_str:
                 rot_tokens = [t.strip() for t in rot_str.split(",") if t.strip()]
-                rotation = parse_float_triple(rot_tokens, f"LIGHTS:{key}.LocalRotation")
+                rotation = parse_float_triple(rot_tokens, f"LIGHTS:{key}.LocalRotation", warnings=config.parse_warnings)
                 if rotation is not None:
                     record.rotation = rotation
 
@@ -267,7 +278,7 @@ class MSFSSpatialParsers:
                 config.lights.append(light)
         else:
             tokens = [t.strip() for t in val_part.split(",") if t.strip()]
-            parsed_legacy = _parse_legacy_light_fields(tokens, key)
+            parsed_legacy = _parse_legacy_light_fields(tokens, key, warnings=config.parse_warnings)
             if parsed_legacy is not None:
                 light_type, (long_ft, lat_ft, vert_ft) = parsed_legacy
                 suffix = tokens[4:]
@@ -331,7 +342,9 @@ class MSFSSpatialParsers:
                 )
                 config.exits.append(exit_pt)
             except (ValueError, IndexError) as exc:
-                logger.warning("Failed parsing exit %s: %s", key, exc)
+                msg = f"Failed parsing exit {key}: {exc}"
+                logger.warning(msg)
+                config.parse_warnings.append(msg)
 
     @staticmethod
     def parse_engine_line(
@@ -369,7 +382,9 @@ class MSFSSpatialParsers:
                 )
                 config.engines.append(eng_pt)
             except (ValueError, IndexError) as exc:
-                logger.warning("Failed parsing engine %s: %s", key, exc)
+                msg = f"Failed parsing engine {key}: {exc}"
+                logger.warning(msg)
+                config.parse_warnings.append(msg)
 
     @staticmethod
     def parse_aerodynamics_line(
@@ -383,7 +398,7 @@ class MSFSSpatialParsers:
         key_upper = key.upper()
         if key_upper in ("WING_APEX_POS", "AERO_CENTER_LIFT"):
             tokens = [t.strip() for t in val_part.split(",") if t.strip()]
-            coords = parse_float_triple(tokens, f"AERODYNAMICS:{key}")
+            coords = parse_float_triple(tokens, f"AERODYNAMICS:{key}", warnings=config.parse_warnings)
             if coords is not None:
                 record.coordinates = coords
                 record.is_spatial = True

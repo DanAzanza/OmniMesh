@@ -305,21 +305,32 @@ def blender_empty_rotation_to_msfs_pbh(
     return (pitch_deg, bank_deg, heading_deg)
 
 
-def parse_float_value(raw: str, context: str) -> Optional[float]:
-    """Parses a single scalar float string, logging malformed inputs clearly."""
+def parse_float_value(raw: str, context: str, *, warnings: Optional[list[str]] = None) -> Optional[float]:
+    """Parses a single scalar float string, recording malformed inputs cleanly."""
     try:
         return float(raw)
     except ValueError as exc:
-        logger.warning("Malformed numeric value '%s' in %s: %s", raw, context, exc)
+        msg = f"Malformed numeric value '{raw}' in {context}: {exc}"
+        logger.warning(msg)
+        if warnings is not None:
+            warnings.append(msg)
         return None
 
 
-def parse_float_triple(tokens: Sequence[str], context: str) -> Optional[tuple[float, float, float]]:
-    """Parses three comma-split float tokens, logging malformed values."""
+def parse_float_triple(
+    tokens: Sequence[str],
+    context: str,
+    *,
+    warnings: Optional[list[str]] = None,
+) -> Optional[tuple[float, float, float]]:
+    """Parses three comma-split float tokens, recording malformed values."""
     if len(tokens) < 3:
         return None
     try:
         return (float(tokens[0]), float(tokens[1]), float(tokens[2]))
     except ValueError as exc:
-        logger.warning("Skipping malformed 3-tuple in %s (%r): %s", context, list(tokens[:3]), exc)
+        msg = f"Skipping malformed 3-tuple in {context} ({list(tokens[:3])!r}): {exc}"
+        logger.warning(msg)
+        if warnings is not None:
+            warnings.append(msg)
         return None

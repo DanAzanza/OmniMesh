@@ -13,17 +13,22 @@ import re
 from typing import Optional
 import xml.etree.ElementTree as ET
 
+from ..exceptions import ImportPipelineError
+
 logger = logging.getLogger(__name__)
 
 
 def _safe_glob(directory: Path, pattern: str, *, recursive: bool = False) -> list[Path]:
-    """Lists matching entries in ``directory``, logging and returning empty on OS errors."""
+    """Lists matching entries in ``directory``, raising ImportPipelineError on OS errors."""
+    if not directory.is_dir():
+        return []
     try:
         iterator = directory.rglob(pattern) if recursive else directory.glob(pattern)
         return list(iterator)
     except OSError as exc:
-        logger.warning("Failed scanning '%s' (%s): %s", directory, pattern, exc)
-        return []
+        raise ImportPipelineError(
+            f"Failed scanning '{directory}' ({pattern}): {exc}. Verify directory permissions."
+        ) from exc
 
 
 @dataclass(frozen=True)
@@ -95,12 +100,14 @@ _DTD_OR_ENTITY_RE = re.compile(r"<!\s*(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
 
 def _find_child_ci(directory: Path, target_lower: str) -> Optional[Path]:
     """Finds a direct child of ``directory`` matching ``target_lower`` case-insensitively."""
+    if not directory.is_dir():
+        return None
     try:
         for entry in directory.iterdir():
             if entry.name.lower() == target_lower:
                 return entry
     except OSError as exc:
-        logger.debug("Failed traversing '%s': %s", directory, exc)
+        raise ImportPipelineError(f"Failed traversing '{directory}': {exc}. Verify directory permissions.") from exc
     return None
 
 

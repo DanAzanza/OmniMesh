@@ -37,6 +37,7 @@ def _parse_camera_property(
     key: str,
     val: str,
     comment: str,
+    warnings: list[str] | None = None,
 ) -> None:
     """Parses individual key-value properties for a CameraDefinition."""
     current_cam.properties[key] = val
@@ -58,19 +59,19 @@ def _parse_camera_property(
     elif k_norm == "subcategoryitem":
         current_cam.subcategory_item = val.strip("\"'")
     elif k_norm == "initialzoom":
-        zoom = parse_float_value(val, f"camera {current_cam.index} initialzoom")
+        zoom = parse_float_value(val, f"camera {current_cam.index} initialzoom", warnings=warnings)
         if zoom is not None:
             current_cam.initial_zoom = zoom
     elif k_norm == "initialxyz":
         tokens = [t.strip() for t in val.split(",") if t.strip()]
-        xyz = parse_float_triple(tokens, f"camera {current_cam.index} initialxyz")
+        xyz = parse_float_triple(tokens, f"camera {current_cam.index} initialxyz", warnings=warnings)
         if xyz is not None:
             current_cam.initial_xyz_m = xyz
         elif len(tokens) < 3:
             logger.debug("initialxyz has fewer than 3 tokens: %s", val)
     elif k_norm == "initialpbh":
         tokens = [t.strip() for t in val.split(",") if t.strip()]
-        pbh = parse_float_triple(tokens, f"camera {current_cam.index} initialpbh")
+        pbh = parse_float_triple(tokens, f"camera {current_cam.index} initialpbh", warnings=warnings)
         if pbh is not None:
             current_cam.initial_pbh_deg = pbh
         elif len(tokens) < 3:
@@ -163,7 +164,9 @@ class MSFSCameraCST:
                                 )
                                 config.eyepoint_comment = comment.strip()
                             except ValueError as exc:
-                                logger.warning("Malformed eyepoint coordinates '%s': %s", v_part, exc)
+                                msg = f"Malformed eyepoint coordinates '{v_part}': {exc}"
+                                logger.warning(msg)
+                                config.parse_warnings.append(msg)
                         else:
                             logger.debug("eyepoint has fewer than 3 tokens: %s", v_part)
                 continue
@@ -177,7 +180,7 @@ class MSFSCameraCST:
                     v_part, comment = v_part.split(";", 1)
                 val = v_part.strip()
 
-                _parse_camera_property(current_cam, key, val, comment)
+                _parse_camera_property(current_cam, key, val, comment, warnings=config.parse_warnings)
 
         if current_cam is not None:
             config.cameras.append(current_cam)

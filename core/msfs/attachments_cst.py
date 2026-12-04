@@ -33,6 +33,7 @@ def _parse_sim_attachment_key(
     val_clean: str,
     current_attachment: SimAttachmentPoint,
     record: CFGLineRecord,
+    warnings: list[str] | None = None,
 ) -> None:
     """Parses individual key-value pairs for a sim_attachment section."""
     k_lower = key.lower()
@@ -48,12 +49,12 @@ def _parse_sim_attachment_key(
     elif k_lower == "alias":
         current_attachment.alias = val_clean
     elif k_lower == "attach_scale":
-        scale = parse_float_value(val_clean, f"{current_attachment.section}.attach_scale")
+        scale = parse_float_value(val_clean, f"{current_attachment.section}.attach_scale", warnings=warnings)
         if scale is not None:
             current_attachment.attach_scale = scale
     elif k_lower == "attach_offset":
         tokens = [t.strip() for t in val_clean.split(",") if t.strip()]
-        coords = parse_float_triple(tokens, f"{current_attachment.section}.attach_offset")
+        coords = parse_float_triple(tokens, f"{current_attachment.section}.attach_offset", warnings=warnings)
         if coords is not None:
             current_attachment.attach_offset_ft = coords
             current_attachment.coords_msfs_rel_ft = coords
@@ -64,7 +65,7 @@ def _parse_sim_attachment_key(
             logger.debug("attach_offset has fewer than 3 tokens: %s", val_clean)
     elif k_lower == "attach_pbh":
         tokens = [t.strip() for t in val_clean.split(",") if t.strip()]
-        rot = parse_float_triple(tokens, f"{current_attachment.section}.attach_pbh")
+        rot = parse_float_triple(tokens, f"{current_attachment.section}.attach_pbh", warnings=warnings)
         if rot is not None:
             current_attachment.attach_pbh_deg = rot
             record.rotation = rot
@@ -158,18 +159,22 @@ class MSFSAttachmentsCST:
                     try:
                         config.version_major = int(val_clean)
                     except ValueError as exc:
-                        logger.warning("Malformed version major '%s': %s", val_clean, exc)
+                        msg = f"Malformed version major '{val_clean}': {exc}"
+                        logger.warning(msg)
+                        config.parse_warnings.append(msg)
                 elif key.lower() == "minor":
                     try:
                         config.version_minor = int(val_clean)
                     except ValueError as exc:
-                        logger.warning("Malformed version minor '%s': %s", val_clean, exc)
+                        msg = f"Malformed version minor '{val_clean}': {exc}"
+                        logger.warning(msg)
+                        config.parse_warnings.append(msg)
 
             elif sec_lower.startswith("merge_model.") and current_merge is not None:
                 current_merge[key.lower()] = val_clean
 
             elif sec_lower.startswith("sim_attachment.") and current_attachment is not None:
-                _parse_sim_attachment_key(key, val_clean, current_attachment, record)
+                _parse_sim_attachment_key(key, val_clean, current_attachment, record, warnings=config.parse_warnings)
 
             config.lines.append(record)
 

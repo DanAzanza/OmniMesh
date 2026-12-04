@@ -267,7 +267,10 @@ class MSFSExporter(EngineExporterBase):
 
                 if ModelXMLMerger and os.path.isfile(xml_path):
                     merger_tiers = cls._compute_msfs_lod_entries(clean_name, tier_data, cull_screen_size_pct=cull_pct)
-                    merged_ok = ModelXMLMerger.merge_lods_file(xml_path, merger_tiers)
+                    try:
+                        merged_ok = ModelXMLMerger.merge_lods_file(xml_path, merger_tiers)
+                    except OmniMeshError as exc:
+                        return False, str(exc)
                     if not merged_ok:
                         return False, f"Failed to write/merge ModelInfo XML at '{xml_path}'"
                 else:

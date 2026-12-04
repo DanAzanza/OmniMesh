@@ -110,6 +110,7 @@ class AircraftSpatialConfig:
     engines: list[EnginePoint] = field(default_factory=list)
     station_loads: list[PayloadStationPoint] = field(default_factory=list)
     lines: list[CFGLineRecord] = field(default_factory=list)
+    parse_warnings: list[str] = field(default_factory=list)
 
     @property
     def all_spatial_points(self) -> list[SpatialPoint]:
@@ -172,6 +173,7 @@ class CameraConfigFile:
     views_lines: list[str] = field(default_factory=list)
     cameras: list[CameraDefinition] = field(default_factory=list)
     preamble_lines: list[str] = field(default_factory=list)  # Lines before first camera section
+    parse_warnings: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -204,3 +206,4 @@ class AttachmentsConfigFile:
     merge_models: list[dict[str, str]] = field(default_factory=list)
     attachments: list[SimAttachmentPoint] = field(default_factory=list)
     lines: list[CFGLineRecord] = field(default_factory=list)
+    parse_warnings: list[str] = field(default_factory=list)

@@ -193,3 +193,34 @@ def test_parse_real_simpleaircraft_sample():
     # Fuel tanks
     fuel_tanks = [p for p in config.points if p.section == "FUEL"]
     assert len(fuel_tanks) >= 2
+
+
+def test_msfs_parsers_record_parse_warnings_and_scanner_os_errors(tmp_path, monkeypatch):
+    import pytest
+    from core.exceptions import ImportPipelineError
+    from core.msfs.attachments_cst import MSFSAttachmentsCST
+    from core.msfs.camera_cst import MSFSCameraCST
+    from core.msfs.cst_parser import MSFSCSTParser
+    import core.msfs.project_scanner as scanner_mod
+
+    att_cfg = tmp_path / "attached_objects.cfg"
+    att_cfg.write_text("[VERSION]\nmajor = bad_int\nminor = nope\n", encoding="utf-8")
+    parsed_att = MSFSAttachmentsCST.parse_attachments_file(str(att_cfg))
+    assert len(parsed_att.parse_warnings) == 2
+
+    cam_cfg = tmp_path / "cameras.cfg"
+    cam_cfg.write_text("[VIEWS]\neyepoint = x, y, z\n", encoding="utf-8")
+    parsed_cam = MSFSCameraCST.parse_cameras_file(str(cam_cfg))
+    assert len(parsed_cam.parse_warnings) == 1
+
+    fm_cfg = tmp_path / "flight_model.cfg"
+    fm_cfg.write_text(
+        "[CONTACT_POINTS]\npoint.0 = bad, 1, 2, 3\n[WEIGHT_AND_BALANCE]\nstation_load.0 = bad, 1, 2, 3\n",
+        encoding="utf-8",
+    )
+    parsed_fm = MSFSCSTParser.parse_file(str(fm_cfg))
+    assert len(parsed_fm.parse_warnings) == 2
+
+    monkeypatch.setattr(type(tmp_path), "glob", lambda *_a, **_k: (_ for _ in ()).throw(PermissionError("denied")))
+    with pytest.raises(ImportPipelineError):
+        scanner_mod._safe_glob(tmp_path, "*.cfg")

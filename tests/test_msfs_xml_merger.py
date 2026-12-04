@@ -113,3 +113,19 @@ def test_merge_self_closing_lods_and_xml_escaping():
 
     assert "<LODS />" not in merged
     assert 'ModelFile="Plane&quot;A&amp;B.gltf"' in merged
+
+
+def test_merge_lods_file_raises_export_error_on_write_failure(tmp_path: Path, monkeypatch):
+    import pytest
+    from core.exceptions import ExportPipelineError
+    import core.msfs.xml_merger as merger_mod
+
+    target = tmp_path / "fail_model.xml"
+    target.write_text(SAMPLE_COMPLEX_MSFS_XML, encoding="utf-8")
+
+    def _boom(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(merger_mod, "atomic_write_bytes", _boom)
+    with pytest.raises(ExportPipelineError):
+        ModelXMLMerger.merge_lods_file(target, [{"min_size": 10.0, "model_file": "A.gltf"}])

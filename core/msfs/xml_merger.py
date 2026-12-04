@@ -16,6 +16,7 @@ import re
 from typing import Any
 from xml.sax.saxutils import escape as xml_escape
 
+from ..exceptions import ExportPipelineError
 from ..io_utils import atomic_write_bytes, create_timestamped_backup
 
 logger = logging.getLogger(__name__)
@@ -137,5 +138,6 @@ class ModelXMLMerger:
             )
             return True
         except OSError as exc:
-            logger.error("Failed atomically writing merged XML '%s': %s", path, exc)
-            return False
+            raise ExportPipelineError(
+                f"Failed atomically writing merged XML '{path}': {exc}. Verify write permissions."
+            ) from exc
