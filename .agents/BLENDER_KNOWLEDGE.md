@@ -26,7 +26,7 @@
 * **View Layer Collection Exclusion (`LayerCollectionGuard`)**: Evaluating modifiers, depsgraphs, or transferring normals fails or outputs empty meshes when the target collection is excluded (`layer_collection.exclude = True`). All multi-collection processing must ensure target layer collections are included.
 * **Modifier Execution Context under `temp_override`**: In Blender 5.2+, applying modifiers on objects inside collections without `temp_override(active_object=lod_obj, object=lod_obj, selected_objects=[lod_obj])` fails or causes view layer selection lockups.
 * **Evaluated Depsgraph & Matrix Evaluation Latency (`context.view_layer.update()`)**: Assigning `obj.location`, `rotation_euler`, or `scale` mutates local RNA attributes immediately, but `obj.matrix_world` does NOT update synchronously for relative transformations (`parent.matrix_world.inverted() @ child.matrix_world`) until `context.view_layer.update()` is called prior to `context.evaluated_depsgraph_get()`.
-* **`bpy.context` Volatility in Headless & Batch Environments**: In headless Blender (`blender -b`) or background workers, `bpy.context` attributes (`view_layer`, `scene`) are frequently `None` when no active viewport exists. Always pass explicit `context`/`scene` and `blend_data` references rather than reading global `bpy.context` or `bpy.data`.
+* **`bpy.context` Volatility in Headless & Batch Environments**: In headless Blender (`blender -b`) or background workers, `bpy.context` attributes (`view_layer`, `scene`) are frequently `None` when no active viewport exists (see `PROJECT.md` §1.1 for the repository's explicit DI contract).
 * **Copy-on-Write (CoW) Mesh Datablock Safety**: Applying modifiers or `transform_apply` on objects whose mesh datablock has multiple users (`obj.data.users > 1`, e.g. `Alt+D` duplicates) mutates shared geometry across all instances. Always isolate first: `if obj.data.users > 1: obj.data = obj.data.copy()`.
 * **Blender RNA `ReferenceError` on Removed Objects**: Accessing attributes on an unlinked/removed RNA struct raises `ReferenceError: StructRNA of type Object has been removed`. Viewport draw handlers and event listeners must guard with `(ReferenceError, AttributeError)`.
 
@@ -55,7 +55,7 @@
 * **`fake-bpy-module` Stub Defects & Strict Pyright Patterns**:
   * **Read-Only / Incomplete Setters**: `Panel.layout`, `Modifier.object`, `Material.<dynamic_addon_prop>`, and `RenderSettings.engine` (typed solely as `Literal['BLENDER_EEVEE']`, omitting `'CYCLES'`) trigger Pyright errors on direct assignment, while `setattr(...)` triggers Ruff `B010`. Use `cast(Any, target).attr = value` (paired with `getattr(scene, "cycles", None)` for optional add-on properties).
   * **Optional Return Types**: `.copy()` on Objects/Meshes, `eval_obj.to_mesh()`, `armature.animation_data_create()`, `UILayout.operator()`, `mesh_data.uv_layers.new()`, and `NodeSocket.get()` return `T | None` in recent stubs; always guard with `if res is not None:` before chaining attributes.
-  * **Dynamic `bpy.ops` Submodules**: Custom add-on namespaces (`bpy.ops.<custom>`) are absent from static stubs; use `cast(Any, bpy.ops).<custom>` in tests or encapsulate dispatch in a compatibility helper.
+  * **Dynamic `bpy.ops` Submodules**: Custom add-on namespaces (`bpy.ops.<custom>`) are absent from static stubs and trigger type errors on direct attribute access.
 
 ---
 
@@ -86,10 +86,10 @@
   * `blender -b` exits with code `0` even on unhandled Python exceptions unless `--python-exit-code 1` is passed.
   * Under `blender -b --python script.py -- [args]`, `argparse` stops at `--`. Slice `argv = sys.argv[sys.argv.index("--") + 1:]` before parsing arguments to prevent missed flags and recursive fork loops.
   * `--factory-startup` does not add the working directory to `sys.path`; scripts run via `--python` must inject the repo root into `sys.path` explicitly and guard `import pytest` with a `unittest` fallback (embedded Blender Python does not bundle `pytest`).
-* **Headless Unit Test Mock Traps**:
-  * **Container Truthiness (`if container is None:`)**: Dict-backed mock datablock containers (`BlendData.objects`, etc.) evaluate `len(container) == 0` as `False` under `if not container:`. Always test availability with `if container is None:`.
-  * **`bpy_prop_collection` Lookup**: Unconfigured `MagicMock` collections return `False` for `"name" in obj.vertex_groups`; prefer `vg = obj.vertex_groups.get("name"); if vg is not None:`.
-  * **BMesh & Matrix Mocks**: `bmesh.from_mesh()` mocks must provide `.ensure_lookup_table()`, `.index_update()`, and `.layers.deform` on vertex/edge/face sequences; matrix mocks chained with `@` must return a mock whose `.decompose()` returns a 3-tuple `(loc, rot, scale)`.
+* **Headless Blender API Mock Traps**:
+  * **Container Truthiness**: Dict-backed `BlendData` containers (`objects`, etc.) evaluate empty collections as `False` under `if not container:`; check `if container is None:` explicitly.
+  * **`bpy_prop_collection` Lookup**: Unconfigured `bpy_prop_collection` test doubles can return `False` for `"name" in obj.vertex_groups`; prefer `.get("name")` and check `is not None`.
+  * **BMesh & Matrix Sequence Methods**: `bmesh.from_mesh()` doubles require `.ensure_lookup_table()`, `.index_update()`, and `.layers.deform` on element sequences; chained `@` matrix results must support `.decompose() -> (loc, rot, scale)`.
 * **Viewport Performance & Batch Memory Hygiene**:
   * Omit `{'UNDO'}` from modal simulation operators (`bl_options`) and guard `obj.hide_set()` with `if obj.hide_get() != target:` to avoid per-frame depsgraph rebuilds.
   * Free cached C++ image float buffers after `img.pixels.foreach_get(buf)` via `if hasattr(img, "buffers_free"): img.buffers_free()` in `finally:`.
