@@ -16,6 +16,7 @@ from .compat import (
     ensure_action_fcurve,
     extract_action_fcurves,
     remove_datablock_safe,
+    run_cleanup_step,
     safe_invert_matrix as _safe_invert_matrix,
     set_pose_bone_rotation_mode,
 )
@@ -434,18 +435,24 @@ class AnimationRigSanitizer:
                         logger.debug("F-Curve update bypassed: %s", exc)
             bake_succeeded = True
         finally:
+            cleanup_warnings: list[str] = []
             if not bake_succeeded and bdata_actions:
                 remove_datablock_safe(bdata_actions, baked_action, do_unlink=True, label="orphaned action")
             for pb, orig_mode in orig_rot_modes:
-                try:
-                    set_pose_bone_rotation_mode(pb, orig_mode)
-                except (RuntimeError, ReferenceError, AttributeError) as mode_exc:
-                    logger.debug("Failed restoring bone rotation_mode: %s", mode_exc)
+                run_cleanup_step(
+                    cleanup_warnings,
+                    "restore_bone_rotation_mode",
+                    lambda bone=pb, mode=orig_mode: set_pose_bone_rotation_mode(bone, mode),
+                )
             if source_armature.animation_data:
-                try:
-                    source_armature.animation_data.action = orig_action
-                except (RuntimeError, ReferenceError, AttributeError) as act_exc:
-                    logger.debug("Failed restoring original armature action: %s", act_exc)
+
+                def _restore_action() -> None:
+                    if source_armature.animation_data is not None:
+                        source_armature.animation_data.action = orig_action
+
+                run_cleanup_step(cleanup_warnings, "restore_armature_action", _restore_action)
+            if cleanup_warnings:
+                logger.debug("Animation bake cleanup notices: %s", "; ".join(cleanup_warnings))
             scene.frame_set(orig_frame, subframe=orig_subframe)
 
         return baked_action

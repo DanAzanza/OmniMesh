@@ -14,6 +14,7 @@ import math
 import os
 from typing import TYPE_CHECKING, Any, Optional, Sequence, cast
 
+from .compat import remove_datablock_safe
 from .impostor_math import normalize_impostor_grid_size
 from .impostor_preview_material import (
     create_octahedral_preview_material,
@@ -341,18 +342,13 @@ def setup_impostor_preview_rig(
 
 def _remove_orphan_datablock(effective_bdata: BlendData, obj_data: object) -> bool:
     """Removes an orphaned mesh, camera, or light datablock from ``effective_bdata``."""
-    try:
-        if effective_bdata.meshes is not None and obj_data in effective_bdata.meshes.values():
-            effective_bdata.meshes.remove(cast("bpy.types.Mesh", obj_data))
-            return True
-        if effective_bdata.cameras is not None and obj_data in effective_bdata.cameras.values():
-            effective_bdata.cameras.remove(cast("bpy.types.Camera", obj_data))
-            return True
-        if effective_bdata.lights is not None and obj_data in effective_bdata.lights.values():
-            effective_bdata.lights.remove(cast("bpy.types.Light", obj_data))
-            return True
-    except (TypeError, RuntimeError, ValueError, AttributeError) as exc:
-        logger.warning("Failed removing orphan preview datablock: %s", exc)
+    for collection, label in (
+        (effective_bdata.meshes, "orphan preview mesh"),
+        (effective_bdata.cameras, "orphan preview camera"),
+        (effective_bdata.lights, "orphan preview light"),
+    ):
+        if collection is not None and obj_data in collection.values():
+            return remove_datablock_safe(collection, obj_data, label=label)
     return False
 
 

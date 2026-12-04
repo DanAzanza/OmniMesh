@@ -32,6 +32,7 @@ logger = logging.getLogger(__name__)
 
 from .compat import (
     MatrixLike,
+    run_cleanup_step,
     safe_free_bmesh,
     safe_invert_matrix as _safe_invert_matrix,
     set_armature_pose_position,
@@ -145,14 +146,18 @@ def armature_rest_pose_context(armature_obj: bpy.types.Object | None, context: b
     try:
         yield
     finally:
-        try:
-            arm_data_restore = cast("bpy.types.Armature | None", armature_obj.data) if armature_obj else None
-            if arm_data_restore is not None and orig_pose_pos is not None:
+        cleanup_warnings: list[str] = []
+        arm_data_restore = cast("bpy.types.Armature | None", armature_obj.data) if armature_obj else None
+        if arm_data_restore is not None and orig_pose_pos is not None:
+
+            def _restore_pose() -> None:
                 set_armature_pose_position(arm_data_restore, orig_pose_pos)
                 if vl:
                     vl.update()
-        except (RuntimeError, AttributeError, TypeError) as exc:
-            logger.debug("Failed to restore armature pose position: %s", exc)
+
+            run_cleanup_step(cleanup_warnings, "restore_armature_pose", _restore_pose)
+        if cleanup_warnings:
+            logger.debug("Failed to restore armature pose position: %s", "; ".join(cleanup_warnings))
 
 
 def compute_rest_pose_inverted_matrix(

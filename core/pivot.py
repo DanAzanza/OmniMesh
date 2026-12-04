@@ -13,7 +13,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, cast
 
-from .compat import invert_matrix_or_none
+from .compat import invert_matrix_or_none, run_cleanup_step
 
 logger = logging.getLogger(__name__)
 
@@ -216,10 +216,10 @@ class PivotPreservationEngine:
         ctx = context
         vl = ctx.view_layer if ctx else None
         if vl:
-            try:
-                vl.update()
-            except (RuntimeError, AttributeError) as exc:
-                logger.debug("View layer update skipped: %s", exc)
+            vl_warnings: list[str] = []
+            run_cleanup_step(vl_warnings, "view_layer_update", vl.update)
+            if vl_warnings:
+                logger.debug("View layer update skipped: %s", "; ".join(vl_warnings))
 
         cloned_sockets = []
         for sock in sockets:

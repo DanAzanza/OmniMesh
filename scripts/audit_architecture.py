@@ -29,7 +29,7 @@ HASATTR_RATCHET_BASELINE = 0
 GETATTR_RATCHET_BASELINE = 5
 
 # Monotonic ratchet baseline for log-only exception handlers in core/ and exporters/
-LOG_ONLY_EXCEPT_RATCHET_BASELINE = 73
+LOG_ONLY_EXCEPT_RATCHET_BASELINE = 62
 
 # Monotonic ratchet baseline for except-pass exception handlers in core/ and exporters/
 EXCEPT_PASS_RATCHET_BASELINE = 0

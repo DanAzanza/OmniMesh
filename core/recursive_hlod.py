@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, cast
 
 from .chunk_merger import HLODClusterMerger
 from .chunking import SpatialGridSpec
-from .compat import remove_datablock_safe
+from .compat import remove_datablock_safe, run_cleanup_step
 from .decimator import MeshDecimator
 
 if TYPE_CHECKING:
@@ -286,9 +286,13 @@ class RecursiveHLODManager:
                 return False
         except (RuntimeError, AttributeError, ValueError) as exc:
             logger.warning("Voxel proxy remesh evaluation failed: %s", exc)
-            try:
+            cleanup_warnings: list[str] = []
+
+            def _remove_mod() -> None:
                 if mod in obj.modifiers:
                     obj.modifiers.remove(mod)
-            except (RuntimeError, AttributeError, ReferenceError) as mod_exc:
-                logger.debug("Could not remove modifier during error cleanup: %s", mod_exc)
+
+            run_cleanup_step(cleanup_warnings, "remove_voxel_mod", _remove_mod)
+            if cleanup_warnings:
+                logger.debug("Could not remove modifier during error cleanup: %s", "; ".join(cleanup_warnings))
             return False

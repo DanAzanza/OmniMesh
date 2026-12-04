@@ -143,28 +143,34 @@ class EphemeralBakeSceneGuard:
         bdata_cams = bdata.cameras if bdata else None
         bdata_worlds = bdata.worlds if bdata else None
         bdata_scenes = bdata.scenes if bdata else None
+        cleanup_warnings: list[str] = []
 
-        try:
-            win = ctx.window if ctx else None
-            if self.orig_scene and win:
+        win = ctx.window if ctx else None
+        if self.orig_scene and win:
+
+            def _restore_win_scene() -> None:
                 win.scene = self.orig_scene
-            if self.bake_scene:
-                if self.bake_scene.camera is not None:
-                    cam_obj = self.bake_scene.camera
-                    cam_data = cast("bpy.types.Camera", cam_obj.data) if cam_obj else None
-                    if bdata_objs:
-                        bdata_objs.remove(cam_obj, do_unlink=True)
-                    if cam_data and bdata_cams:
-                        bdata_cams.remove(cam_data, do_unlink=True)
-                if self.bake_scene.world is not None:
-                    w = self.bake_scene.world
-                    self.bake_scene.world = None
-                    if bdata_worlds and w:
-                        remove_datablock_safe(bdata_worlds, w, do_unlink=True, label="bake world")
-                if bdata_scenes:
-                    remove_datablock_safe(bdata_scenes, self.bake_scene, do_unlink=True, label="bake scene")
-        except (RuntimeError, ReferenceError, AttributeError) as exc:
-            logger.debug("Failed cleaning ephemeral bake scene: %s", exc)
+
+            run_cleanup_step(cleanup_warnings, "restore_window_scene", _restore_win_scene)
+
+        if self.bake_scene:
+            if self.bake_scene.camera is not None:
+                cam_obj = self.bake_scene.camera
+                cam_data = cast("bpy.types.Camera", cam_obj.data) if cam_obj else None
+                if bdata_objs:
+                    remove_datablock_safe(bdata_objs, cam_obj, do_unlink=True, label="bake camera obj")
+                if cam_data and bdata_cams:
+                    remove_datablock_safe(bdata_cams, cam_data, do_unlink=True, label="bake camera data")
+            if self.bake_scene.world is not None:
+                w = self.bake_scene.world
+                self.bake_scene.world = None
+                if bdata_worlds and w:
+                    remove_datablock_safe(bdata_worlds, w, do_unlink=True, label="bake world")
+            if bdata_scenes:
+                remove_datablock_safe(bdata_scenes, self.bake_scene, do_unlink=True, label="bake scene")
+
+        if cleanup_warnings:
+            logger.debug("Ephemeral bake scene cleanup notices: %s", "; ".join(cleanup_warnings))
 
 
 class ImpostorCameraRig:

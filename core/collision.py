@@ -11,7 +11,7 @@ import logging
 from typing import TYPE_CHECKING, List, cast
 
 from .collision_decomposer import CollisionDecomposer
-from .compat import get_lod_tool, safe_free_bmesh
+from .compat import get_lod_tool, remove_datablock_safe, safe_free_bmesh
 
 if TYPE_CHECKING:
     import bmesh
@@ -34,11 +34,8 @@ def _cleanup_temp_meshes(blend_data: BlendData, temp_meshes: list[bpy.types.Mesh
     """Removes temporary collision decomposition meshes from ``blend_data``."""
     removed = 0
     for temp_m in temp_meshes:
-        try:
-            blend_data.meshes.remove(temp_m)
+        if remove_datablock_safe(blend_data.meshes, temp_m, label="temporary collision mesh"):
             removed += 1
-        except (RuntimeError, ReferenceError, KeyError) as exc:
-            logger.warning("Failed removing temporary collision mesh: %s", exc)
     temp_meshes.clear()
     return removed
 
@@ -93,12 +90,10 @@ class CollisionManager:
         if root_coll:
             c_children = root_coll.children
             already_in = False
-            try:
+            if c_children is not None:
                 already_in = (
                     target_coll.name in c_children if not isinstance(c_children, list) else target_coll in c_children
                 )
-            except (AttributeError, TypeError, ReferenceError) as e:
-                logger.debug("Failed checking target collection membership: %s", e)
             if not already_in:
                 if isinstance(c_children, list):
                     c_children.append(target_coll)
