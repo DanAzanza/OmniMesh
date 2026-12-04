@@ -23,6 +23,9 @@ LOG_ONLY_EXCEPT_ALLOWLIST: dict[str, dict[str, tuple[int, str]]] = {
         "parse_model_cfg": (1, "optional-parse: tolerant reading of external MSFS model.cfg"),
         "parse_model_xml": (1, "optional-parse: fail-closed warning on corrupt or DTD-blocked ModelInfo XML"),
     },
+    "core/texture_pool.py": {
+        "TexturePoolManager.compact_memory": (2, "teardown: best-effort OS heap compaction after texture pool tasks"),
+    },
 }
 
 # Strictly scoped allowlist for cast(Any, ...) justified exclusively by verified Blender stub defects:

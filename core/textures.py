@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Optional, Tuple, cast
 
 import numpy as np
 
+from .exceptions import ExportPipelineError
 from .io_utils import resolve_blender_path
 
 
@@ -148,8 +149,9 @@ class TextureChannelPacker:
             fut.set_result(True)
             return fut
         except OSError as exc:
-            logger.debug("Direct texture passthrough copy skipped for '%s': %s", src_path, exc)
-            return None
+            raise ExportPipelineError(
+                f"Direct texture passthrough copy failed for '{src_path}': {exc}. Verify disk space and permissions."
+            ) from exc
 
     @classmethod
     def _assemble_normal_map(

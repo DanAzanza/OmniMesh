@@ -7,10 +7,25 @@ with engine-specific metadata tags for MSFS, Unreal Engine 5, and Unity 6.
 
 from __future__ import annotations
 
+from collections.abc import Container
 import logging
-from typing import TYPE_CHECKING, Any, Optional, Sequence, cast
+from typing import TYPE_CHECKING, Any, Optional, Protocol, Sequence, cast, runtime_checkable
 
 from .compat import ensure_unique_mesh_data, set_socket_default_value
+from .exceptions import MaterialError
+
+
+@runtime_checkable
+class _HasBlRnaPropertiesProto(Protocol):
+    @property
+    def properties(self) -> object: ...
+
+
+@runtime_checkable
+class _HasBlRnaProto(Protocol):
+    @property
+    def bl_rna(self) -> object: ...
+
 
 logger = logging.getLogger(__name__)
 
@@ -89,17 +104,17 @@ def get_or_create_principled_node(mat: Material | None) -> Optional[Node]:
             tree.links.new(sock_bsdf, sock_surf)
         return bsdf
     except (RuntimeError, ValueError, AttributeError) as exc:
-        logger.warning("Could not instantiate Principled BSDF: %s", exc)
-        return None
+        raise MaterialError(f"Could not instantiate Principled BSDF: {exc}.") from exc
 
 
 def _set_msfs_material_type(mat: Material, mat_type: int) -> None:
     """Assigns MSFS material type both as custom property and RNA property when available."""
     mat["msfs_material_type"] = mat_type
-    try:
-        cast("Any", mat).msfs_material_type = mat_type
-    except (TypeError, ValueError, AttributeError) as exc:
-        logger.debug("Could not assign RNA msfs_material_type: %s", exc)
+    if isinstance(mat, _HasBlRnaProto):
+        bl_rna = mat.bl_rna
+        if isinstance(bl_rna, _HasBlRnaPropertiesProto) and isinstance(bl_rna.properties, Container):
+            if "msfs_material_type" in bl_rna.properties:
+                cast("Any", mat).msfs_material_type = mat_type
 
 
 def create_or_update_material_preset(

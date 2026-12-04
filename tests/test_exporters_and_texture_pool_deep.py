@@ -362,3 +362,23 @@ def test_megascans_naming_and_refactored_msfs_preset_guards(tmp_path: Path, capl
         assert pid in loaded
         assert "target_tris" not in loaded[pid]["tiers"][0]
         assert loaded[pid]["tiers"][1]["target_tris"] == 2500
+
+
+def test_passthrough_copy_raises_export_error_on_os_error(tmp_path: Path) -> None:
+    from core.exceptions import ExportPipelineError
+    from core.textures import TextureChannelPacker
+    from tests.conftest import MockBlendData
+
+    src_png = tmp_path / "src.png"
+    src_png.write_bytes(b"png")
+    img = MagicMock(filepath=str(src_png), size=(16, 16))
+    channels = {"rgb": {"target": "Base Color"}}
+    with (
+        patch.object(TextureChannelPacker, "trace_upstream_channel", return_value=(img, 0, False, None)),
+        patch("core.textures.bpy", MagicMock(path=MagicMock(abspath=lambda p, **_kw: p))),
+        patch("core.textures.shutil.copy2", side_effect=OSError("disk full")),
+        pytest.raises(ExportPipelineError),
+    ):
+        TextureChannelPacker._try_passthrough_copy(
+            MagicMock(), channels, (16, 16), 8, str(tmp_path / "out.png"), blend_data=MockBlendData()
+        )

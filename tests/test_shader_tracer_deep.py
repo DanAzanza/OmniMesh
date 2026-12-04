@@ -445,12 +445,12 @@ class TestShaderTracerDeep:
                 )
             ),
         )
-        assert (
+        from core.exceptions import MaterialError
+
+        with pytest.raises(MaterialError):
             ShaderTracer.bake_material_socket(
                 mat, "Base Color", (2, 2), bit_depth=16, scene=scene, active_obj=mesh_obj, blend_data=bdata
             )
-            is None
-        )
         assert scene.render.engine == "BLENDER_EEVEE_NEXT"
         assert scene.render.bake.use_selected_to_active is True
         assert scene.render.bake.target == "VERTEX_COLORS"

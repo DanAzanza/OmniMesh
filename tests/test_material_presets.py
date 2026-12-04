@@ -262,3 +262,13 @@ def test_create_material_preset_without_blend_data_fails_closed(monkeypatch):
     mat = create_or_update_material_preset("FailMat", "PBR_STANDARD", blend_data=cast(Any, None))
 
     assert mat is None
+
+
+def test_get_or_create_principled_node_raises_material_error_on_failure():
+    bad_mat = MagicMock()
+    bad_mat.use_nodes = True
+    bad_mat.node_tree.nodes = MagicMock()
+    bad_mat.node_tree.nodes.__iter__.return_value = iter([])
+    bad_mat.node_tree.nodes.new.side_effect = RuntimeError("node creation failed")
+    with pytest.raises(MaterialError):
+        get_or_create_principled_node(bad_mat)

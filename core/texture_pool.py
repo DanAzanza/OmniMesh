@@ -120,10 +120,7 @@ class TexturePoolManager:
     def shutdown(cls) -> None:
         with cls._lock:
             if cls._executor:
-                try:
-                    cls._executor.shutdown(wait=True)
-                except (RuntimeError, OSError) as exc:
-                    logger.debug("Texture pool shutdown exception: %s", exc)
+                cls._executor.shutdown(wait=True)
                 cls._executor = None
 
 

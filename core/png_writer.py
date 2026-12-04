@@ -70,21 +70,17 @@ def write_png_direct(filepath: str, arr: np.ndarray, bit_depth: int = 8) -> bool
     # For 8-bit images, Pillow is faster if available
     if not is_16 and Image:
         mode_map = {0: "L", 2: "RGB", 6: "RGBA"}
+        pil_img = Image.fromarray(save_arr, mode=mode_map[color_type])
+        os.makedirs(target_dir, exist_ok=True)
         for attempt in range(3):
             try:
-                pil_img = Image.fromarray(save_arr, mode=mode_map[color_type])
-                os.makedirs(target_dir, exist_ok=True)
                 pil_img.save(filepath, format="PNG", compress_level=4)
                 return True
             except (PermissionError, OSError) as exc:
                 if attempt < 2 and (isinstance(exc, PermissionError) or "WinError 32" in str(exc)):
                     time.sleep(0.05 * (2**attempt))
                     continue
-                logger.debug("Pillow save fallback to raw PNG encoder: %s", exc)
-                break
-            except (ValueError, TypeError) as exc:
-                logger.debug("Pillow save fallback to raw PNG encoder: %s", exc)
-                break
+                raise
 
     # Convert to big-endian (network byte order) for PNG
     if is_16 and sys.byteorder == "little":
@@ -220,14 +216,11 @@ def read_png_direct(filepath: str) -> np.ndarray:
     # Pillow silently truncates 16-bit RGB/RGBA PNGs to 8-bit uint8; only use PIL fast-path for 8-bit PNGs.
     is_16bit_ihdr = len(blob) >= 26 and blob[12:16] == b"IHDR" and blob[24] == 16
     if Image is not None and not is_16bit_ihdr:
-        try:
-            with Image.open(filepath) as pil_img:
-                arr = np.asarray(pil_img)
-                if arr.ndim == 2:
-                    arr = arr[:, :, None]
-                return np.ascontiguousarray(arr)
-        except (OSError, ValueError, TypeError, EOFError) as exc:
-            logger.debug("Pillow PNG read fallback to native decoder for '%s': %s", filepath, exc)
+        with Image.open(filepath) as pil_img:
+            arr = np.asarray(pil_img)
+            if arr.ndim == 2:
+                arr = arr[:, :, None]
+            return np.ascontiguousarray(arr)
 
     pos = 8
     width = height = bit_depth = color_type = 0

@@ -25,6 +25,7 @@ from .compat import (
     run_cleanup_step,
     set_colorspace_name,
 )
+from .exceptions import MaterialError
 
 if TYPE_CHECKING:
     import bpy
@@ -211,15 +212,14 @@ class ShaderTracer:
         default_val: Optional[float] = None
         if socket is not None:
             dv = get_socket_default_value(socket, None)
-            if isinstance(dv, (float, int)) and math.isfinite(dv):
+            if isinstance(dv, (float, int)) and not isinstance(dv, bool) and math.isfinite(dv):
                 default_val = float(dv)
             elif isinstance(dv, (list, tuple)) and len(dv) > 0:
-                try:
-                    first = float(dv[0])
+                first_el = dv[0]
+                if isinstance(first_el, (float, int)) and not isinstance(first_el, bool):
+                    first = float(first_el)
                     if math.isfinite(first):
                         default_val = first
-                except (TypeError, ValueError, IndexError) as exc:
-                    logger.debug("Default value parse error: %s", exc)
 
         if not socket or not socket.is_linked:
             return None, 0, False, default_val
@@ -552,10 +552,7 @@ class ShaderTracer:
             )
             cs = temp_img.colorspace_settings
             if cs is not None:
-                try:
-                    set_colorspace_name(cs, "Non-Color")
-                except (TypeError, ValueError, AttributeError) as exc:
-                    logger.debug("Setting colorspace Non-Color skipped: %s", exc)
+                set_colorspace_name(cs, "Non-Color")
             tex_node = cast("bpy.types.ShaderNodeTexImage", nodes.new(type="ShaderNodeTexImage"))
             temp_nodes.append(tex_node)
             tex_node.image = temp_img
@@ -611,8 +608,7 @@ class ShaderTracer:
             temp_img.buffers_free()
             return res
         except (RuntimeError, ValueError, AttributeError, TypeError) as exc:
-            logger.debug("Bake execution fallback: %s", exc)
-            return None
+            raise MaterialError(f"Socket bake failed for '{socket_name}': {exc}.") from exc
         finally:
             _restore_socket_bake_state(
                 bk=bk,

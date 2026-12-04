@@ -16,10 +16,17 @@ from __future__ import annotations
 import logging
 import os
 import re
-from typing import TYPE_CHECKING, Any, ClassVar, Optional, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Optional, Protocol, cast, runtime_checkable
 
 from .compat import remove_datablock_safe, set_colorspace_name, set_node_prop, set_socket_default_value
 from .io_utils import resolve_blender_path, split_drive_portable
+
+
+@runtime_checkable
+class _HasBlRnaProto(Protocol):
+    @property
+    def bl_rna(self) -> object: ...
+
 
 if TYPE_CHECKING:
     import bpy
@@ -63,13 +70,15 @@ class OCIOColorSpaceResolver:
         if not image or not image.colorspace_settings:
             return
 
-        available_spaces = set()
-        try:
-            prop = cast("bpy.types.EnumProperty | None", image.colorspace_settings.bl_rna.properties.get("name"))
+        available_spaces: set[str] = set()
+        cs_settings: object = image.colorspace_settings
+        if isinstance(cs_settings, _HasBlRnaProto):
+            prop = cast(
+                "bpy.types.EnumProperty | None",
+                image.colorspace_settings.bl_rna.properties.get("name"),
+            )
             if prop and prop.enum_items is not None:
                 available_spaces = {item.identifier for item in prop.enum_items}
-        except (AttributeError, TypeError) as exc:
-            logger.debug("OCIO enum query: %s", exc)
 
         target_chain = cls.DATA_FALLBACKS if is_data else (cls.LINEAR_FALLBACKS if is_float else cls.COLOR_FALLBACKS)
 
