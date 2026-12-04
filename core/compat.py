@@ -6,7 +6,7 @@ Blender 5.2+ Slotted/Layered Action F-Curve access, and EEVEE Next material help
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence, Sized
 import logging
 import math
 import os
@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Protocol, TypeVar, cast, runtime_checkable
 
 import numpy as np
 
+from .exceptions import AnimationError, ImportPipelineError, MaterialError, OmniMeshError, TopologyError
 from .lod_protocols import CyclesSettingsProtocol, EeveeSettingsProtocol, LODToolMetaProtocol
 
 if TYPE_CHECKING:
@@ -266,6 +267,15 @@ class _UsersProto(Protocol):
     users: int
 
 
+@runtime_checkable
+class _HasLoopsPolys(Protocol):
+    @property
+    def loops(self) -> object: ...
+
+    @property
+    def polygons(self) -> object: ...
+
+
 def _matrix_fallback(mat: M, identity_fallback: bool) -> M:
     """Returns an identity matrix matching ``mat`` type or a safe copy on failure."""
     if identity_fallback:
@@ -294,19 +304,18 @@ def safe_invert_matrix(mat: M | None, identity_fallback: bool = True) -> M | Non
 
 
 def invert_matrix_or_none(mat: M | None) -> M | None:
-    """Inverts ``mat`` or returns ``None`` if ``mat`` is missing, singular, or fails inversion."""
+    """Inverts ``mat`` or returns ``None`` if ``mat`` is missing or singular."""
     if mat is None or not isinstance(mat, _HasInverted):
         return None
+    if isinstance(mat, _HasDeterminant):
+        det = mat.determinant()
+        if not math.isfinite(det) or abs(det) < 1e-8:
+            logger.debug("Singular matrix detected in inversion (det=%s).", det)
+            return None
     try:
-        if isinstance(mat, _HasDeterminant):
-            det = mat.determinant()
-            if not math.isfinite(det) or abs(det) < 1e-8:
-                logger.debug("Singular matrix detected in inversion (det=%s).", det)
-                return None
         return cast(M, mat.inverted())
     except (ValueError, AttributeError, RuntimeError) as exc:
-        logger.debug("Matrix inversion failed: %s", exc)
-        return None
+        raise OmniMeshError(f"Matrix inversion failed: {exc}. Ensure the transform matrix is valid.") from exc
 
 
 def _collect_strip_fcurves(strip: object) -> list[bpy.types.FCurve]:
@@ -346,10 +355,7 @@ def extract_action_fcurves(action: object) -> list[bpy.types.FCurve]:
     raw_fcurves: list[bpy.types.FCurve] = []
     if not _is_blender_action(action):
         if isinstance(action, _HasLegacyFCurves) and isinstance(action.fcurves, Iterable):
-            try:
-                raw_fcurves.extend(cast("Iterable[bpy.types.FCurve]", action.fcurves))
-            except (AttributeError, RuntimeError, ReferenceError) as exc:
-                logger.debug("Legacy fcurves extraction skipped: %s", exc)
+            raw_fcurves.extend(cast("Iterable[bpy.types.FCurve]", action.fcurves))
 
     if _is_blender_action(action) or (isinstance(action, _HasActionLayers) and isinstance(action.layers, Iterable)):
         # Blender bpy_struct RNA properties resolve dynamically and fail runtime_checkable attribute checks.
@@ -361,7 +367,9 @@ def extract_action_fcurves(action: object) -> list[bpy.types.FCurve]:
             else:
                 raw_fcurves.extend(_collect_mock_layered_fcurves(cast("_HasActionLayers", action).layers))
         except (AttributeError, RuntimeError, ReferenceError, TypeError) as exc:
-            logger.debug("Layered fcurves extraction skipped: %s", exc)
+            raise AnimationError(
+                f"Failed extracting layered F-Curves from Action: {exc}. Verify Action datablock is valid."
+            ) from exc
 
     seen: set[tuple[str, int]] = set()
     unique_fcurves: list[bpy.types.FCurve] = []
@@ -403,6 +411,13 @@ def _get_or_create_blender_channelbag(strip: object, slot: object) -> object:
         if cb:
             return cb
     cbags = cast("_HasStripChannelbags", strip).channelbags
+    for existing in cast("Iterable[object]", cbags):
+        try:
+            existing_slot = cast(_HasSlotProto, existing).slot
+        except AttributeError:
+            existing_slot = None
+        if existing_slot == slot or slot is None:
+            return existing
     return cbags.new(slot=slot) if slot else cbags.new()
 
 
@@ -433,11 +448,8 @@ def ensure_action_fcurve(
     if not action:
         return None
 
-    if isinstance(action, _HasLegacyFCurves) and action.fcurves is not None:
-        try:
-            return action.fcurves.new(data_path=data_path, index=index)
-        except (RuntimeError, TypeError, AttributeError) as exc:
-            logger.debug("action.fcurves.new failed, attempting layered fallback: %s", exc)
+    if not _is_blender_action(action) and isinstance(action, _HasLegacyFCurves) and action.fcurves is not None:
+        return action.fcurves.new(data_path=data_path, index=index)
 
     if (bpy is not None and isinstance(action, bpy.types.Action)) or isinstance(
         action, (_HasActionLayers, _HasActionSlots)
@@ -453,50 +465,42 @@ def ensure_action_fcurve(
             strip: object = layer_strips.new(type="KEYFRAME") if not layer_strips else layer_strips[0]
 
             cb: object = None
-            if isinstance(strip, _HasChannelbagForSlot) and slot is not None:
-                cb = strip.channelbag_for_slot(slot)
-
-            if not cb and isinstance(strip, _HasStripChannelbags):
-                for c in strip.channelbags:
-                    try:
-                        c_slot = cast(_HasSlotProto, c).slot
-                    except AttributeError:
-                        c_slot = None
-                    if c_slot == slot or slot is None:
-                        cb = c
-                        break
-                if not cb:
-                    cb = strip.channelbags.new(slot=slot) if slot else strip.channelbags.new()
+            if isinstance(strip, (_HasChannelbagMethod, _HasChannelbagForSlot, _HasStripChannelbags)):
+                cb = _get_or_create_blender_channelbag(strip, slot)
 
             if isinstance(cb, _HasLegacyFCurves) and cb.fcurves is not None:
                 return cb.fcurves.new(data_path=data_path, index=index)
         except (RuntimeError, TypeError, AttributeError) as exc:
-            logger.error("Failed to create slotted FCurve: %s", exc)
-            return None
+            raise AnimationError(
+                f"Failed to create slotted FCurve '{data_path}[{index}]': {exc}. Verify Action is writable."
+            ) from exc
 
     return None
 
 
 def set_node_prop(node: bpy.types.Node | None, prop_name: str, value: object) -> None:
-    """Safely assigns a dynamic property to a Node across Blender versions and stub definitions."""
+    """Assigns a dynamic property to a Node across Blender versions and stub definitions."""
     if node is None:
         return
     try:
         setattr(node, prop_name, value)
     except (AttributeError, TypeError, ValueError) as exc:
-        logger.debug("Failed setting %s on node %s: %s", prop_name, node, exc)
+        raise MaterialError(
+            f"Failed setting '{prop_name}' on node {node}: {exc}. Verify node type and property name."
+        ) from exc
 
 
 def set_socket_default_value(socket: bpy.types.NodeSocket | None, value: object) -> bool:
-    """Safely assigns default_value to a NodeSocket across Blender versions and stub types."""
+    """Assigns default_value to a NodeSocket across Blender versions and stub types."""
     if socket is None:
         return False
     try:
         setattr(socket, "default_value", value)  # noqa: B010
         return True
     except (AttributeError, TypeError, ValueError) as exc:
-        logger.debug("Failed to set default_value on socket %s: %s", socket, exc)
-        return False
+        raise MaterialError(
+            f"Failed setting default_value on socket {socket}: {exc}. Verify socket compatibility."
+        ) from exc
 
 
 def get_socket_default_value(socket: bpy.types.NodeSocket | None, fallback: object = 0.0) -> object:
@@ -526,20 +530,17 @@ def get_scene_eevee(scene: object | None) -> EeveeSettingsProtocol | None:
 
 def count_mesh_triangles(mesh_data: bpy.types.Mesh | None) -> int:
     """Computes accurate triangle count in O(1) via loop-poly invariant (n_loops - 2 * n_polys)."""
-    if mesh_data is None:
+    if not isinstance(mesh_data, _HasLoopsPolys):
         return 0
-    try:
-        loops = mesh_data.loops
-        polys = mesh_data.polygons
-        if loops is not None and polys is not None:
-            n_loops = len(loops)
-            n_polys = len(polys)
-            if n_polys == 0:
-                return 0
-            return max(0, n_loops - 2 * n_polys)
-    except (AttributeError, TypeError) as exc:
-        logger.debug("Loop-poly triangle count invariant fallback triggered: %s", exc)
-    return 0
+    loops: object = mesh_data.loops
+    polys: object = mesh_data.polygons
+    if not isinstance(loops, Sized) or not isinstance(polys, Sized):
+        return 0
+    n_loops = len(loops)
+    n_polys = len(polys)
+    if n_polys == 0:
+        return 0
+    return max(0, n_loops - 2 * n_polys)
 
 
 def import_scene_asset(filepath: str) -> bool:
@@ -569,13 +570,14 @@ def ensure_unique_mesh_data(obj: bpy.types.Object | None) -> bool:
     try:
         copied = obj.data.copy()
         if copied is None:
-            return False
+            raise TopologyError(f"Failed unlinking multi-user mesh for '{obj.name}': copy() returned None.")
         obj.data = copied
         logger.info("Unlinked multi-user mesh data for '%s' prior to in-place mutation", obj.name)
         return True
     except (RuntimeError, AttributeError) as exc:
-        logger.warning("Failed unlinking multi-user mesh for '%s': %s", obj.name, exc)
-        return False
+        raise TopologyError(
+            f"Failed unlinking multi-user mesh for '{obj.name}': {exc}. Verify mesh datablock is valid."
+        ) from exc
 
 
 def recenter_pivot_stationary(obj: bpy.types.Object | None) -> None:
@@ -669,8 +671,9 @@ def reload_image_buffer(img: object | None) -> bool:
         img_proto.reload()
         return True
     except (RuntimeError, ReferenceError, AttributeError, ValueError) as exc:
-        logger.warning("Could not reload image buffer '%s': %s", img_name, exc)
-        return False
+        raise ImportPipelineError(
+            f"Could not reload image buffer '{img_name}': {exc}. Verify image file path is accessible."
+        ) from exc
 
 
 def free_image_buffers(img: object | None) -> bool:

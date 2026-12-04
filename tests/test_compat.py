@@ -12,10 +12,13 @@ import pytest
 
 from core.compat import (
     count_mesh_triangles,
+    ensure_action_fcurve,
+    extract_action_fcurves,
     get_socket_default_value,
     set_node_prop,
     set_socket_default_value,
 )
+from core.exceptions import AnimationError, ImportPipelineError, MaterialError, OmniMeshError, TopologyError
 from tests.conftest import MockQuaternion
 
 
@@ -135,7 +138,8 @@ def test_invert_matrix_or_none_success_and_failure_boundaries() -> None:
     assert invert_matrix_or_none(None) is None
     assert invert_matrix_or_none(object()) is None  # type: ignore[arg-type]
     assert invert_matrix_or_none(_Mat(np.zeros((4, 4)))) is None
-    assert invert_matrix_or_none(_Mat(np.eye(4), raise_on_invert=True)) is None
+    with pytest.raises(OmniMeshError):
+        invert_matrix_or_none(_Mat(np.eye(4), raise_on_invert=True))
 
     inv = invert_matrix_or_none(_Mat(np.diag([2.0, 2.0, 2.0, 1.0])))
     assert inv is not None
@@ -190,7 +194,11 @@ def test_protocol_setter_helpers_and_null_guards() -> None:
         def default_value(self) -> float:
             return 0.0
 
-    assert set_socket_default_value(_ReadOnlySocket(), 1.0) is False  # type: ignore[arg-type]
+    with pytest.raises(MaterialError):
+        set_socket_default_value(_ReadOnlySocket(), 1.0)  # type: ignore[arg-type]
+
+    with pytest.raises(MaterialError):
+        set_node_prop(_ReadOnlySocket(), "default_value", 1.0)  # type: ignore[arg-type]
 
 
 def test_resource_cleanup_helpers_handle_none_success_and_errors() -> None:
@@ -223,7 +231,8 @@ def test_resource_cleanup_helpers_handle_none_success_and_errors() -> None:
         def buffers_free(self) -> None:
             raise ReferenceError("Image removed")
 
-    assert reload_image_buffer(_RemovedImg()) is False
+    with pytest.raises(ImportPipelineError):
+        reload_image_buffer(_RemovedImg())
     assert free_image_buffers(_RemovedImg()) is False
 
     bm_ok = SimpleNamespace(free=lambda: None)
@@ -247,3 +256,33 @@ def test_resource_cleanup_helpers_handle_none_success_and_errors() -> None:
     assert remove_datablock_safe(_Col(), unused_db, do_unlink=True, only_if_unused=True) is True
     assert removed_calls == [(unused_db, True)]
     assert remove_datablock_safe(_ErrCol(), unused_db) is False
+
+
+def test_compat_fail_fast_negative_boundaries() -> None:
+    from types import SimpleNamespace
+    from core.compat import ensure_unique_mesh_data
+
+    def _bad_copy() -> object:
+        raise RuntimeError("cannot copy")
+
+    bad_obj = SimpleNamespace(name="BadObj", data=SimpleNamespace(users=2, copy=_bad_copy))
+    with pytest.raises(TopologyError):
+        ensure_unique_mesh_data(bad_obj)  # type: ignore[arg-type]
+
+    class _CorruptLayers:
+        def __iter__(self) -> object:
+            raise RuntimeError("corrupt layers")
+
+    class _BadAction:
+        layers = _CorruptLayers()
+
+    with pytest.raises(AnimationError):
+        extract_action_fcurves(_BadAction())
+
+    class _BrokenSlottedAction:
+        fcurves = None
+        slots = SimpleNamespace(new=lambda **_kw: (_ for _ in ()).throw(RuntimeError("slot error")))
+        layers = []
+
+    with pytest.raises(AnimationError):
+        ensure_action_fcurve(_BrokenSlottedAction(), "location", 0)

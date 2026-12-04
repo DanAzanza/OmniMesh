@@ -12,7 +12,13 @@ from __future__ import annotations
 # Allowed rationale prefixes ONLY:
 #   - "teardown:" (best-effort cleanup / scene-state restoration after the primary operation)
 #   - "optional-parse:" (tolerant parsing of optional external config/XML/preset fields; must log at warning)
-LOG_ONLY_EXCEPT_ALLOWLIST: dict[str, dict[str, tuple[int, str]]] = {}
+LOG_ONLY_EXCEPT_ALLOWLIST: dict[str, dict[str, tuple[int, str]]] = {
+    "core/compat.py": {
+        "free_image_buffers": (1, "teardown: best-effort C++ image float buffer release"),
+        "safe_free_bmesh": (1, "teardown: best-effort BMesh memory release during cleanup"),
+        "remove_datablock_safe": (1, "teardown: best-effort temporary datablock removal"),
+    },
+}
 
 # Strictly scoped allowlist for cast(Any, ...) justified exclusively by verified Blender stub defects:
 # Key: relative file path -> { target_expr: (max_allowed_occurrences, documented_defect_rationale) }

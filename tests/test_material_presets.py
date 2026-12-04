@@ -15,8 +15,10 @@ else:
 from typing import Any, cast
 from unittest.mock import MagicMock
 
+import pytest
 
 import core.material_presets as mp
+from core.exceptions import MaterialError
 from core.material_presets import (
     assign_material_to_objects,
     configure_material_transparency,
@@ -109,7 +111,8 @@ def test_set_principled_socket_missing_socket():
 
     bad_node = MockNode()
     bad_node.inputs["Alpha"] = cast("Any", _ReadOnlySocket())
-    assert set_principled_socket(bad_node, "Alpha", "Alpha", 0.5) is False
+    with pytest.raises(MaterialError):
+        set_principled_socket(bad_node, "Alpha", "Alpha", 0.5)
 
 
 def test_configure_material_transparency_eevee_next():

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Sequence
 
 from .compat import reload_image_buffer
+from .exceptions import OmniMeshError
 from .io_utils import resolve_blender_path, split_drive_portable
 
 if TYPE_CHECKING:
@@ -362,7 +363,7 @@ class ProjectTextureRelinker:
                 # Reload buffers into Blender memory
                 reload_image_buffer(img)
                 relinked_pairs.append((img.name, new_path_str))
-            except (RuntimeError, TypeError, ValueError, AttributeError, OSError) as exc:
+            except (OmniMeshError, RuntimeError, TypeError, ValueError, AttributeError, OSError) as exc:
                 logger.warning("Failed assigning relinked path to image '%s': %s", img.name, exc)
                 unresolved_count += 1
 

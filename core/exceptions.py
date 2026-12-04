@@ -35,6 +35,18 @@ class RiggingError(OmniMeshError):
     """Raised when skeletal bone weight normalization, clamping, or kinematic pruning fails."""
 
 
+class AnimationError(OmniMeshError):
+    """Raised when action F-Curve extraction, creation, or animation baking fails."""
+
+
+class MaterialError(OmniMeshError):
+    """Raised when shader node graph construction, socket binding, or material cleanup fails."""
+
+
+class ImportPipelineError(OmniMeshError):
+    """Raised when engine project import, glTF ingestion, or image buffer loading fails."""
+
+
 class DependencyInjectionError(OmniMeshError, ValueError):
     """Raised when a required database dependency (e.g. blend_data) is missing or invalid."""
 
@@ -47,5 +59,8 @@ __all__ = [
     "ExportPipelineError",
     "ImpostorBakeError",
     "RiggingError",
+    "AnimationError",
+    "MaterialError",
+    "ImportPipelineError",
     "DependencyInjectionError",
 ]

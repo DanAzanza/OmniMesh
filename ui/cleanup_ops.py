@@ -248,9 +248,13 @@ class LOD_OT_clean_and_repair_mesh(Operator):
         weld_dist = props.cleanup_weld_distance if getattr(props, "cleanup_enable_weld", False) else 0.0
 
         target_cols = [c for obj in mesh_objs for c in getattr(obj, "users_collection", [])]
-        with LayerCollectionGuard(getattr(context, "view_layer", None), target_cols):
-            total_transforms_applied = self._apply_transforms_if_needed(context, props, mesh_objs)
-            total_mods_baked = self._bake_modifiers_if_requested(context, props, mesh_objs)
+        try:
+            with LayerCollectionGuard(getattr(context, "view_layer", None), target_cols):
+                total_transforms_applied = self._apply_transforms_if_needed(context, props, mesh_objs)
+                total_mods_baked = self._bake_modifiers_if_requested(context, props, mesh_objs)
+        except OmniMeshError as err:
+            safe_report(self, {"ERROR"}, str(err))
+            return {"CANCELLED"}
 
         counts = self._sanitize_mesh_objects(mesh_objs, props, weld_dist)
         if counts is None:
@@ -419,10 +423,14 @@ class LOD_OT_apply_all_modifiers(Operator):
 
         applied_count = 0
         target_cols = [c for obj in mesh_objs for c in getattr(obj, "users_collection", [])]
-        with LayerCollectionGuard(getattr(context, "view_layer", None), target_cols):
-            for obj in mesh_objs:
-                if ModifierManager.apply_all_modifiers_in_place(obj, preserve_armature=True):
-                    applied_count += 1
+        try:
+            with LayerCollectionGuard(getattr(context, "view_layer", None), target_cols):
+                for obj in mesh_objs:
+                    if ModifierManager.apply_all_modifiers_in_place(obj, preserve_armature=True):
+                        applied_count += 1
+        except OmniMeshError as err:
+            safe_report(self, {"ERROR"}, str(err))
+            return {"CANCELLED"}
 
         msg = f"Applied modifiers on {applied_count} LOD0 object(s)."
         safe_report(self, {"INFO"}, msg)

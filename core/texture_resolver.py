@@ -15,6 +15,7 @@ import re
 from typing import TYPE_CHECKING, Sequence, cast
 
 from .compat import reload_image_buffer
+from .exceptions import OmniMeshError
 
 if TYPE_CHECKING:
     import bpy
@@ -334,7 +335,7 @@ class PBRTextureResolver:
                         relinked_count += 1
                         node_name = node.name or "TexImage"
                         relinked_pairs.append((f"{mat_name}::{node_name}", new_path_str))
-                    except (RuntimeError, TypeError, ValueError, AttributeError, OSError) as exc:
+                    except (OmniMeshError, RuntimeError, TypeError, ValueError, AttributeError, OSError) as exc:
                         logger.warning("Failed assigning image to material '%s' node: %s", mat_name, exc)
                         unresolved_list.append(
                             UnresolvedTexture(

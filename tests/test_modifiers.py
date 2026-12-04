@@ -15,6 +15,9 @@ else:
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+import pytest
+
+from core.exceptions import TopologyError
 from core.modifiers import ModifierManager
 
 
@@ -230,7 +233,7 @@ def test_apply_all_modifiers_in_place_multi_user_unlink_failure_aborts():
 
     mock_bpy = MagicMock()
     with patch("core.modifiers.bpy", mock_bpy):
-        res = ModifierManager.apply_all_modifiers_in_place(obj)
-        assert res is False
+        with pytest.raises(TopologyError):
+            ModifierManager.apply_all_modifiers_in_place(obj)
         # modifiers must NOT have been applied
         assert not mock_bpy.ops.object.modifier_apply.called
