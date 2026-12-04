@@ -53,6 +53,11 @@ class MockNode:
         self.type = node_type
         self.bl_idname = ""
         self.location = (0.0, 0.0)
+        self.image: Any = None
+        self.operation = "ADD"
+        self.use_clamp = False
+        self.mode = "RGB"
+        self.color_ramp: Any = None
         self.inputs = MockSocketCollection(owner=self)
         self.outputs = MockSocketCollection(owner=self)
 

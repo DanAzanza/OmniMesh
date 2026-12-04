@@ -34,7 +34,7 @@ GETATTR_RATCHET_BASELINE = 5
 
 # Monotonic ratchet baseline for log-only (including log-and-exit) exception handlers in core/ and exporters/
 # Raised from 62 to 99 when detection expanded to include log + return/continue/break swallowing.
-LOG_ONLY_EXCEPT_RATCHET_BASELINE = 78
+LOG_ONLY_EXCEPT_RATCHET_BASELINE = 66
 
 # Monotonic ratchet baseline for except-pass exception handlers in core/ and exporters/
 EXCEPT_PASS_RATCHET_BASELINE = 0

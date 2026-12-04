@@ -74,7 +74,7 @@ def _set_bake_view_transform(bake_scene: bpy.types.Scene, view_transform: str) -
     try:
         cast(Any, bake_scene.view_settings).view_transform = view_transform
     except (TypeError, ValueError, AttributeError) as exc:
-        logger.debug("Failed setting view_transform on bake scene: %s", exc)
+        raise ImpostorBakeError(f"Failed setting view_transform '{view_transform}' on bake scene: {exc}.") from exc
 
 
 def _render_bake_scene(
@@ -86,12 +86,9 @@ def _render_bake_scene(
     """Renders an ephemeral bake scene frame or animation cleanly with optional context override."""
     win = ctx.window if ctx else None
     if win and ctx:
-        try:
-            with cast(Any, ctx).temp_override(scene=bake_scene, window=win):
-                bpy.ops.render.render(animation=animation, write_still=not animation, scene=bake_scene.name)
-                return
-        except (RuntimeError, AttributeError, TypeError, ValueError) as exc:
-            logger.debug("Render temp_override fallback: %s", exc)
+        with cast(Any, ctx).temp_override(scene=bake_scene, window=win):
+            bpy.ops.render.render(animation=animation, write_still=not animation, scene=bake_scene.name)
+            return
     bpy.ops.render.render(animation=animation, write_still=not animation, scene=bake_scene.name)
 
 
@@ -177,36 +174,36 @@ class ImpostorAtlasBaker:
             return "CPU", ["CPU"]
 
         backend_priority = ["OPTIX", "METAL", "HIP", "ONEAPI", "CUDA"]
-        try:
-            ctx = context
-            prefs = ctx.preferences if ctx else None
-            addons = prefs.addons if prefs else None
-            cycles_addon = addons.get("cycles") if addons else None
-            if cycles_addon and cycles_addon.preferences:
-                cpref = cast(Any, cycles_addon.preferences)
-                try:
-                    avail = {item[0] for item in cpref.get_device_types(ctx)} if ctx else set()
-                except AttributeError:
-                    avail = set()
-                for backend in backend_priority:
-                    if backend in avail:
-                        try:
-                            cpref.compute_device_type = backend
-                            cpref.get_devices()
-                            active_devs = [d for d in (cpref.devices or ()) if d.type == backend]
-                            if active_devs:
-                                for d in active_devs:
-                                    d.use = True
-                                _set_cycles_device(scene, "GPU")
-                                dev_names = [str(d.name) for d in active_devs]
-                                logger.info("Configured Cycles GPU baking: %s (%s)", backend, ", ".join(dev_names))
-                                return backend, dev_names
-                        except (RuntimeError, AttributeError, TypeError, ValueError) as b_err:
-                            logger.debug("Cycles backend %s failed: %s", backend, b_err)
-                cpref.compute_device_type = "NONE"
-        except (RuntimeError, AttributeError, TypeError, ValueError) as exc:
-            logger.debug("Failed configuring Cycles compute device: %s", exc)
+        failed_backends: list[str] = []
+        ctx = context
+        prefs = ctx.preferences if ctx else None
+        addons = prefs.addons if prefs else None
+        cycles_addon = addons.get("cycles") if addons else None
+        if cycles_addon and cycles_addon.preferences:
+            cpref = cast(Any, cycles_addon.preferences)
+            try:
+                avail = {item[0] for item in cpref.get_device_types(ctx)} if ctx else set()
+            except AttributeError:
+                avail = set()
+            for backend in backend_priority:
+                if backend in avail:
+                    try:
+                        cpref.compute_device_type = backend
+                        cpref.get_devices()
+                        active_devs = [d for d in (cpref.devices or ()) if d.type == backend]
+                        if active_devs:
+                            for d in active_devs:
+                                d.use = True
+                            _set_cycles_device(scene, "GPU")
+                            dev_names = [str(d.name) for d in active_devs]
+                            logger.info("Configured Cycles GPU baking: %s (%s)", backend, ", ".join(dev_names))
+                            return backend, dev_names
+                    except (RuntimeError, AttributeError, TypeError, ValueError) as b_err:
+                        failed_backends.append(f"{backend}: {b_err}")
+            cpref.compute_device_type = "NONE"
 
+        if failed_backends:
+            logger.warning("Cycles GPU backends unavailable (%s); falling back to CPU.", "; ".join(failed_backends))
         _set_cycles_device(scene, "CPU")
         return "CPU", ["CPU"]
 
@@ -376,8 +373,9 @@ class ImpostorAtlasBaker:
                 gf.write(guide_text)
             return guide_path
         except (OSError, UnicodeError, ImportError, ValueError) as e:
-            logger.warning("Could not generate UE5 setup guide: %s", e)
-            return None
+            raise ImpostorBakeError(
+                f"Could not generate UE5 setup guide in '{output_dir}': {e}. Verify directory permissions."
+            ) from e
 
     @classmethod
     def bake_octahedral_animation_atlas(

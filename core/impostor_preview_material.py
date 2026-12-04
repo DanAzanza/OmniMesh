@@ -13,6 +13,7 @@ import os
 from typing import TYPE_CHECKING, Any, Optional, cast
 
 from .compat import reload_image_buffer, set_node_prop, set_socket_default_value
+from .exceptions import ImpostorBakeError
 from .io_utils import resolve_blender_path
 
 logger = logging.getLogger(__name__)
@@ -62,8 +63,9 @@ def safe_load_image(
     try:
         return blend_data.images.load(filepath)
     except (RuntimeError, ValueError, AttributeError) as exc:
-        logger.error("Failed loading image from %s: %s", filepath, exc)
-        return None
+        raise ImpostorBakeError(
+            f"Failed loading impostor image '{filepath}': {exc}. Verify image file is readable."
+        ) from exc
 
 
 def _build_view_direction_outputs(

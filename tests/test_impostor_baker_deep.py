@@ -155,3 +155,45 @@ def test_bake_octahedral_animation_atlas_empty_objs():
         blend_data=bdata,
     )
     assert res == {}
+
+
+def test_impostor_baker_and_rig_negative_errors(tmp_path):
+    from types import SimpleNamespace
+    import pytest
+    from core.exceptions import ImpostorBakeError
+    from core.impostor_baker import _set_bake_view_transform
+    from core.impostor_rig import _configure_bake_render_engine
+
+    class _ReadOnlyViewSettings:
+        @property
+        def view_transform(self) -> str:
+            return "Standard"
+
+    bad_scene = SimpleNamespace(view_settings=_ReadOnlyViewSettings())
+    with pytest.raises(ImpostorBakeError):
+        _set_bake_view_transform(bad_scene, "Raw")  # type: ignore[arg-type]
+
+    bad_out = tmp_path / "not_a_dir"
+    bad_out.write_text("file", encoding="utf-8")
+    with pytest.raises(ImpostorBakeError):
+        ImpostorAtlasBaker._export_ue5_impostor_guide(
+            "Tree",
+            str(bad_out),
+            4,
+            1.0,
+            MagicMock(x=0.0, y=0.0, z=0.0),
+            "OCTAHEDRAL_HEMI",
+        )
+
+    class _BadRender:
+        film_transparent = True
+        dither_intensity = 0.0
+        use_persistent_data = True
+
+        @property
+        def engine(self) -> str:
+            return "NONE"
+
+    rig_scene = SimpleNamespace(render=_BadRender())
+    with pytest.raises(ImpostorBakeError):
+        _configure_bake_render_engine(rig_scene, is_bg=True)  # type: ignore[arg-type]

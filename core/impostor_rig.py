@@ -32,6 +32,7 @@ else:
     BlendData = object
 
 from .compat import get_scene_cycles, get_scene_eevee, remove_datablock_safe, run_cleanup_step, set_render_engine
+from .exceptions import ImpostorBakeError
 from .metrics import compute_bounding_sphere
 
 
@@ -46,6 +47,7 @@ def _configure_bake_render_engine(bake_scene: bpy.types.Scene, is_bg: bool) -> N
     cycles = get_scene_cycles(bake_scene)
     eevee = get_scene_eevee(bake_scene)
     sample_count = 4 if is_bg else 8
+    engine_errors: list[str] = []
     for eng in ("CYCLES", "BLENDER_EEVEE_NEXT", "BLENDER_EEVEE"):
         try:
             set_render_engine(render, eng)
@@ -69,7 +71,9 @@ def _configure_bake_render_engine(bake_scene: bpy.types.Scene, is_bg: bool) -> N
                 eevee.taa_render_samples = 1
             return
         except (TypeError, ValueError, AttributeError) as eng_err:
-            logger.debug("Render engine %s not available: %s", eng, eng_err)
+            engine_errors.append(f"{eng}: {eng_err}")
+    if engine_errors:
+        raise ImpostorBakeError(f"No compatible bake render engine could be configured ({'; '.join(engine_errors)}).")
 
 
 class EphemeralBakeSceneGuard:

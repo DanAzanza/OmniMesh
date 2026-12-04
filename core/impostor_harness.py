@@ -103,56 +103,52 @@ def _copy_color_ramp_props(src_node: bpy.types.Node, dst_node: bpy.types.Node) -
 
 def _copy_node_attributes(src_node: bpy.types.Node, dst_node: bpy.types.Node, idname: str) -> None:
     """Copies relevant configuration properties from a source shader node without dynamic getattr."""
-    try:
-        if idname == "ShaderNodeTexImage":
-            _copy_tex_image_props(src_node, dst_node)
-        elif idname == "ShaderNodeMath":
-            m_src = cast("bpy.types.ShaderNodeMath", src_node)
-            set_node_prop(dst_node, "operation", m_src.operation)
-            set_node_prop(dst_node, "use_clamp", m_src.use_clamp)
-        elif idname == "ShaderNodeVectorMath":
-            set_node_prop(dst_node, "operation", cast("bpy.types.ShaderNodeVectorMath", src_node).operation)
-        elif idname == "ShaderNodeMix":
-            mx_src = cast("bpy.types.ShaderNodeMix", src_node)
-            for prop, val in (
-                ("data_type", mx_src.data_type),
-                ("blend_type", mx_src.blend_type),
-                ("clamp_factor", mx_src.clamp_factor),
-                ("clamp_result", mx_src.clamp_result),
-            ):
-                set_node_prop(dst_node, prop, val)
-        elif idname == "ShaderNodeSeparateColor":
-            set_node_prop(dst_node, "mode", cast("bpy.types.ShaderNodeSeparateColor", src_node).mode)
-        elif idname == "ShaderNodeCombineColor":
-            set_node_prop(dst_node, "mode", cast("bpy.types.ShaderNodeCombineColor", src_node).mode)
-        elif idname == "ShaderNodeMapRange":
-            mr_src = cast("bpy.types.ShaderNodeMapRange", src_node)
-            for prop, val in (
-                ("interpolation_type", mr_src.interpolation_type),
-                ("clamp", mr_src.clamp),
-                ("data_type", mr_src.data_type),
-            ):
-                set_node_prop(dst_node, prop, val)
-        elif idname == "ShaderNodeMapping":
-            set_node_prop(dst_node, "vector_type", cast("bpy.types.ShaderNodeMapping", src_node).vector_type)
-        elif idname == "ShaderNodeUVMap":
-            set_node_prop(dst_node, "uv_map", cast("bpy.types.ShaderNodeUVMap", src_node).uv_map)
-        elif idname == "ShaderNodeGroup":
-            set_node_prop(dst_node, "node_tree", cast("bpy.types.ShaderNodeGroup", src_node).node_tree)
-        elif idname == "ShaderNodeValToRGB":
-            _copy_color_ramp_props(src_node, dst_node)
-    except (AttributeError, TypeError, ValueError, RuntimeError) as exc:
-        logger.debug("Partial node attribute copy for %s: %s", idname, exc)
+    if idname == "ShaderNodeTexImage":
+        _copy_tex_image_props(src_node, dst_node)
+    elif idname == "ShaderNodeMath":
+        m_src = cast("bpy.types.ShaderNodeMath", src_node)
+        set_node_prop(dst_node, "operation", m_src.operation)
+        set_node_prop(dst_node, "use_clamp", m_src.use_clamp)
+    elif idname == "ShaderNodeVectorMath":
+        set_node_prop(dst_node, "operation", cast("bpy.types.ShaderNodeVectorMath", src_node).operation)
+    elif idname == "ShaderNodeMix":
+        mx_src = cast("bpy.types.ShaderNodeMix", src_node)
+        for prop, val in (
+            ("data_type", mx_src.data_type),
+            ("blend_type", mx_src.blend_type),
+            ("clamp_factor", mx_src.clamp_factor),
+            ("clamp_result", mx_src.clamp_result),
+        ):
+            set_node_prop(dst_node, prop, val)
+    elif idname == "ShaderNodeSeparateColor":
+        set_node_prop(dst_node, "mode", cast("bpy.types.ShaderNodeSeparateColor", src_node).mode)
+    elif idname == "ShaderNodeCombineColor":
+        set_node_prop(dst_node, "mode", cast("bpy.types.ShaderNodeCombineColor", src_node).mode)
+    elif idname == "ShaderNodeMapRange":
+        mr_src = cast("bpy.types.ShaderNodeMapRange", src_node)
+        for prop, val in (
+            ("interpolation_type", mr_src.interpolation_type),
+            ("clamp", mr_src.clamp),
+            ("data_type", mr_src.data_type),
+        ):
+            set_node_prop(dst_node, prop, val)
+    elif idname == "ShaderNodeMapping":
+        set_node_prop(dst_node, "vector_type", cast("bpy.types.ShaderNodeMapping", src_node).vector_type)
+    elif idname == "ShaderNodeUVMap":
+        set_node_prop(dst_node, "uv_map", cast("bpy.types.ShaderNodeUVMap", src_node).uv_map)
+    elif idname == "ShaderNodeGroup":
+        set_node_prop(dst_node, "node_tree", cast("bpy.types.ShaderNodeGroup", src_node).node_tree)
+    elif idname == "ShaderNodeValToRGB":
+        _copy_color_ramp_props(src_node, dst_node)
 
 
 def _find_socket_index(sockets: object, target_sock: object) -> int:
     """Finds the positional index of a node socket, returning -1 if not found."""
-    try:
-        for idx, sock in enumerate(cast("Iterable[object]", sockets)):
-            if sock == target_sock:
-                return idx
-    except TypeError as exc:
-        logger.debug("Socket collection not iterable: %s", exc)
+    if not isinstance(sockets, Iterable):
+        return -1
+    for idx, sock in enumerate(sockets):
+        if sock == target_sock:
+            return idx
     return -1
 
 
@@ -164,11 +160,8 @@ def _resolve_output_socket(
     """Resolves the corresponding output socket on a cloned node by index, then name."""
     if src_sock is not None:
         idx = _find_socket_index(src_node.outputs, src_sock)
-        if idx >= 0:
-            try:
-                return dst_node.outputs[idx]
-            except (IndexError, KeyError, TypeError) as exc:
-                logger.debug("Indexed output lookup failed (%d): %s", idx, exc)
+        if idx >= 0 and not isinstance(dst_node.outputs, dict) and idx < len(dst_node.outputs):
+            return dst_node.outputs[idx]
         sock_name = src_sock.name or ""
         if sock_name and sock_name in dst_node.outputs:
             return dst_node.outputs[sock_name]
@@ -186,12 +179,9 @@ def _read_scalar_socket(bsdf: bpy.types.Node | None, sock_name: str, default: fl
     sock = bsdf.inputs[sock_name]
     if sock.is_linked:
         return default
-    try:
-        raw = get_socket_default_value(sock, default)
-        if isinstance(raw, (int, float)):
-            return float(raw)
-    except (ValueError, TypeError) as exc:
-        logger.debug("Scalar socket read fallback for %s: %s", sock_name, exc)
+    raw = get_socket_default_value(sock, default)
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        return float(raw)
     return default
 
 
@@ -466,12 +456,9 @@ class ImpostorShaderHarness:
                     src_in.links[0], target_nodes, target_links, dst_in, cloned=cache, depth=depth + 1
                 )
             else:
-                try:
-                    default_val = get_socket_default_value(src_in)
-                    if default_val is not None:
-                        set_socket_default_value(dst_in, default_val)
-                except (AttributeError, TypeError, ValueError, RuntimeError) as exc:
-                    logger.debug("Skipped copying input default [%d]: %s", idx, exc)
+                default_val = get_socket_default_value(src_in)
+                if default_val is not None:
+                    set_socket_default_value(dst_in, default_val)
 
 
 __all__ = ["ImpostorShaderHarness"]

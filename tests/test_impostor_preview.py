@@ -143,12 +143,33 @@ def test_mock_preview_material_construction(monkeypatch):
 def test_impostor_preview_pure_di_missing_blend_data_fails_closed():
     """Verify pure DI fail-closed invariants when blend_data is None."""
     from typing import Any, cast
+    import pytest
     import core.impostor_preview as preview_mod
+    from core.exceptions import ImpostorBakeError
 
     assert preview_mod.safe_load_image("dummy.png", blend_data=cast(Any, None)) is None
     assert preview_mod.create_octahedral_preview_material("M_Fail", "dummy.png", blend_data=cast(Any, None)) is None
     assert preview_mod.setup_impostor_preview_rig(None, [], "Test", "/tmp", blend_data=cast(Any, None)) == {}
     assert preview_mod.teardown_impostor_preview_rig(None, "Test", blend_data=cast(Any, None)) is False
+
+    import tempfile
+    from pathlib import Path
+    from unittest.mock import patch
+    import core.impostor_preview_material as preview_mat_mod
+
+    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
+        tmp_png = Path(tf.name)
+    try:
+        bad_bdata = MagicMock()
+        bad_bdata.filepath = ""
+        bad_bdata.images = MagicMock()
+        bad_bdata.images.__iter__.return_value = iter([])
+        bad_bdata.images.load.side_effect = RuntimeError("corrupt png")
+        with patch.object(preview_mat_mod, "bpy", MagicMock()):
+            with pytest.raises(ImpostorBakeError):
+                preview_mod.safe_load_image(str(tmp_png), blend_data=bad_bdata)
+    finally:
+        tmp_png.unlink(missing_ok=True)
 
 
 def test_impostor_preview_pure_di_lifecycle_with_mock_blend_data(tmp_path, monkeypatch):
