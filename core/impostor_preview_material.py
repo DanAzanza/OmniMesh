@@ -41,7 +41,7 @@ def safe_load_image(
         return None
 
     abs_target = os.path.abspath(filepath)
-    blend_fp = getattr(blend_data, "filepath", "") or ""
+    blend_fp = blend_data.filepath or ""
     for img in blend_data.images:
         img_fp = img.filepath
         if img_fp:

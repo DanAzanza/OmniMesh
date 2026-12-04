@@ -11,6 +11,7 @@ import logging
 import math
 from typing import TYPE_CHECKING, Any, cast
 
+from .compat import get_lod_tool
 from .decimator import MeshDecimator
 from .exceptions import OmniMeshError
 from .hierarchy import CollectionCloneDAG, LayerCollectionGuard, MeshMergeEngine
@@ -53,7 +54,7 @@ else:
 
 def _mark_lod_metadata(obj: bpy.types.Object, root_obj: bpy.types.Object | None, tier_idx: int) -> None:
     """Populates OmniMesh LOD object metadata when the PropertyGroup extension is registered."""
-    lod_tool_meta = getattr(obj, "lod_tool", None)
+    lod_tool_meta = get_lod_tool(obj)
     if lod_tool_meta is not None:
         lod_tool_meta.lod_root_object = root_obj
         lod_tool_meta.is_generated_lod = True

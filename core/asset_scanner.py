@@ -131,7 +131,7 @@ def get_available_asset_names(
 
 
 def resolve_effective_asset_name(
-    context: bpy.types.Context | None, props: object = None, *, blend_data: BlendData
+    context: bpy.types.Context | None, props: AssetScannerPropsProtocol | None = None, *, blend_data: BlendData
 ) -> str:
     """
     Resolves the active asset name to display or operate on:
@@ -142,7 +142,7 @@ def resolve_effective_asset_name(
     5. Falls back to 'Asset' or empty string if no collections exist.
     """
     if props:
-        selected_asset = getattr(props, "active_asset", "AUTO")
+        selected_asset = props.active_asset
         if selected_asset and selected_asset not in ("AUTO", "NONE", "ALL"):
             return str(selected_asset)
 

@@ -61,7 +61,12 @@ class AnimationRigSanitizer:
     @classmethod
     def get_deform_bone_names(cls, armature: bpy.types.Object | None) -> List[str]:
         """Returns list of bone names marked for mesh deformation (`use_deform == True`)."""
-        if armature is None or getattr(armature, "type", None) != "ARMATURE":
+        if armature is None:
+            return []
+        try:
+            if armature.type != "ARMATURE":
+                return []
+        except AttributeError:
             return []
         arm_data = cast("bpy.types.Armature | None", armature.data)
         if arm_data is None:

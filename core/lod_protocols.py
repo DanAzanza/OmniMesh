@@ -58,7 +58,34 @@ class LODSettingsProtocol(Protocol):
     last_generated_tier_count: int
 
 
+class LODToolMetaProtocol(Protocol):
+    """Structural protocol for optional OmniMesh PropertyGroup attached to Scene or Object."""
+
+    lod_root_object: bpy.types.Object | None
+    is_generated_lod: bool
+    lod_index: int
+    target_engine: str
+    lods: Sequence[LODTierProtocol]
+
+
+class CyclesSettingsProtocol(Protocol):
+    """Structural protocol for optional Scene.cycles render settings."""
+
+    device: str
+    samples: int
+    use_denoising: bool
+
+
+class EeveeSettingsProtocol(Protocol):
+    """Structural protocol for optional Scene.eevee render settings."""
+
+    taa_render_samples: int
+
+
 __all__ = [
-    "LODTierProtocol",
+    "CyclesSettingsProtocol",
+    "EeveeSettingsProtocol",
     "LODSettingsProtocol",
+    "LODTierProtocol",
+    "LODToolMetaProtocol",
 ]

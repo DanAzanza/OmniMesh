@@ -227,6 +227,7 @@ def test_armature_rest_pose_context_manager():
 
     class DummyArmature(_MockBase):
         def __init__(self, initial_pos="POSE"):
+            self.type = "ARMATURE"
             self.data = DummyArmatureData(initial_pos)
 
     arm = DummyArmature("POSE")

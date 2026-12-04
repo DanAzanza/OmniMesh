@@ -11,7 +11,7 @@ import logging
 from typing import TYPE_CHECKING, List, cast
 
 from .collision_decomposer import CollisionDecomposer
-from .compat import safe_free_bmesh
+from .compat import get_lod_tool, safe_free_bmesh
 
 if TYPE_CHECKING:
     import bmesh
@@ -117,9 +117,9 @@ class CollisionManager:
         # Resolve target engine for naming if not explicitly passed
         resolved_engine = target_engine
         if not resolved_engine and sc:
-            props = getattr(sc, "lod_tool", None)
+            props = get_lod_tool(sc)
             if props:
-                resolved_engine = getattr(props, "target_engine", "")
+                resolved_engine = props.target_engine
 
         created_collider_objs: List[bpy.types.Object] = []
         hull_index = 1

@@ -128,7 +128,7 @@ class TextureChannelPacker:
         if not img or not img.filepath:
             return None
 
-        blend_fp = getattr(blend_data, "filepath", "") or ""
+        blend_fp = blend_data.filepath or ""
         src_path = resolve_blender_path(
             img.filepath,
             blend_fp,

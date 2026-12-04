@@ -40,6 +40,7 @@ else:
         from .impostor_math import Vector
     BlendData = object
 
+from .compat import get_scene_cycles
 from .exceptions import ImpostorBakeError
 from .impostor_harness import ImpostorShaderHarness
 from .impostor_math import ImpostorMath, normalize_impostor_grid_size
@@ -61,7 +62,7 @@ def _set_render_engine(scene: bpy.types.Scene, engine_name: str) -> None:
 
 def _set_cycles_device(scene: bpy.types.Scene | None, device: str) -> None:
     """Sets the Cycles render device ('GPU' or 'CPU') when scene Cycles settings are present."""
-    cycles_settings = getattr(scene, "cycles", None) if scene else None
+    cycles_settings = get_scene_cycles(scene)
     if cycles_settings is not None:
         cycles_settings.device = device
 

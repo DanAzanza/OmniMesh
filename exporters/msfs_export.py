@@ -10,9 +10,11 @@ Features:
 from __future__ import annotations
 
 try:
+    from ..core.compat import get_lod_tool
     from ..core.exceptions import OmniMeshError
     from ..core.io_utils import atomic_write_text, sanitize_filename
 except (ImportError, ValueError):
+    from core.compat import get_lod_tool
     from core.exceptions import OmniMeshError
     from core.io_utils import atomic_write_text, sanitize_filename
 
@@ -87,7 +89,7 @@ else:
 
 def _get_msfs_props(scene: bpy.types.Scene | None) -> MSFSExportSettingsProtocol | None:
     """Extracts OmniMesh scene properties typed for MSFS export."""
-    return cast("MSFSExportSettingsProtocol | None", getattr(scene, "lod_tool", None)) if scene else None
+    return cast("MSFSExportSettingsProtocol | None", get_lod_tool(scene))
 
 
 def _escape_xml_attr(value: str) -> str:

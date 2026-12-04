@@ -147,19 +147,18 @@ def test_asset_scanner_resolve_name_base_meshes_and_scan_state() -> None:
         selected_objects=[body],
     )
 
+    class _FakeAssetProps:
+        def __init__(self, active_asset: str) -> None:
+            self.active_asset = active_asset
+
     with patch.object(asset_scanner, "bpy", fake_bpy):
         # 1. Explicit active_asset property
         assert (
-            asset_scanner.resolve_effective_asset_name(
-                ctx, SimpleNamespace(active_asset="CustomAsset"), blend_data=bdata
-            )
+            asset_scanner.resolve_effective_asset_name(ctx, _FakeAssetProps("CustomAsset"), blend_data=bdata)
             == "CustomAsset"
         )
         # 2. Active layer collection resolution (strips _LOD1)
-        assert (
-            asset_scanner.resolve_effective_asset_name(ctx, SimpleNamespace(active_asset="AUTO"), blend_data=bdata)
-            == "Plane"
-        )
+        assert asset_scanner.resolve_effective_asset_name(ctx, _FakeAssetProps("AUTO"), blend_data=bdata) == "Plane"
         # 3. Active object users_collection resolution when no active_layer_collection
         ctx.view_layer = None
         assert asset_scanner.resolve_effective_asset_name(ctx, None, blend_data=bdata) == "Plane"

@@ -185,7 +185,7 @@ class _FakeMaterial:
         self.use_nodes = use_nodes
         self.node_tree = tree
         self.diffuse_color: Any = (0.5, 0.25, 0.1, 1.0)
-        self.blend_method = "OPAQUE"
+        self.surface_render_method = "OPAQUE"
         self.use_backface_culling = False
         self.users = 1
 

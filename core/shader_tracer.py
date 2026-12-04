@@ -18,7 +18,13 @@ class _CyclesSamplesProtocol(Protocol):
 
 import numpy as np
 
-from .compat import free_image_buffers, get_socket_default_value, run_cleanup_step, set_colorspace_name
+from .compat import (
+    free_image_buffers,
+    get_scene_cycles,
+    get_socket_default_value,
+    run_cleanup_step,
+    set_colorspace_name,
+)
 
 if TYPE_CHECKING:
     import bpy
@@ -517,7 +523,7 @@ class ShaderTracer:
         if not scene:
             return None
         old_engine = scene.render.engine
-        cycles_mod = getattr(scene, "cycles", None)
+        cycles_mod = get_scene_cycles(scene)
         old_samples = cycles_mod.samples if cycles_mod else 1
         bk = scene.render.bake
         old_use_selected_to_active = bk.use_selected_to_active

@@ -28,7 +28,7 @@ else:
         Object = object
     BlendData = object
 
-from .compat import ensure_unique_mesh_data, remove_datablock_safe, run_cleanup_step
+from .compat import ensure_unique_mesh_data, get_lod_tool, remove_datablock_safe, run_cleanup_step
 from .hierarchy import get_or_create_engine_import_collection
 from .msfs.project_scanner import MSFSProjectManifest
 
@@ -386,7 +386,7 @@ def bind_manifest_to_omnimesh(
     if not bpy or not context or not context.scene:
         return
 
-    props: GLTFSettingsProtocol | None = getattr(context.scene, "lod_tool", None)
+    props: GLTFSettingsProtocol | None = cast("GLTFSettingsProtocol | None", get_lod_tool(context.scene))
     if not props:
         return
     props.export_base_name = manifest.asset_name

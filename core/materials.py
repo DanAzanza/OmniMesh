@@ -170,7 +170,7 @@ class DeepMaterialHasher:
         payload = {
             "nodes": canonical_nodes,
             "links": canonical_links,
-            "blend_method": str(getattr(mat, "blend_method", "OPAQUE")),
+            "surface_render_method": str(mat.surface_render_method),
             "use_backface_culling": bool(mat.use_backface_culling),
         }
         serialized = json.dumps(payload, sort_keys=True, default=str)

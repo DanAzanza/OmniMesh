@@ -123,11 +123,14 @@ def armature_rest_pose_context(armature_obj: bpy.types.Object | None, context: b
     Context manager to safely lock an armature to REST pose during operations
     (decimation, normal transfer, mesh consolidation) and restore the original pose state.
     """
-    data = cast("bpy.types.Armature | None", armature_obj.data) if armature_obj else None
-    orig_pose_pos = getattr(data, "pose_position", None) if data else None
-    if not data or orig_pose_pos is None:
+    if not armature_obj or armature_obj.type != "ARMATURE":
         yield
         return
+    data = cast("bpy.types.Armature | None", armature_obj.data)
+    if not data:
+        yield
+        return
+    orig_pose_pos = data.pose_position
 
     ctx = context
     vl = ctx.view_layer if ctx else None

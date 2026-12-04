@@ -79,16 +79,13 @@ class DummyMaterial(_MockBase):
 
 
 def test_transparency_evaluator_blend_modes():
-    mat_blend = DummyMaterial(blend_method="BLEND")
+    mat_blend = DummyMaterial(surface_render_method="BLENDED")
     assert RobustTransparencyEvaluator.is_material_transparent(mat_blend) is True
-
-    mat_clip = DummyMaterial(blend_method="CLIP")
-    assert RobustTransparencyEvaluator.is_material_transparent(mat_clip) is True
 
     mat_dithered = DummyMaterial(surface_render_method="DITHERED")
     assert RobustTransparencyEvaluator.is_material_transparent(mat_dithered) is True
 
-    mat_opaque = DummyMaterial(blend_method="OPAQUE")
+    mat_opaque = DummyMaterial(surface_render_method="OPAQUE")
     assert RobustTransparencyEvaluator.is_material_transparent(mat_opaque) is False
 
 

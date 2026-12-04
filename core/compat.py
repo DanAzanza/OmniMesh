@@ -14,6 +14,8 @@ from typing import TYPE_CHECKING, Protocol, TypeVar, cast, runtime_checkable
 
 import numpy as np
 
+from .lod_protocols import CyclesSettingsProtocol, EeveeSettingsProtocol, LODToolMetaProtocol
+
 if TYPE_CHECKING:
     import bpy
     from mathutils import Matrix, Vector
@@ -252,6 +254,14 @@ class _RemovableDatablockCollectionProto(Protocol):
     def remove(self, datablock: object, **kwargs: object) -> None: ...
 
 
+class _HasSlotProto(Protocol):
+    slot: object
+
+
+class _HasDefaultValueProto(Protocol):
+    default_value: object
+
+
 class _UsersProto(Protocol):
     users: int
 
@@ -448,7 +458,10 @@ def ensure_action_fcurve(
 
             if not cb and isinstance(strip, _HasStripChannelbags):
                 for c in strip.channelbags:
-                    c_slot = getattr(c, "slot", None)
+                    try:
+                        c_slot = cast(_HasSlotProto, c).slot
+                    except AttributeError:
+                        c_slot = None
                     if c_slot == slot or slot is None:
                         cb = c
                         break
@@ -490,7 +503,25 @@ def get_socket_default_value(socket: bpy.types.NodeSocket | None, fallback: obje
     """Safely retrieves default_value from a NodeSocket across Blender versions and stub types."""
     if socket is None:
         return fallback
-    return getattr(socket, "default_value", fallback)  # noqa: B009
+    try:
+        return cast(_HasDefaultValueProto, socket).default_value
+    except AttributeError:
+        return fallback
+
+
+def get_lod_tool(owner: object | None) -> LODToolMetaProtocol | None:
+    """Retrieves the registered OmniMesh ``lod_tool`` PropertyGroup from a Scene or Object."""
+    return None if owner is None else cast("LODToolMetaProtocol | None", getattr(owner, "lod_tool", None))
+
+
+def get_scene_cycles(scene: object | None) -> CyclesSettingsProtocol | None:
+    """Retrieves optional Cycles render settings from a Blender Scene."""
+    return None if scene is None else cast("CyclesSettingsProtocol | None", getattr(scene, "cycles", None))
+
+
+def get_scene_eevee(scene: object | None) -> EeveeSettingsProtocol | None:
+    """Retrieves optional EEVEE render settings from a Blender Scene."""
+    return None if scene is None else cast("EeveeSettingsProtocol | None", getattr(scene, "eevee", None))
 
 
 def count_mesh_triangles(mesh_data: bpy.types.Mesh | None) -> int:
@@ -698,6 +729,9 @@ __all__ = [
     "ensure_action_fcurve",
     "ensure_unique_mesh_data",
     "extract_action_fcurves",
+    "get_lod_tool",
+    "get_scene_cycles",
+    "get_scene_eevee",
     "get_socket_default_value",
     "import_scene_asset",
     "recenter_pivot_stationary",

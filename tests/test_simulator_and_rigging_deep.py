@@ -175,7 +175,7 @@ def test_rigging_weights_rest_pose_and_transfer_guards() -> None:
 
     # armature_rest_pose_context restores POSE even on inner exception
     arm_data = SimpleNamespace(pose_position="POSE")
-    arm_obj = SimpleNamespace(data=arm_data)
+    arm_obj = SimpleNamespace(type="ARMATURE", data=arm_data)
     vl = MagicMock()
     ctx = SimpleNamespace(view_layer=vl)
     with pytest.raises(ValueError, match="boom"):
@@ -194,7 +194,7 @@ def test_rigging_weights_rest_pose_and_transfer_guards() -> None:
         def pose_position(self, val: str) -> None:
             raise RuntimeError("readonly")
 
-    broken_ctx_arm = SimpleNamespace(data=_BrokenData())
+    broken_ctx_arm = SimpleNamespace(type="ARMATURE", data=_BrokenData())
     with rigging.armature_rest_pose_context(broken_ctx_arm, None):  # type: ignore[arg-type]
         pass
 

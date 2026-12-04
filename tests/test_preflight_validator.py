@@ -75,6 +75,7 @@ class MockLODToolProps(_MockBase):
         self.lods = []
         self.export_directory = export_dir
         self.target_engine = "MSFS_2024"
+        self.active_asset = "AUTO"
         self.export_base_name = "SM_Test"
 
 

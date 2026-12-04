@@ -7,7 +7,7 @@ from __future__ import annotations
 import math
 from typing import TYPE_CHECKING, Any, Sequence, cast
 
-from .compat import count_mesh_triangles
+from .compat import count_mesh_triangles, get_lod_tool
 from .metrics import compute_bounding_sphere
 
 if TYPE_CHECKING:
@@ -282,8 +282,8 @@ class LODSimulatorEngine:
         cls._tracked_assets.clear()
 
         default_tiers_pct = [100.0, 50.0, 25.0, 10.0, 5.0, 2.0, 0.5]
-        sc_lod_tool = getattr(scene, "lod_tool", None)
-        sc_lods = getattr(sc_lod_tool, "lods", []) if sc_lod_tool is not None else []
+        sc_lod_tool = get_lod_tool(scene)
+        sc_lods = sc_lod_tool.lods if sc_lod_tool is not None else ()
         if len(sc_lods) > 0:
             default_tiers_pct = [float(t.screen_size_pct) for t in sc_lods]
 

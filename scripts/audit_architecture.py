@@ -26,7 +26,7 @@ BPY_DATA_RATCHET_BASELINE = 0
 
 # Monotonic ratchet baseline for defensive hasattr and getattr calls in core/ and exporters/
 HASATTR_RATCHET_BASELINE = 0
-GETATTR_RATCHET_BASELINE = 26
+GETATTR_RATCHET_BASELINE = 5
 
 # Monotonic ratchet baseline for log-only exception handlers in core/ and exporters/
 LOG_ONLY_EXCEPT_RATCHET_BASELINE = 73

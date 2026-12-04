@@ -9,6 +9,11 @@ import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Optional, Protocol, cast
 
+try:
+    from ..core.compat import get_lod_tool
+except (ImportError, ValueError):
+    from core.compat import get_lod_tool
+
 from .base import TECHNICAL_COLLECTION_SUFFIXES
 
 if TYPE_CHECKING:
@@ -57,9 +62,7 @@ class AssetExportPayload:
 
 def _get_lod_tool_props(scene: bpy.types.Scene | None) -> EngineExportSettingsProtocol | None:
     """Extracts the OmniMesh scene PropertyGroup safely across headless/registered contexts."""
-    if scene is None:
-        return None
-    return cast("EngineExportSettingsProtocol | None", getattr(scene, "lod_tool", None))
+    return cast("EngineExportSettingsProtocol | None", get_lod_tool(scene))
 
 
 class AssetMeshResolver:
@@ -352,7 +355,7 @@ def resolve_export_asset_name(context: bpy.types.Context | None, props: object =
     props_obj: EngineExportSettingsProtocol | None = cast("EngineExportSettingsProtocol | None", props)
     if not props_obj and context:
         props_obj = _get_lod_tool_props(context.scene)
-    active_asset = getattr(props_obj, "active_asset", None) if props_obj else None
+    active_asset = props_obj.active_asset if props_obj else None
     if active_asset and active_asset not in ("AUTO", "NONE"):
         return str(active_asset)
     raw_name = ""

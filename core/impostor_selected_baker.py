@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Protocol, cast
 
 import numpy as np
 
-from .compat import set_colorspace_name, set_image_generated_color
+from .compat import get_scene_cycles, set_colorspace_name, set_image_generated_color
 from .exceptions import ImpostorBakeError
 from .impostor_rig import _restore_impostor_bake_state
 
@@ -25,11 +25,6 @@ else:
     except ImportError:
         bpy = None
     BlendData = object
-
-
-class _CyclesSettingsProto(Protocol):
-    samples: int
-    use_denoising: bool
 
 
 class _PixelsForeachSetProto(Protocol):
@@ -230,7 +225,7 @@ def bake_selected_to_active_impostor(
 
     orig_engine = scene.render.engine
     orig_film_transparent = scene.render.film_transparent
-    cycles = cast("_CyclesSettingsProto | None", getattr(scene, "cycles", None))
+    cycles = get_scene_cycles(scene)
     orig_samples = cycles.samples if cycles else None
     orig_denoising = cycles.use_denoising if cycles else None
     bk = scene.render.bake

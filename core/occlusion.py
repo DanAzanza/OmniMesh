@@ -53,10 +53,8 @@ class RobustTransparencyEvaluator:
         if not mat:
             return False
 
-        # 1. Inspect Blender 5.0+ EEVEE Next & legacy blend modes
-        if getattr(mat, "surface_render_method", "") == "DITHERED":
-            return True
-        if getattr(mat, "blend_method", "") in {"BLEND", "CLIP", "HASHED"}:
+        # 1. Inspect Blender 5.0+ EEVEE Next surface render method
+        if mat.surface_render_method in {"DITHERED", "BLENDED"}:
             return True
 
         # If material doesn't use nodes, check diffuse color alpha

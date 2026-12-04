@@ -31,7 +31,7 @@ else:
         from .impostor_math import Vector
     BlendData = object
 
-from .compat import remove_datablock_safe, run_cleanup_step, set_render_engine
+from .compat import get_scene_cycles, get_scene_eevee, remove_datablock_safe, run_cleanup_step, set_render_engine
 from .metrics import compute_bounding_sphere
 
 
@@ -43,8 +43,8 @@ def _configure_bake_render_engine(bake_scene: bpy.types.Scene, is_bg: bool) -> N
     render.film_transparent = True
     render.dither_intensity = 0.0
     render.use_persistent_data = True
-    cycles = getattr(bake_scene, "cycles", None)
-    eevee = getattr(bake_scene, "eevee", None)
+    cycles = get_scene_cycles(bake_scene)
+    eevee = get_scene_eevee(bake_scene)
     sample_count = 4 if is_bg else 8
     for eng in ("CYCLES", "BLENDER_EEVEE_NEXT", "BLENDER_EEVEE"):
         try:
