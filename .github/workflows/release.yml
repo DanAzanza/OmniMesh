@@ -43,8 +43,20 @@ jobs:
           if-no-files-found: error
 
   blender-tests:
-    name: In-Blender Integration Tests (Headless Blender)
+    name: In-Blender Integration Tests (Blender ${{ matrix.blender-version }} - ${{ matrix.label }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - blender-version: "5.2.5"
+            blender-series: "5.2"
+            label: "5.2 LTS"
+            upload-coverage: true
+          - blender-version: "5.3.0"
+            blender-series: "5.3"
+            label: "5.3 Current"
+            upload-coverage: false
     env:
       PYTHONPATH: .
 
@@ -79,14 +91,14 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /opt/blender
-          key: ${{ runner.os }}-blender-5.3.0-linux-x64-v1
+          key: ${{ runner.os }}-blender-${{ matrix.blender-version }}-linux-x64-v1
 
-      - name: Download & Extract Blender 5.3
+      - name: Download & Extract Blender ${{ matrix.blender-version }}
         if: steps.cache-blender.outputs.cache-hit != 'true'
         run: |
           sudo mkdir -p /opt/blender
           sudo chown -R $USER:$USER /opt/blender
-          curl -fSL --retry 3 --retry-delay 5 "https://download.blender.org/release/Blender5.3/blender-5.3.0-linux-x64.tar.xz" -o /tmp/blender.tar.xz
+          curl -fSL --retry 3 --retry-delay 5 "https://download.blender.org/release/Blender${{ matrix.blender-series }}/blender-${{ matrix.blender-version }}-linux-x64.tar.xz" -o /tmp/blender.tar.xz
           tar -xJf /tmp/blender.tar.xz -C /opt/blender --strip-components=1
           rm -f /tmp/blender.tar.xz
 
@@ -109,6 +121,7 @@ jobs:
         run: python scripts/run_blender_tests.py --coverage
 
       - name: Upload In-Blender Coverage Artifact
+        if: matrix.upload-coverage
         uses: actions/upload-artifact@v4
         with:
           name: coverage-in-blender
