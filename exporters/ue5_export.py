@@ -7,9 +7,11 @@ from __future__ import annotations
 try:
     from ..core.exceptions import OmniMeshError
     from ..core.io_utils import atomic_write_text, sanitize_filename
+    from ..core.units import get_scene_unit_scale, is_non_meter_scene
 except (ImportError, ValueError):
     from core.exceptions import OmniMeshError
     from core.io_utils import atomic_write_text, sanitize_filename
+    from core.units import get_scene_unit_scale, is_non_meter_scene
 
 from dataclasses import dataclass
 import logging
@@ -311,6 +313,16 @@ if __name__ == "__main__":
     ) -> tuple[bool, str]:
         if not bpy or not context:
             return False, "Blender bpy not available."
+        try:
+            scene = context.scene
+        except AttributeError:
+            scene = None
+        unit_scale = get_scene_unit_scale(scene)
+        if is_non_meter_scene(unit_scale):
+            logger.info(
+                "UE5 export: scene unit_scale=%.6f; applying apply_unit_scale=True with FBX_SCALE_ALL.",
+                unit_scale,
+            )
         clean_name = sanitize_filename(asset_name, fallback="SM_Asset")
 
         try:

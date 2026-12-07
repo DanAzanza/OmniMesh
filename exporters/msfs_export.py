@@ -1,10 +1,10 @@
 """
-Microsoft Flight Simulator (MSFS 2020 / 2024) Exporter.
+Microsoft Flight Simulator (MSFS 2024) Exporter.
 Architected for Blender 5.0+ & Blender 5.2 LTS.
 Features:
 - Descending minSize ModelInfo.xml generation: minSize(LOD_i) = Screen_pct(LOD_{i+1}), last tier = 0.
-- Collection-based and Object-based glTF export.
-- Modular SimObject component structure.
+- Collection-based and Object-based glTF export with scene unit scale normalization.
+- Modular SimObject component structure and automatic config/*.cfg serialization.
 """
 
 from __future__ import annotations
@@ -13,10 +13,12 @@ try:
     from ..core.compat import get_lod_tool
     from ..core.exceptions import OmniMeshError
     from ..core.io_utils import atomic_write_text, sanitize_filename
+    from ..core.units import get_scene_unit_scale, is_non_meter_scene
 except (ImportError, ValueError):
     from core.compat import get_lod_tool
     from core.exceptions import OmniMeshError
     from core.io_utils import atomic_write_text, sanitize_filename
+    from core.units import get_scene_unit_scale, is_non_meter_scene
 
 import logging
 import os
@@ -38,7 +40,6 @@ class MSFSExportSettingsProtocol(Protocol):
 
     lods: Sequence[MSFSExportTierProtocol]
     cull_screen_size_pct: float
-    msfs_target_version: str
     asset_category: str
     msfs_with_exterior_show_interior: bool
     msfs_with_exterior_show_interior_hide_first_lod: bool
@@ -56,6 +57,7 @@ if TYPE_CHECKING:
         scoped_object_mode_and_selection,
     )
     from .engine_export import AssetMeshResolver
+    from .msfs_cfg_export import export_msfs_package_configs
 else:
     try:
         import bpy
@@ -70,6 +72,7 @@ else:
         scoped_object_mode_and_selection,
     )
     from .engine_export import AssetMeshResolver
+    from .msfs_cfg_export import export_msfs_package_configs
 
 if TYPE_CHECKING:
     from ..core.msfs.project_scanner import MSFSModelOptions
@@ -235,6 +238,10 @@ class MSFSExporter(EngineExporterBase):
                 select_all_fn=bpy.ops.object.select_all if bpy else None,
             ):
                 with scoped_export_visibility(context, visibility_targets, warnings=prep_warnings):
+                    try:
+                        payload_armature = payload.armature_obj
+                    except AttributeError:
+                        payload_armature = None
                     for i, tier_objs in sorted(payload.lod_tiers.items()):
                         if not tier_objs:
                             continue
@@ -254,6 +261,8 @@ class MSFSExporter(EngineExporterBase):
                             export_dir=export_dir,
                             clean_name=clean_name,
                             is_skeletal=payload.is_skeletal,
+                            armature_obj=payload_armature,
+                            warnings=cleanup_warnings,
                         )
                         if err:
                             return False, err
@@ -296,6 +305,19 @@ class MSFSExporter(EngineExporterBase):
                     "; ".join(cleanup_warnings),
                 )
 
+    @staticmethod
+    def _find_scene_root(obj: bpy.types.Object) -> bpy.types.Object:
+        """Walks parent pointers (cycle-guarded) to find the top-level scene root object."""
+        curr = obj
+        visited: set[int] = {id(curr)}
+        for _ in range(64):
+            parent = curr.parent
+            if parent is None or id(parent) in visited:
+                break
+            visited.add(id(parent))
+            curr = parent
+        return curr
+
     @classmethod
     def _export_single_lod_tier_gltf(
         cls,
@@ -307,6 +329,8 @@ class MSFSExporter(EngineExporterBase):
         export_dir: str,
         clean_name: str,
         is_skeletal: bool,
+        armature_obj: bpy.types.Object | None = None,
+        warnings: list[str] | None = None,
     ) -> str | None:
         """Selects visible tier objects (plus LOD0 attachment nodes) and writes one glTF file."""
         if not bpy:
@@ -323,6 +347,43 @@ class MSFSExporter(EngineExporterBase):
 
         gltf_path = os.path.join(export_dir, f"{clean_name}_LOD{tier_idx}.gltf")
         try:
+            scene = context.scene
+        except AttributeError:
+            scene = None
+        unit_scale = get_scene_unit_scale(scene)
+        local_warnings = warnings if warnings is not None else []
+        export_objs: list[bpy.types.Object] = [*tier_objs, *attachment_nodes]
+        if armature_obj is not None:
+            export_objs.append(armature_obj)
+        orig_transforms: dict[int, tuple[bpy.types.Object, tuple[float, float, float], tuple[float, float, float]]] = {}
+        try:
+            if is_non_meter_scene(unit_scale):
+                scene_roots: list[bpy.types.Object] = []
+                seen_root_ids: set[int] = set()
+                for obj in export_objs:
+                    root_obj = cls._find_scene_root(obj)
+                    if id(root_obj) not in seen_root_ids:
+                        seen_root_ids.add(id(root_obj))
+                        scene_roots.append(root_obj)
+                for root_obj in scene_roots:
+                    loc = root_obj.location
+                    scl = root_obj.scale
+                    orig_transforms[id(root_obj)] = (
+                        root_obj,
+                        (float(loc[0]), float(loc[1]), float(loc[2])),
+                        (float(scl[0]), float(scl[1]), float(scl[2])),
+                    )
+                    root_obj.location = (loc[0] * unit_scale, loc[1] * unit_scale, loc[2] * unit_scale)
+                    root_obj.scale = (scl[0] * unit_scale, scl[1] * unit_scale, scl[2] * unit_scale)
+                if orig_transforms:
+                    if vl is not None:
+                        vl.update()
+                    logger.info(
+                        "Normalized %d glTF root object(s) by unit_scale=%.6f for meter-scale MSFS export",
+                        len(orig_transforms),
+                        unit_scale,
+                    )
+
             bpy.ops.export_scene.gltf(
                 filepath=gltf_path,
                 use_selection=True,
@@ -344,6 +405,21 @@ class MSFSExporter(EngineExporterBase):
             ZeroDivisionError,
         ) as e:
             return f"Failed to export glTF for LOD{tier_idx}: {str(e)}"
+        finally:
+            if orig_transforms:
+                for obj, orig_loc, orig_scale in orig_transforms.values():
+                    try:
+                        obj.location = orig_loc
+                        obj.scale = orig_scale
+                    except (RuntimeError, AttributeError, ReferenceError, TypeError) as exc:
+                        local_warnings.append(f"restore glTF transform {obj}: {exc}")
+                        logger.debug("Could not restore glTF transform for %s: %s", obj, exc)
+                if vl is not None:
+                    try:
+                        vl.update()
+                    except (RuntimeError, AttributeError, ReferenceError) as exc:
+                        local_warnings.append(f"restore glTF view_layer update: {exc}")
+                        logger.debug("Could not update view_layer after glTF transform restore: %s", exc)
         return None
 
     @classmethod
@@ -392,7 +468,6 @@ class MSFSExporter(EngineExporterBase):
         # 3. Write / Update model/model.cfg
         model_cfg_path = os.path.join(model_dir, "model.cfg")
         props = _get_msfs_props(context.scene if context else None)
-        target_version = props.msfs_target_version if props else "2024"
 
         is_scenery = False
         if props and props.asset_category in (
@@ -406,8 +481,8 @@ class MSFSExporter(EngineExporterBase):
             is_scenery = True
 
         cfg_lines: list[str] = []
-        # Serialize [model.options] strictly when targeting MSFS 2024 for aircraft (suppressed for scenery)
-        if target_version == "2024" and not is_scenery:
+        # Serialize [model.options] for MSFS 2024 aircraft/vehicles (suppressed for scenery)
+        if not is_scenery:
             cfg_lines.append("[model.options]")
             with_ext_show_int = "true" if (props.msfs_with_exterior_show_interior if props else True) else "false"
             with_ext_hide_first = (
@@ -471,4 +546,24 @@ class MSFSExporter(EngineExporterBase):
         if exported_count == 0:
             return False, f"No model geometry found to export for package '{clean_base}'."
 
+        # 5. Export MSFS 2024 config/*.cfg files from _Config collections (aircraft/vehicles only)
+        written_cfgs: list[str] = []
+        if not is_scenery:
+            pkg_root = os.path.dirname(model_dir.rstrip("/\\"))
+            written_cfgs, cfg_warnings = export_msfs_package_configs(
+                context,
+                pkg_root,
+                clean_base,
+                blend_data=cast("BlendData | None", bdata),
+                props=props,
+            )
+            if cfg_warnings:
+                logger.warning("MSFS CFG export warnings: %s", "; ".join(cfg_warnings))
+
+        if written_cfgs:
+            return (
+                True,
+                f"MSFS package ({exported_count} model(s), {len(written_cfgs)} config(s): "
+                f"{', '.join(written_cfgs)}) exported to: {export_dir}",
+            )
         return True, f"MSFS package ({exported_count} model(s) & configs) exported to: {export_dir}"

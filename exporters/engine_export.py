@@ -12,9 +12,11 @@ from typing import TYPE_CHECKING, Optional, Protocol, cast
 try:
     from ..core.asset_scanner import resolve_effective_asset_name
     from ..core.compat import get_lod_tool
+    from ..core.units import get_scene_unit_scale, is_non_meter_scene
 except (ImportError, ValueError):
     from core.asset_scanner import resolve_effective_asset_name
     from core.compat import get_lod_tool
+    from core.units import get_scene_unit_scale, is_non_meter_scene
 
 from .base import TECHNICAL_COLLECTION_SUFFIXES
 
@@ -382,6 +384,14 @@ class PreFlightValidator:
         if not props:
             return ["LOD tool properties not initialized on scene."]
         errors: list[str] = []
+
+        unit_scale = get_scene_unit_scale(context.scene)
+        if is_non_meter_scene(unit_scale):
+            logger.info(
+                "PreFlightValidator: Non-meter scene unit scale detected (scale_length=%.6f). "
+                "Exporters will normalize output to target engine units.",
+                unit_scale,
+            )
 
         if len(props.lods) == 0:
             errors.append("No LOD tiers configured.")
