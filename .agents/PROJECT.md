@@ -126,6 +126,10 @@ Repository-specific component scopes required by `AGENTS.md` Section 6:
   * **Unity 6**: `unity run <project_dir> --editor-version <installed_ver> -- -nographics`. Never pass `-quit` or `-batchmode` after `--`.
   * **Unreal Engine 5**: `UnrealEditor-Cmd.exe <Project.uproject> -run=pythonscript -script="<script>.py" -nullrhi -nosound -unattended`. Colliders: `UCX_{Asset}_{Index}`.
   * **MSFS 2024**: `fspackagetool.exe <Project.xml> -forcesteam -nopause` with `stdin=subprocess.DEVNULL`. Steam installs require `fspackagetool_overrideExePath.txt`. All interior references in `model.cfg` must use POSIX forward slashes (`interior=../model/{Interior}.xml`).
+* **Local Live-Engine Test Setup (Temp Projects Permitted)**:
+  * **Unreal Engine 5.9**: `C:\Program Files\Epic Games\UE_5.9\Engine\Binaries\Win64\UnrealEditor-Cmd.exe`
+  * **Unity 6 (`6000.6.8f1`)**: `C:\Program Files\Unity\Hub\Editor\6000.6.8f1\Editor\Unity.exe`
+  * **MSFS 2024 (Steam)**: `C:\MSFS 2024 SDK\Tools\bin\fspackagetool.exe` (`-forcesteam -nopause`, `fspackagetool_overrideExePath.txt` present)
 
 ### 2.2 Exporter Hierarchy, Rollback & Sockets
 * **Transactional Scene-Graph Rollback (`try...finally`)**: Exporters mutating object names (`UCX_`) or parenting meshes to temporary `LODGroup` empties must record original state in dictionaries, run export in `try:`, raise `ExportPipelineError` on deep failures, and restore original hierarchy and names in `finally:`. The public facade (`ExporterManager.export_asset`) catches `ExportPipelineError`, logs structured context, and returns `(False, str(e))`.
