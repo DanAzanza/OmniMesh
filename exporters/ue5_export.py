@@ -80,7 +80,7 @@ def import_omnimesh_asset():
     options.set_editor_property("import_textures", True)
     if not IS_SKELETAL:
         sm_data = options.get_editor_property("static_mesh_import_data")
-        sm_data.set_editor_property("import_mesh_lo_ds", True)
+        sm_data.set_editor_property("import_mesh_lods", True)
         sm_data.set_editor_property("auto_generate_collision", False)
         sm_data.set_editor_property("combine_meshes", False)
 

@@ -388,7 +388,8 @@ def test_ue5_export_writes_valid_import_helper_script(tmp_path):
     helper_src = helper_path.read_text(encoding="utf-8")
     ast.parse(helper_src)
     assert "IS_SKELETAL = True" in helper_src
-    assert "import_mesh_lo_ds" in helper_src
+    assert "import_mesh_lods" in helper_src
+    assert "import_mesh_lo_ds" not in helper_src
     assert "TC_MASKS" in helper_src
 
     # Negative: failed FBX leaves no orphan UE5 helper script
