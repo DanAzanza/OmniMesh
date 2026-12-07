@@ -55,7 +55,7 @@ addopts = "--ignore=tests/in_blender"
 include = ["core", "ui", "exporters", "tests"]
 exclude = ["**/__pycache__", ".pytest_cache"]
 pythonVersion = "3.12"
-reportMissingImports = false
+reportMissingImports = true
 reportMissingModuleSource = false
 reportCallIssue = true
 reportAssignmentType = true

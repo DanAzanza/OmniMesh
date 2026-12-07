@@ -185,9 +185,19 @@ jobs:
       - name: Build Extension Package
         run: python scripts/build_extension.py
 
+      - name: Determine Release Stability
+        id: release_meta
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF_NAME" == v0.* || "$GITHUB_REF_NAME" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Create GitHub Release and Upload Asset
         uses: softprops/action-gh-release@v2
         with:
           files: dist/*.zip
           generate_release_notes: true
-          prerelease: true
+          prerelease: ${{ steps.release_meta.outputs.prerelease == 'true' }}
