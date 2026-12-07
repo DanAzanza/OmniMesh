@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, cast
 from .compat import get_lod_tool
 from .decimator import MeshDecimator
 from .exceptions import DecimationError, OmniMeshError
-from .hierarchy import CollectionCloneDAG, LayerCollectionGuard, MeshMergeEngine
+from .hierarchy import CollectionCloneDAG, LayerCollectionGuard, MeshMergeEngine, safe_remove_collection_objects
 from .lod_protocols import LODSettingsProtocol, LODTierProtocol
 from .lod_stats import _compute_lod0_stats, _count_triangles
 from .lod_setup import (
@@ -570,6 +570,14 @@ def generate_all_lods(
                 if only_out_of_sync and is_tier_in_sync(tier, tier_coll):
                     continue
                 updated_tier_count += 1
+
+                if tier_coll is not None and tier_coll != src_coll:
+                    protected_objs = tuple(o for o in (*mesh_objs, armature_obj, root_pivot) if o is not None)
+                    safe_remove_collection_objects(
+                        tier_coll,
+                        predicate=lambda o, _keep=protected_objs: o not in _keep,
+                        blend_data=blend_data,
+                    )
 
                 dag_info = CollectionCloneDAG.clone_collection_hierarchy(
                     src_coll,

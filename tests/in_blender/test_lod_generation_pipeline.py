@@ -210,10 +210,13 @@ class TestLODGenerationPipeline(unittest.TestCase):
             self.assertLess(tier_tris[-1], tier_tris[0], f"Final LOD did not reduce triangles: {tier_tris}")
 
     def test_tau_sse_monotonicity_across_former_discontinuity(self) -> None:
-        """Verify higher tau_sse across 0.08 -> 0.45 -> 1.20 yields monotonically non-increasing LOD1 tris."""
+        """Verify higher tau_sse across 0.08 -> 0.45 -> 1.20 yields monotonically decreasing SSE-driven LOD1 tris."""
         if not bpy:
             return
+        from types import SimpleNamespace
+
         import bmesh
+        from core.lod_generator import generate_all_lods
 
         lod1_tris_by_tau: list[int] = []
         for tau_val in (0.08, 0.45, 1.20):
@@ -232,15 +235,69 @@ class TestLODGenerationPipeline(unittest.TestCase):
                 obj.select_set(True)
                 bpy.context.view_layer.objects.active = obj
 
-                props: Any = getattr(scene, "lod_tool", None)
-                if props is None:
-                    return
-                props.export_base_name = "SM_TauSphere"
-                props.tau_sse = tau_val
+                t0 = SimpleNamespace(
+                    screen_size_pct=100.0,
+                    target_tris_pct=100.0,
+                    distance_m=1.0,
+                    last_baked_target_pct=-1.0,
+                    last_baked_screen_pct=-1.0,
+                    actual_tris=0,
+                    actual_triangles=0,
+                    mat_slots_count=0,
+                    generated_obj=None,
+                    state="SOURCE",
+                    target_tris=0,
+                )
+                t1 = SimpleNamespace(
+                    screen_size_pct=65.0,
+                    target_tris_pct=0.0,
+                    distance_m=3.0,
+                    last_baked_target_pct=-1.0,
+                    last_baked_screen_pct=-1.0,
+                    actual_tris=0,
+                    actual_triangles=0,
+                    mat_slots_count=0,
+                    generated_obj=None,
+                    state="PLANNED",
+                    target_tris=0,
+                )
+                sse_props = SimpleNamespace(
+                    enable_slender_culling=False,
+                    tau_sse=tau_val,
+                    enable_occlusion_culling=False,
+                    occlusion_lod_start=2,
+                    occlusion_ray_density=16,
+                    occlusion_evaluate_alpha=False,
+                    pin_uv_seams=True,
+                    pin_material_borders=True,
+                    msfs_preserve_decals=False,
+                    purge_shape_keys=True,
+                    preserve_slot_indexing=True,
+                    enable_bone_pruning=False,
+                    max_bone_influences=4,
+                    hierarchy_mode="PRESERVE",
+                    consolidate_hierarchy=False,
+                    merge_start_tier=2,
+                    enable_impostor_lod=False,
+                    impostor_mode="8WAY",
+                    impostor_render_underside=False,
+                    impostor_grid_size=8,
+                    lods=[t0, t1],
+                    last_culled_slender_count=0,
+                    last_generated_base_tris=0,
+                    last_generated_final_tris=0,
+                    last_generated_reduction_pct=0.0,
+                    last_generated_tier_count=0,
+                )
 
-                ops: Any = cast(Any, bpy.ops).omnimesh
-                self.assertEqual(ops.analyze_and_configure(), {"FINISHED"})
-                self.assertEqual(ops.generate_all(), {"FINISHED"})
+                ok, msg = generate_all_lods(
+                    bpy.context,
+                    cast(Any, sse_props),
+                    [obj],
+                    base_name="SM_TauSphere",
+                    blend_data=bpy.data,
+                )
+                self.assertTrue(ok, msg)
 
                 lod1_coll = bpy.data.collections.get("SM_TauSphere_LOD1")
                 self.assertIsNotNone(lod1_coll)
@@ -253,8 +310,52 @@ class TestLODGenerationPipeline(unittest.TestCase):
                 )
                 lod1_tris_by_tau.append(lod1_tris)
 
-        self.assertGreaterEqual(lod1_tris_by_tau[0], lod1_tris_by_tau[1], f"tau 0.08 vs 0.45: {lod1_tris_by_tau}")
-        self.assertGreaterEqual(lod1_tris_by_tau[1], lod1_tris_by_tau[2], f"tau 0.45 vs 1.20: {lod1_tris_by_tau}")
+        self.assertGreater(lod1_tris_by_tau[0], lod1_tris_by_tau[1], f"tau 0.08 vs 0.45: {lod1_tris_by_tau}")
+        self.assertGreater(lod1_tris_by_tau[1], lod1_tris_by_tau[2], f"tau 0.45 vs 1.20: {lod1_tris_by_tau}")
+
+    def test_generate_all_purges_stale_preexisting_tier_objects(self) -> None:
+        """Verify regenerating LODs clears stale foreign objects (e.g. x1_* from engine import) in _LOD1."""
+        with in_blender_sandbox() as scene:
+            if scene is None or bpy is None:
+                return
+            import bmesh
+
+            root_coll = bpy.data.collections.new("SM_StaleTier_LOD0")
+            scene.collection.children.link(root_coll)
+            lod0_mesh = bpy.data.meshes.new("SM_StaleTier_Base_Mesh")
+            bm = bmesh.new()
+            bmesh.ops.create_uvsphere(bm, u_segments=16, v_segments=8, radius=1.0)
+            bm.to_mesh(lod0_mesh)
+            bm.free()
+            lod0_obj = bpy.data.objects.new("x0_Hull", lod0_mesh)
+            root_coll.objects.link(lod0_obj)
+
+            # Pre-populate _LOD1 with a stale imported mesh whose name differs from x0_Hull_LOD1
+            lod1_coll = bpy.data.collections.new("SM_StaleTier_LOD1")
+            scene.collection.children.link(lod1_coll)
+            stale_mesh = bpy.data.meshes.new("x1_Stale_Mesh")
+            bm_s = bmesh.new()
+            bmesh.ops.create_cube(bm_s, size=2.0)
+            bm_s.to_mesh(stale_mesh)
+            bm_s.free()
+            stale_obj = bpy.data.objects.new("x1_Hull", stale_mesh)
+            lod1_coll.objects.link(stale_obj)
+
+            lod0_obj.select_set(True)
+            bpy.context.view_layer.objects.active = lod0_obj
+            props: Any = getattr(scene, "lod_tool", None)
+            if props is None:
+                return
+            props.export_base_name = "SM_StaleTier"
+            props.active_asset = "SM_StaleTier"
+
+            ops: Any = cast(Any, bpy.ops).omnimesh
+            self.assertEqual(ops.analyze_and_configure(), {"FINISHED"})
+            self.assertEqual(ops.generate_all(), {"FINISHED"})
+
+            lod1_meshes = [o for o in list(cast(Any, lod1_coll.objects)) if o.type == "MESH"]
+            self.assertEqual(len(lod1_meshes), 1, f"Expected stale x1_Hull purged, got {[o.name for o in lod1_meshes]}")
+            self.assertIsNone(bpy.data.objects.get("x1_Hull"))
 
 
 if __name__ == "__main__":
