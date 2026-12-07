@@ -1,4 +1,4 @@
-# Verified exact development & CI tool pins for OmniMesh (Python 3.12+).
+# Verified exact development & CI tool pins for OmniMesh (Python 3.12).
 numpy==2.4.6
 Pillow==12.2.0
 pytest==9.1.1
