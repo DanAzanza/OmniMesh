@@ -8,7 +8,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from .guards import MapSyncGuard, PresetSyncGuard, StateRestorationGuard
-from .lod_properties import sync_preset_tiers_from_preset
+from .lod_properties import _set_if_present, sync_preset_tiers_from_preset
 from .pbr_properties import sync_export_maps_from_preset, sync_maps_from_preset
 
 try:
@@ -88,16 +88,14 @@ def on_target_engine_updated(self: Any, context: Any) -> None:
                 return
 
             factory_id = ENGINE_TO_FACTORY_PRESET.get(engine, "unreal_engine_5")
-            if hasattr(self, "pbr_export_preset"):
-                self.pbr_export_preset = factory_id
+            _set_if_present(self, "pbr_export_preset", factory_id)
 
             new_preset = PBRExportPresetManager.get_preset(factory_id)
-            if hasattr(self, "pbr_export_texture_strategy"):
-                self.pbr_export_texture_strategy = new_preset.get("strategy", "SMART_AUTO")
-            if hasattr(self, "pbr_export_bit_depth"):
-                self.pbr_export_bit_depth = str(new_preset.get("bit_depth", 8))
-            if hasattr(self, "pbr_export_naming_pattern"):
-                self.pbr_export_naming_pattern = new_preset.get("naming_pattern", "{asset}_{material}{suffix}{udim}")
+            _set_if_present(self, "pbr_export_texture_strategy", new_preset.get("strategy", "SMART_AUTO"))
+            _set_if_present(self, "pbr_export_bit_depth", str(new_preset.get("bit_depth", 8)))
+            _set_if_present(
+                self, "pbr_export_naming_pattern", new_preset.get("naming_pattern", "{asset}_{material}{suffix}{udim}")
+            )
             sync_export_maps_from_preset(self, new_preset)
 
 
@@ -117,14 +115,13 @@ def on_export_preset_updated(self: Any, context: Any) -> None:
     with PresetSyncGuard():
         preset = PBRExportPresetManager.get_preset(export_preset_id)
         target_eng = preset.get("target_engine")
-        if target_eng and hasattr(self, "target_engine"):
-            self.target_engine = target_eng
-        if hasattr(self, "pbr_export_texture_strategy"):
-            self.pbr_export_texture_strategy = preset.get("strategy", "SMART_AUTO")
-        if hasattr(self, "pbr_export_bit_depth"):
-            self.pbr_export_bit_depth = str(preset.get("bit_depth", 8))
-        if hasattr(self, "pbr_export_naming_pattern"):
-            self.pbr_export_naming_pattern = preset.get("naming_pattern", "{asset}_{material}{suffix}{udim}")
+        if target_eng:
+            _set_if_present(self, "target_engine", target_eng)
+        _set_if_present(self, "pbr_export_texture_strategy", preset.get("strategy", "SMART_AUTO"))
+        _set_if_present(self, "pbr_export_bit_depth", str(preset.get("bit_depth", 8)))
+        _set_if_present(
+            self, "pbr_export_naming_pattern", preset.get("naming_pattern", "{asset}_{material}{suffix}{udim}")
+        )
         sync_export_maps_from_preset(self, preset)
 
 
@@ -261,29 +258,29 @@ _ASSET_LOD_STATE_CACHE: dict[str, list[dict[str, Any]]] = {}
 _LAST_ACTIVE_ASSET_NAME: str = ""
 
 
+_SERIALIZED_TIER_DEFAULTS: tuple[tuple[str, Any], ...] = (
+    ("name", "LOD"),
+    ("lod_index", 0),
+    ("level_index", 0),
+    ("screen_size_pct", 50.0),
+    ("target_tris_pct", 50.0),
+    ("target_tris", 1000),
+    ("triangle_target", 1000),
+    ("is_impostor", False),
+    ("last_baked_target_pct", -1.0),
+    ("last_baked_screen_pct", -1.0),
+    ("state", "PLANNED"),
+    ("show_details", False),
+)
+
+
 def serialize_asset_lod_state(props: Any, asset_name: str) -> None:
     """Caches customized LOD tier properties for the given asset before switching away."""
     if not props or not hasattr(props, "lods") or not asset_name or asset_name in ("AUTO", "NONE"):
         return
-    tier_list = []
-    for tier in props.lods:
-        tier_list.append(
-            {
-                "name": getattr(tier, "name", "LOD"),
-                "lod_index": getattr(tier, "lod_index", 0),
-                "level_index": getattr(tier, "level_index", 0),
-                "screen_size_pct": getattr(tier, "screen_size_pct", 50.0),
-                "target_tris_pct": getattr(tier, "target_tris_pct", 50.0),
-                "target_tris": getattr(tier, "target_tris", 1000),
-                "triangle_target": getattr(tier, "triangle_target", 1000),
-                "is_impostor": getattr(tier, "is_impostor", False),
-                "last_baked_target_pct": getattr(tier, "last_baked_target_pct", -1.0),
-                "last_baked_screen_pct": getattr(tier, "last_baked_screen_pct", -1.0),
-                "state": getattr(tier, "state", "PLANNED"),
-                "show_details": getattr(tier, "show_details", False),
-            }
-        )
-    _ASSET_LOD_STATE_CACHE[asset_name] = tier_list
+    _ASSET_LOD_STATE_CACHE[asset_name] = [
+        {key: getattr(tier, key, default) for key, default in _SERIALIZED_TIER_DEFAULTS} for tier in props.lods
+    ]
 
 
 def on_active_asset_updated(props: Any, context: Any) -> None:
@@ -489,24 +486,18 @@ def on_engine_import_preset_updated(self: Any, context: Any) -> None:
         return
     preset = EngineImportPresetManager.get_preset(preset_id)
     with PresetSyncGuard():
-        if hasattr(self, "engine_import_geometry"):
-            self.engine_import_geometry = bool(preset.get("import_geometry", True))
-        if hasattr(self, "engine_import_spatial"):
-            self.engine_import_spatial = bool(preset.get("import_spatial", True))
-        if hasattr(self, "engine_import_lights"):
-            self.engine_import_lights = bool(preset.get("import_lights", True))
-        if hasattr(self, "engine_import_cameras"):
-            self.engine_import_cameras = bool(preset.get("import_cameras", True))
-        if hasattr(self, "engine_import_model_target"):
-            self.engine_import_model_target = str(preset.get("model_target", "EXTERIOR_ONLY"))
-        if hasattr(self, "engine_import_use_lod0_suffix"):
-            self.engine_import_use_lod0_suffix = bool(preset.get("use_lod0_suffix", True))
-        if hasattr(self, "engine_import_auto_assign_screen_pct"):
-            self.engine_import_auto_assign_screen_pct = bool(preset.get("auto_assign_screen_pct", True))
-        if hasattr(self, "engine_import_deduplicate_materials"):
-            self.engine_import_deduplicate_materials = bool(preset.get("deduplicate_materials", True))
-        if hasattr(self, "engine_import_reuse_master_rig"):
-            self.engine_import_reuse_master_rig = bool(preset.get("reuse_master_rig", True))
+        for attr, key, default, caster in (
+            ("engine_import_geometry", "import_geometry", True, bool),
+            ("engine_import_spatial", "import_spatial", True, bool),
+            ("engine_import_lights", "import_lights", True, bool),
+            ("engine_import_cameras", "import_cameras", True, bool),
+            ("engine_import_model_target", "model_target", "EXTERIOR_ONLY", str),
+            ("engine_import_use_lod0_suffix", "use_lod0_suffix", True, bool),
+            ("engine_import_auto_assign_screen_pct", "auto_assign_screen_pct", True, bool),
+            ("engine_import_deduplicate_materials", "deduplicate_materials", True, bool),
+            ("engine_import_reuse_master_rig", "reuse_master_rig", True, bool),
+        ):
+            _set_if_present(self, attr, caster(preset.get(key, default)))
 
 
 def on_engine_import_setting_updated(self: Any, _context: Any) -> None:

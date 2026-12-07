@@ -291,6 +291,49 @@ class LODPresetTierItem(PropertyGroup):
     )
 
 
+def _set_if_present(target: Any, attr: str, value: Any) -> None:
+    """Assign ``attr`` on ``target`` only when the RNA or mock attribute exists."""
+    if hasattr(target, attr):
+        setattr(target, attr, value)
+
+
+def _apply_cfg_table(
+    target: Any,
+    cfg: Any,
+    specs: tuple[tuple[str, str, Any, Any], ...],
+) -> None:
+    """Hydrate ``target`` properties from a dict ``cfg`` using ``(attr, key, default, caster)`` tuples."""
+    if not isinstance(cfg, dict):
+        return
+    for attr, key, default, caster in specs:
+        _set_if_present(target, attr, caster(cfg.get(key, default)))
+
+
+_CHUNKING_HYDRATE_SPECS: tuple[tuple[str, str, Any, Any], ...] = (
+    ("enable_spatial_chunking", "enabled", False, bool),
+    ("chunk_cell_size", "cell_size", 32.0, float),
+    ("chunk_split_z", "split_z", False, bool),
+    ("chunk_cell_size_z", "cell_size_z", 32.0, float),
+    ("chunk_partitioning_mode", "partitioning_mode", "UNIFORM_GRID", str),
+    ("adaptive_cluster_target_polys", "adaptive_target_polys", 50000, int),
+    ("enable_hlod", "enable_hlod", True, bool),
+    ("hlod_start_tier", "hlod_start_tier", 2, int),
+)
+
+_CULLING_HYDRATE_SPECS: tuple[tuple[str, str, Any, Any], ...] = (
+    ("enable_occlusion_culling", "occlusion_enabled", True, bool),
+    ("occlusion_lod_start", "occlusion_lod_start", 1, int),
+    ("occlusion_ray_density", "occlusion_ray_density", 16, int),
+    ("occlusion_evaluate_alpha", "occlusion_evaluate_alpha", True, bool),
+    ("enable_slender_culling", "slender_enabled", True, bool),
+)
+
+_PINNING_HYDRATE_SPECS: tuple[tuple[str, str, Any, Any], ...] = (
+    ("pin_uv_seams", "pin_uv_seams", True, bool),
+    ("pin_material_borders", "pin_material_borders", True, bool),
+)
+
+
 def sync_preset_tiers_from_preset(props: Any, preset: dict[str, Any]) -> None:
     """Populates ephemeral LOD preset tiers, chunking, impostor, culling, and pinning from preset under sync guard."""
     if not hasattr(props, "lod_preset_active_tiers"):
@@ -314,84 +357,38 @@ def sync_preset_tiers_from_preset(props: Any, preset: dict[str, Any]) -> None:
         props.lod_preset_active_tier_index = 0
 
         # Hydrate chunking settings
-        chunk_cfg = preset.get("chunking", {})
-        if isinstance(chunk_cfg, dict):
-            if hasattr(props, "enable_spatial_chunking"):
-                props.enable_spatial_chunking = bool(chunk_cfg.get("enabled", False))
-            if hasattr(props, "chunk_cell_size"):
-                props.chunk_cell_size = float(chunk_cfg.get("cell_size", 32.0))
-            if hasattr(props, "chunk_split_z"):
-                props.chunk_split_z = bool(chunk_cfg.get("split_z", False))
-            if hasattr(props, "chunk_cell_size_z"):
-                props.chunk_cell_size_z = float(chunk_cfg.get("cell_size_z", 32.0))
-            if hasattr(props, "chunk_partitioning_mode"):
-                props.chunk_partitioning_mode = str(chunk_cfg.get("partitioning_mode", "UNIFORM_GRID"))
-            if hasattr(props, "adaptive_cluster_target_polys"):
-                props.adaptive_cluster_target_polys = int(chunk_cfg.get("adaptive_target_polys", 50000))
-            if hasattr(props, "enable_hlod"):
-                props.enable_hlod = bool(chunk_cfg.get("enable_hlod", True))
-            if hasattr(props, "hlod_start_tier"):
-                props.hlod_start_tier = int(chunk_cfg.get("hlod_start_tier", 2))
+        _apply_cfg_table(props, preset.get("chunking", {}), _CHUNKING_HYDRATE_SPECS)
 
         # Hydrate impostor settings
         imp_cfg = preset.get("impostor", {})
         if isinstance(imp_cfg, dict):
             mode_val = str(imp_cfg.get("mode", "ORTHO_3_AXES"))
-            if hasattr(props, "enable_impostor_lod"):
-                props.enable_impostor_lod = bool(imp_cfg.get("enabled", False))
-            if hasattr(props, "impostor_mode"):
-                props.impostor_mode = "OCTAHEDRAL_HEMI" if "OCTA" in mode_val else "ORTHO_3_AXES"
-            if hasattr(props, "impostor_render_underside"):
-                raw_under = imp_cfg.get("render_underside")
-                props.impostor_render_underside = (
-                    bool(raw_under) if raw_under is not None else (mode_val == "OCTAHEDRAL_SPHERE")
-                )
-            if hasattr(props, "impostor_grid_size"):
-                raw_grid = imp_cfg.get("grid_size", 8)
-                try:
-                    parsed_grid = 8 if isinstance(raw_grid, bool) else int(raw_grid)
-                except (TypeError, ValueError):
-                    parsed_grid = 8
-                props.impostor_grid_size = max(4, min(32, parsed_grid))
-            if hasattr(props, "impostor_resolution"):
-                props.impostor_resolution = str(imp_cfg.get("resolution", "2048"))
-            if hasattr(props, "impostor_replace_last_lod"):
-                props.impostor_replace_last_lod = bool(imp_cfg.get("replace_last_lod", True))
+            _set_if_present(props, "enable_impostor_lod", bool(imp_cfg.get("enabled", False)))
+            _set_if_present(props, "impostor_mode", "OCTAHEDRAL_HEMI" if "OCTA" in mode_val else "ORTHO_3_AXES")
+            raw_under = imp_cfg.get("render_underside")
+            _set_if_present(
+                props,
+                "impostor_render_underside",
+                bool(raw_under) if raw_under is not None else (mode_val == "OCTAHEDRAL_SPHERE"),
+            )
+            raw_grid = imp_cfg.get("grid_size", 8)
+            try:
+                parsed_grid = 8 if isinstance(raw_grid, bool) else int(raw_grid)
+            except (TypeError, ValueError):
+                parsed_grid = 8
+            _set_if_present(props, "impostor_grid_size", max(4, min(32, parsed_grid)))
+            _set_if_present(props, "impostor_resolution", str(imp_cfg.get("resolution", "2048")))
+            _set_if_present(props, "impostor_replace_last_lod", bool(imp_cfg.get("replace_last_lod", True)))
 
-        # Hydrate culling settings
-        cull_cfg = preset.get("culling", {})
-        if isinstance(cull_cfg, dict):
-            if hasattr(props, "enable_occlusion_culling"):
-                props.enable_occlusion_culling = bool(cull_cfg.get("occlusion_enabled", True))
-            if hasattr(props, "occlusion_lod_start"):
-                props.occlusion_lod_start = int(cull_cfg.get("occlusion_lod_start", 1))
-            if hasattr(props, "occlusion_ray_density"):
-                props.occlusion_ray_density = int(cull_cfg.get("occlusion_ray_density", 16))
-            if hasattr(props, "occlusion_evaluate_alpha"):
-                props.occlusion_evaluate_alpha = bool(cull_cfg.get("occlusion_evaluate_alpha", True))
-            if hasattr(props, "enable_slender_culling"):
-                props.enable_slender_culling = bool(cull_cfg.get("slender_enabled", True))
+        # Hydrate culling & seam pinning settings
+        _apply_cfg_table(props, preset.get("culling", {}), _CULLING_HYDRATE_SPECS)
+        _apply_cfg_table(props, preset.get("pinning", {}), _PINNING_HYDRATE_SPECS)
 
-        # Hydrate seam pinning settings
-        pin_cfg = preset.get("pinning", {})
-        if isinstance(pin_cfg, dict):
-            if hasattr(props, "pin_uv_seams"):
-                props.pin_uv_seams = bool(pin_cfg.get("pin_uv_seams", True))
-            if hasattr(props, "pin_material_borders"):
-                props.pin_material_borders = bool(pin_cfg.get("pin_material_borders", True))
-
-        # Hydrate tau_sse
-        if hasattr(props, "tau_sse"):
-            raw_tau = preset.get("tau_sse_pct", preset.get("tau_sse", 0.08))
-            props.tau_sse = float(raw_tau)
-
-        # Hydrate cull_screen_size_pct
-        if "cull_screen_size_pct" in preset and hasattr(props, "cull_screen_size_pct"):
-            props.cull_screen_size_pct = float(preset["cull_screen_size_pct"])
-
-        # Hydrate consolidate_hierarchy
-        if hasattr(props, "consolidate_hierarchy"):
-            props.consolidate_hierarchy = bool(preset.get("consolidate_hierarchy", False))
+        # Hydrate tau_sse, cull_screen_size_pct, and consolidate_hierarchy
+        _set_if_present(props, "tau_sse", float(preset.get("tau_sse_pct", preset.get("tau_sse", 0.08))))
+        if "cull_screen_size_pct" in preset:
+            _set_if_present(props, "cull_screen_size_pct", float(preset["cull_screen_size_pct"]))
+        _set_if_present(props, "consolidate_hierarchy", bool(preset.get("consolidate_hierarchy", False)))
 
         # Guarantee pristine dirty state at end of hydration
         props.lod_preset_is_dirty = False

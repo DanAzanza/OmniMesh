@@ -33,8 +33,8 @@ HASATTR_RATCHET_BASELINE = 0
 GETATTR_RATCHET_BASELINE = 5
 
 # Monotonic ratchet baseline for defensive hasattr and getattr calls in ui/
-UI_HASATTR_RATCHET_BASELINE = 254
-UI_GETATTR_RATCHET_BASELINE = 725
+UI_HASATTR_RATCHET_BASELINE = 214
+UI_GETATTR_RATCHET_BASELINE = 714
 
 # Monotonic ratchet baseline for log-only (including log-and-exit) exception handlers in core/ and exporters/
 # Raised from 62 to 99 when detection expanded to include log + return/continue/break swallowing.
