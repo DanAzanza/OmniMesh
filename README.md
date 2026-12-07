@@ -10,7 +10,7 @@
 
 **OmniMesh** is a deterministic, file-based 3D mesh optimization and multi-engine package pipeline for **Blender 5.0+**.
 
-It bridges the gap between raw, multi-million-polygon photogrammetry, CAD, sculpted heroes, or kitbash models and ready-to-ship game assets. Instead of running destructive decimation scripts or switching to standalone commercial tools, OmniMesh provides a 4-tab pipeline directly inside Blender targeting **Unreal Engine 5 (5.4+)**, **Unity 6 (6000.x LTS)**, and **Microsoft Flight Simulator 2024**.
+It bridges the gap between raw, high-poly CAD, photogrammetry, and sculpted assets or kitbash models and ready-to-ship game assets. Instead of running destructive decimation scripts or switching to standalone commercial tools, OmniMesh provides a 4-tab pipeline directly inside Blender targeting **Unreal Engine 5 (5.4+)**, **Unity 6 (6000.x LTS)**, and **Microsoft Flight Simulator 2024**.
 
 ---
 
@@ -163,7 +163,7 @@ $$\mathbf{M}_{S \to M_{\text{rest}}} = \mathbf{M}_{M_{\text{rest\_world}}}^{-1} 
 
 OmniMesh provides a reproducible headless benchmark harness (`scripts/run_benchmarks.py`) profiling decimation, planar dissolve, bone weight clamping, and normal reprojection across multi-feature procedural meshes in headless Blender:
 
-### Reproducible Performance Metrics (Blender 5.3.0, Windows x64)
+### Reproducible Performance Metrics (Blender 5.2 LTS, Windows x64)
 
 | Poly Tier | Input Triangles | Planar Dissolve | Bone Weight Clamping | QEM LOD1 (50%) | QEM LOD3 (10%) | Split Normal Reprojection |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
