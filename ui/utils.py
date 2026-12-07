@@ -29,39 +29,86 @@ def is_object_valid(obj: Any) -> bool:
         return False
 
 
+def _get_idprop(obj: Any, key: str, default: Any = None) -> Any:
+    """Safely read an IDProperty from ``obj`` when ``.get`` is callable."""
+    getter = getattr(obj, "get", None)
+    return getter(key, default) if callable(getter) else default
+
+
+def _has_idprop_flag(obj: Any, key: str) -> bool:
+    """Return True when a Blender IDProperty boolean flag on ``obj`` is explicitly True."""
+    return _get_idprop(obj, key, False) is True
+
+
+def _is_collider_or_impostor(obj: Any, *, check_name: bool = True) -> bool:
+    """Return True if ``obj`` is tagged or named as a collider or impostor."""
+    if _has_idprop_flag(obj, "_is_collider") or _has_idprop_flag(obj, "_is_impostor"):
+        return True
+    if check_name:
+        name = str(getattr(obj, "name", ""))
+        return name.startswith("UCX_") or "_Collider_" in name
+    return False
+
+
+def _is_base_render_mesh(obj: Any, *, check_name: bool = True, exclude_lod_suffix: bool = True) -> bool:
+    """Return True if ``obj`` is a valid render MESH excluding colliders, impostors, and optionally _LOD1..10."""
+    if not is_object_valid(obj) or getattr(obj, "type", "") != "MESH":
+        return False
+    if _is_collider_or_impostor(obj, check_name=check_name):
+        return False
+    if exclude_lod_suffix:
+        name = str(getattr(obj, "name", ""))
+        if any(f"_LOD{n}" in name for n in range(1, 11)):
+            return False
+    return True
+
+
+def _get_blend_collections() -> Any | None:
+    """Return ``bpy.data.collections`` when Blender runtime is available."""
+    bdata = getattr(bpy, "data", None) if bpy else None
+    return getattr(bdata, "collections", None) if bdata else None
+
+
+def _get_blend_objects() -> Any | None:
+    """Return ``bpy.data.objects`` when Blender runtime is available."""
+    bdata = getattr(bpy, "data", None) if bpy else None
+    return getattr(bdata, "objects", None) if bdata else None
+
+
+_EXCLUDED_COLLECTION_SUFFIXES = (
+    "_Config",
+    "_Helpers",
+    "_Spatial",
+    "_Lights",
+    "_Cameras",
+    "_Colliders",
+    "_Impostor",
+)
+
+
 def get_selected_mesh_objects(context: Any) -> list[Any]:
     """Retrieve all valid, non-collider, non-impostor, non-helper/config MESH objects from selection or active object."""
     if not context:
         return []
-    objs = context.selected_objects if hasattr(context, "selected_objects") else []
-    if not objs and getattr(context, "active_object", None):
-        objs = [context.active_object]
+    objs = getattr(context, "selected_objects", None) or []
+    active = getattr(context, "active_object", None)
+    if not objs and active:
+        objs = [active]
 
     raw_meshes = []
     for obj in objs:
-        if not is_object_valid(obj):
+        if not _is_base_render_mesh(obj, check_name=True, exclude_lod_suffix=False):
             continue
-        if getattr(obj, "type", "") == "MESH":
-            name = getattr(obj, "name", "")
-            is_col = bool(getattr(obj, "get", lambda *_: False)("_is_collider", False) is True)
-            is_imp = bool(getattr(obj, "get", lambda *_: False)("_is_impostor", False) is True)
-            if is_col or is_imp or name.startswith("UCX_") or "_Collider_" in name:
-                continue
-            # Exclude if belonging to technical/helper collections
-            in_excluded = False
-            if hasattr(obj, "users_collection"):
-                for uc in obj.users_collection:
-                    uc_name = getattr(uc, "name", "")
-                    if any(
-                        uc_name.endswith(sfx)
-                        for sfx in ("_Config", "_Helpers", "_Spatial", "_Lights", "_Cameras", "_Colliders", "_Impostor")
-                    ):
-                        in_excluded = True
-                        break
-            if not in_excluded:
-                raw_meshes.append(obj)
+        # Exclude if belonging to technical/helper collections
+        in_excluded = False
+        for uc in getattr(obj, "users_collection", ()):
+            if str(getattr(uc, "name", "")).endswith(_EXCLUDED_COLLECTION_SUFFIXES):
+                in_excluded = True
+                break
+        if not in_excluded:
+            raw_meshes.append(obj)
 
-    base_meshes = [obj for obj in raw_meshes if not any(f"_LOD{n}" in getattr(obj, "name", "") for n in range(1, 11))]
+    base_meshes = [obj for obj in raw_meshes if not any(f"_LOD{n}" in obj.name for n in range(1, 11))]
     return base_meshes if base_meshes else raw_meshes
 
 
@@ -103,30 +150,30 @@ def get_lod0_mesh_objects(context: Any, base_name: str = "") -> list[Any]:
         base_name = raw_name.split("_LOD")[0].split("_Collider")[0].split("_Impostor")[0]
 
     # 1. Search for asset root collection
+    scene = getattr(context, "scene", None)
+    scene_coll = getattr(scene, "collection", None) if scene else None
+    bdata_colls = _get_blend_collections()
+    bdata_objs = _get_blend_objects()
+
     candidate_coll = None
-    if bpy and hasattr(bpy, "data") and hasattr(bpy.data, "collections") and base_name:
+    if bdata_colls is not None and base_name:
         for c_name in (f"{base_name}_LOD0", base_name):
-            c = bpy.data.collections.get(c_name)
-            if c and getattr(context, "scene", None) and c != getattr(context.scene, "collection", None):
+            c = bdata_colls.get(c_name)
+            if c and (scene is None or c != scene_coll):
                 candidate_coll = c
                 break
 
-    if not candidate_coll and active_obj and hasattr(active_obj, "users_collection"):
-        for c in active_obj.users_collection:
-            if getattr(context, "scene", None) and c == getattr(context.scene, "collection", None):
+    if not candidate_coll and active_obj:
+        for c in getattr(active_obj, "users_collection", ()):
+            if scene is not None and c == scene_coll:
                 continue
-            c_name = getattr(c, "name", "")
-            if any(
-                c_name.endswith(sfx)
-                for sfx in ("_Config", "_Helpers", "_Spatial", "_Lights", "_Cameras", "_Colliders", "_Impostor")
-            ):
+            c_name = str(getattr(c, "name", ""))
+            if c_name.endswith(_EXCLUDED_COLLECTION_SUFFIXES):
                 continue
             root_c_name = c_name
             for n in range(11):
                 root_c_name = root_c_name.split(f"_LOD{n}")[0]
-            root_c = None
-            if bpy and hasattr(bpy, "data") and hasattr(bpy.data, "collections"):
-                root_c = bpy.data.collections.get(root_c_name) or bpy.data.collections.get(f"{root_c_name}_LOD0")
+            root_c = (bdata_colls.get(root_c_name) or bdata_colls.get(f"{root_c_name}_LOD0")) if bdata_colls else None
             if root_c:
                 candidate_coll = root_c
                 break
@@ -134,32 +181,18 @@ def get_lod0_mesh_objects(context: Any, base_name: str = "") -> list[Any]:
                 candidate_coll = c
                 break
 
-    if candidate_coll and hasattr(candidate_coll, "objects"):
-        coll_meshes = []
+    if candidate_coll is not None:
         # Strictly shallow inspection of candidate_coll.objects to prevent pulling in child collections (LOD1..N, Colliders, etc.)
-        for obj in candidate_coll.objects:
-            if not is_object_valid(obj) or getattr(obj, "type", "") != "MESH":
-                continue
-            name = getattr(obj, "name", "")
-            is_col = bool(getattr(obj, "get", lambda *_: False)("_is_collider", False) is True)
-            is_imp = bool(getattr(obj, "get", lambda *_: False)("_is_impostor", False) is True)
-            if is_col or is_imp or name.startswith("UCX_") or "_Collider_" in name:
-                continue
-            if any(f"_LOD{n}" in name for n in range(1, 11)):
-                continue
-            coll_meshes.append(obj)
+        coll_meshes = [obj for obj in getattr(candidate_coll, "objects", ()) if _is_base_render_mesh(obj)]
         if coll_meshes:
             return coll_meshes
 
     # Direct object lookup fallback for headless testing / single object assets
-    if bpy and hasattr(bpy, "data") and hasattr(bpy.data, "objects") and base_name:
+    if bdata_objs is not None and base_name:
         for o_name in (f"{base_name}_LOD0", base_name):
-            o = bpy.data.objects.get(o_name)
-            if o and getattr(o, "type", "") == "MESH" and is_object_valid(o):
-                is_col = bool(getattr(o, "get", lambda *_: False)("_is_collider", False) is True)
-                is_imp = bool(getattr(o, "get", lambda *_: False)("_is_impostor", False) is True)
-                if not is_col and not is_imp:
-                    return [o]
+            o = bdata_objs.get(o_name)
+            if _is_base_render_mesh(o, check_name=False, exclude_lod_suffix=False):
+                return [o]
 
     # 2. Fallback: inspect selected meshes and resolve any _LOD1..10 back to LOD0
     selected_meshes = get_selected_mesh_objects(context)
@@ -167,12 +200,12 @@ def get_lod0_mesh_objects(context: Any, base_name: str = "") -> list[Any]:
         return []
 
     lod0_resolved: list[Any] = []
-    if bpy and hasattr(bpy, "data") and hasattr(bpy.data, "objects"):
+    if bdata_objs is not None:
         for obj in selected_meshes:
-            name = getattr(obj, "name", "")
+            name = str(getattr(obj, "name", ""))
             if any(f"_LOD{n}" in name for n in range(1, 11)):
                 stem = name.split("_LOD")[0]
-                lod0_obj = bpy.data.objects.get(f"{stem}_LOD0") or bpy.data.objects.get(stem)
+                lod0_obj = bdata_objs.get(f"{stem}_LOD0") or bdata_objs.get(stem)
                 if lod0_obj and getattr(lod0_obj, "type", "") == "MESH" and is_object_valid(lod0_obj):
                     lod0_resolved.append(lod0_obj)
                 else:
@@ -319,55 +352,43 @@ def get_available_asset_names(context: Any) -> list[str]:
     3. It contains at least one mesh object directly or in child collections.
     Base name strips trailing '_LOD0'.
     """
-    if not bpy or not hasattr(bpy, "data") or not hasattr(bpy.data, "collections"):
+    bdata_colls = _get_blend_collections()
+    if bdata_colls is None:
         return []
 
     asset_names: set[str] = set()
     scene = getattr(context, "scene", None)
+    scene_coll = getattr(scene, "collection", None) if scene else None
     scene_colls: list[Any] = []
-    if scene and hasattr(scene, "collection") and getattr(scene.collection, "children", None):
-        stack = [scene.collection]
+    if scene_coll is not None and getattr(scene_coll, "children", None):
+        stack = [scene_coll]
         while stack:
             curr = stack.pop()
             for child in getattr(curr, "children", []):
                 scene_colls.append(child)
                 stack.append(child)
 
-    if not scene_colls and bpy and hasattr(bpy, "data") and hasattr(bpy.data, "collections"):
-        scene_colls = list(bpy.data.collections)
+    if not scene_colls:
+        scene_colls = list(bdata_colls)
 
     for coll in scene_colls:
-        c_name = getattr(coll, "name", "")
+        c_name = str(getattr(coll, "name", ""))
         # Ignore derivative / auxiliary collections
         if any(f"_LOD{n}" in c_name for n in range(1, 11)):
             continue
-        if any(
-            c_name.endswith(sfx)
-            for sfx in (
-                "_Colliders",
-                "_Impostor",
-                "_Chunks",
-                "_HLOD",
-                "_Spatial",
-                "_Lights",
-                "_Cameras",
-                "_Config",
-                "_Helpers",
-            )
-        ) or getattr(coll, "get", lambda *_: False)("_omnimesh_role", "") in ("CONFIG", "HELPERS"):
+        if c_name.endswith(_EXCLUDED_COLLECTION_SUFFIXES + ("_Chunks", "_HLOD")) or _get_idprop(
+            coll, "_omnimesh_role", ""
+        ) in ("CONFIG", "HELPERS"):
             continue
-        if getattr(context, "scene", None) and coll == context.scene.collection:
+        if scene is not None and coll == scene_coll:
             continue
         if c_name == "Scene Collection":
             continue
 
         # Check if collection contains any MESH object
         has_mesh = any(
-            getattr(obj, "type", "") == "MESH"
+            _is_base_render_mesh(obj, check_name=False, exclude_lod_suffix=False)
             for obj in getattr(coll, "all_objects", getattr(coll, "objects", []))
-            if is_object_valid(obj)
-            and not getattr(obj, "get", lambda *_: False)("_is_collider", False)
-            and not getattr(obj, "get", lambda *_: False)("_is_impostor", False)
         )
         if has_mesh:
             base_name = c_name[:-5] if c_name.endswith("_LOD0") else c_name
@@ -375,7 +396,7 @@ def get_available_asset_names(context: Any) -> list[str]:
                 asset_names.add(base_name)
 
     # Fallback if only default 'Collection' exists in current scene and has meshes
-    if not asset_names and bpy and hasattr(bpy, "data") and hasattr(bpy.data, "collections"):
+    if not asset_names:
         default_c = next((c for c in scene_colls if getattr(c, "name", "") == "Collection"), None)
         if default_c:
             has_mesh = any(
@@ -485,9 +506,10 @@ def resolve_effective_asset_name(context: Any, props: Any = None) -> str:
 
 def get_asset_collection(context: Any, asset_name: str) -> Any | None:
     """Returns the root LOD0 collection for the given asset name."""
-    if not bpy or not hasattr(bpy, "data") or not hasattr(bpy.data, "collections") or not asset_name:
+    bdata_colls = _get_blend_collections()
+    if bdata_colls is None or not asset_name:
         return None
-    return bpy.data.collections.get(f"{asset_name}_LOD0") or bpy.data.collections.get(asset_name)
+    return bdata_colls.get(f"{asset_name}_LOD0") or bdata_colls.get(asset_name)
 
 
 def get_asset_base_meshes(context: Any, asset_name: str) -> list[Any]:
@@ -498,34 +520,13 @@ def get_asset_base_meshes(context: Any, asset_name: str) -> list[Any]:
             coll_sub = get_asset_collection(context, a_name)
             if coll_sub:
                 for obj in getattr(coll_sub, "objects", []):
-                    if not is_object_valid(obj) or getattr(obj, "type", "") != "MESH":
-                        continue
-                    name = getattr(obj, "name", "")
-                    is_col = bool(getattr(obj, "get", lambda *_: False)("_is_collider", False) is True)
-                    is_imp = bool(getattr(obj, "get", lambda *_: False)("_is_impostor", False) is True)
-                    if is_col or is_imp or name.startswith("UCX_") or "_Collider_" in name:
-                        continue
-                    if any(f"_LOD{n}" in name for n in range(1, 11)):
-                        continue
-                    if obj not in all_meshes:
+                    if _is_base_render_mesh(obj) and obj not in all_meshes:
                         all_meshes.append(obj)
         return all_meshes
 
     coll = get_asset_collection(context, asset_name)
     if coll:
-        meshes = []
-        target_objs = getattr(coll, "objects", [])
-        for obj in target_objs:
-            if not is_object_valid(obj) or getattr(obj, "type", "") != "MESH":
-                continue
-            name = getattr(obj, "name", "")
-            is_col = bool(getattr(obj, "get", lambda *_: False)("_is_collider", False) is True)
-            is_imp = bool(getattr(obj, "get", lambda *_: False)("_is_impostor", False) is True)
-            if is_col or is_imp or name.startswith("UCX_") or "_Collider_" in name:
-                continue
-            if any(f"_LOD{n}" in name for n in range(1, 11)):
-                continue
-            meshes.append(obj)
+        meshes = [obj for obj in getattr(coll, "objects", []) if _is_base_render_mesh(obj)]
         if meshes:
             return meshes
 
@@ -543,21 +544,19 @@ def get_asset_existing_lods(context: Any, asset_name: str) -> dict[int, dict[str
         'is_impostor': bool,
     }
     """
-    if not bpy or not hasattr(bpy, "data") or not hasattr(bpy.data, "collections") or not asset_name:
+    bdata_colls = _get_blend_collections()
+    if bdata_colls is None or not asset_name:
         return {}
 
     existing: dict[int, dict[str, Any]] = {}
 
     # Check LOD0
-    lod0_col = bpy.data.collections.get(f"{asset_name}_LOD0") or bpy.data.collections.get(asset_name)
+    lod0_col = bdata_colls.get(f"{asset_name}_LOD0") or bdata_colls.get(asset_name)
     if lod0_col:
         meshes = [
             obj
             for obj in getattr(lod0_col, "objects", [])
-            if is_object_valid(obj)
-            and getattr(obj, "type", "") == "MESH"
-            and not getattr(obj, "get", lambda *_: False)("_is_collider", False)
-            and not getattr(obj, "get", lambda *_: False)("_is_impostor", False)
+            if _is_base_render_mesh(obj, check_name=False, exclude_lod_suffix=False)
         ]
         t_count = sum(len(getattr(m.data, "polygons", [])) for m in meshes if hasattr(m, "data"))
         existing[0] = {
@@ -569,15 +568,12 @@ def get_asset_existing_lods(context: Any, asset_name: str) -> dict[int, dict[str
 
     # Check LOD1..10
     for n in range(1, 11):
-        tier_col = bpy.data.collections.get(f"{asset_name}_LOD{n}")
+        tier_col = bdata_colls.get(f"{asset_name}_LOD{n}")
         if tier_col:
             meshes = [
                 obj
                 for obj in getattr(tier_col, "objects", [])
-                if is_object_valid(obj)
-                and getattr(obj, "type", "") == "MESH"
-                and not getattr(obj, "get", lambda *_: False)("_is_collider", False)
-                and not getattr(obj, "get", lambda *_: False)("_is_impostor", False)
+                if _is_base_render_mesh(obj, check_name=False, exclude_lod_suffix=False)
             ]
             t_count = sum(len(getattr(m.data, "polygons", [])) for m in meshes if hasattr(m, "data"))
             existing[n] = {
@@ -588,12 +584,12 @@ def get_asset_existing_lods(context: Any, asset_name: str) -> dict[int, dict[str
             }
 
     # Impostor check
-    imp_col = bpy.data.collections.get(f"{asset_name}_LOD_Impostor")
+    imp_col = bdata_colls.get(f"{asset_name}_LOD_Impostor")
     if imp_col:
         meshes = [
             obj
             for obj in getattr(imp_col, "objects", [])
-            if is_object_valid(obj) and getattr(obj, "get", lambda *_: False)("_is_impostor", False)
+            if is_object_valid(obj) and _has_idprop_flag(obj, "_is_impostor")
         ]
         t_count = sum(len(getattr(m.data, "polygons", [])) for m in meshes if hasattr(m, "data"))
         existing[99] = {

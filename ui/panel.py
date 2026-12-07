@@ -314,9 +314,11 @@ def _draw_lod_card(box_lod: Any, tier: Any, idx: int, base_tris: int, base_mats:
 
 
 def _draw_tab_lods(layout: Any, context: Any, props: Any) -> None:
-    if len(getattr(props, "lods", [])) == 0 and hasattr(context, "scene") and hasattr(context.scene, "lod_tool"):
-        if len(getattr(context.scene.lod_tool, "lods", [])) > 0:
-            props = context.scene.lod_tool
+    if len(getattr(props, "lods", [])) == 0:
+        scene = getattr(context, "scene", None)
+        scene_props = getattr(scene, "lod_tool", None)
+        if scene_props is not None and len(getattr(scene_props, "lods", [])) > 0:
+            props = scene_props
 
     _draw_selection_banners(layout, context)
 
@@ -519,26 +521,36 @@ SUBPANEL_CLASSES: tuple[Any, ...] = ()
 PANEL_CLASSES = PRIMARY_PANELS + POPOVER_CLASSES
 
 
-def register_panel() -> None:
-    if not bpy:
-        return
-    reg_panels = {
+def _registered_panel_map() -> dict[str, Any]:
+    """Return currently registered Panel subclasses keyed by class name."""
+    return {
         sub.__name__: sub
         for sub in getattr(bpy.types.Panel, "__subclasses__", list)()
         if getattr(sub, "is_registered", False)
     }
+
+
+def _unregister_panel_class(cls: Any, reg_panels: dict[str, Any]) -> None:
+    """Unregister both stale subclass instances and ``cls`` safely if currently registered."""
+    existing = reg_panels.get(cls.__name__) or getattr(bpy.types, cls.__name__, None)
+    if existing is not None and getattr(existing, "is_registered", False):
+        try:
+            bpy.utils.unregister_class(existing)
+        except Exception as exc:
+            logger.debug("Safe unregister skipped %s: %s", cls.__name__, exc)
+    if getattr(cls, "is_registered", False):
+        try:
+            bpy.utils.unregister_class(cls)
+        except Exception as exc:
+            logger.debug("Self unregister skipped %s: %s", cls.__name__, exc)
+
+
+def register_panel() -> None:
+    if not bpy:
+        return
+    reg_panels = _registered_panel_map()
     for cls in PANEL_CLASSES:
-        existing = reg_panels.get(cls.__name__) or getattr(bpy.types, cls.__name__, None)
-        if existing is not None and getattr(existing, "is_registered", False):
-            try:
-                bpy.utils.unregister_class(existing)
-            except Exception as exc:
-                logger.debug("Safe unregister skipped %s: %s", cls.__name__, exc)
-        if getattr(cls, "is_registered", False):
-            try:
-                bpy.utils.unregister_class(cls)
-            except Exception as exc:
-                logger.debug("Self unregister skipped %s: %s", cls.__name__, exc)
+        _unregister_panel_class(cls, reg_panels)
         try:
             bpy.utils.register_class(cls)
         except Exception as exc:
@@ -548,20 +560,6 @@ def register_panel() -> None:
 def unregister_panel() -> None:
     if not bpy:
         return
-    reg_panels = {
-        sub.__name__: sub
-        for sub in getattr(bpy.types.Panel, "__subclasses__", list)()
-        if getattr(sub, "is_registered", False)
-    }
+    reg_panels = _registered_panel_map()
     for cls in reversed(PANEL_CLASSES):
-        existing = reg_panels.get(cls.__name__) or getattr(bpy.types, cls.__name__, None)
-        if existing is not None and getattr(existing, "is_registered", False):
-            try:
-                bpy.utils.unregister_class(existing)
-            except Exception as exc:
-                logger.debug("Safe unregister skipped %s: %s", cls.__name__, exc)
-        if getattr(cls, "is_registered", False):
-            try:
-                bpy.utils.unregister_class(cls)
-            except Exception as exc:
-                logger.debug("Self unregister skipped %s: %s", cls.__name__, exc)
+        _unregister_panel_class(cls, reg_panels)

@@ -561,3 +561,30 @@ def test_audit_catches_type_ignore_suppressions_in_core_exporters(
     ratchet = violations["type_ignore_ratchet_in_core_exporters"]
     assert len(ratchet) == 1
     assert "# type: ignore suppressions (2) exceed ratchet baseline (0)" in str(ratchet[0][2])
+
+
+def test_audit_catches_ui_hasattr_and_getattr_ratchet_regressions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import scripts.audit_architecture as audit_mod
+
+    monkeypatch.setattr(audit_mod, "UI_HASATTR_RATCHET_BASELINE", 1)
+    monkeypatch.setattr(audit_mod, "UI_GETATTR_RATCHET_BASELINE", 1)
+
+    ui_dir = tmp_path / "ui"
+    ui_dir.mkdir(parents=True, exist_ok=True)
+    (ui_dir / "noisy_ui.py").write_text(
+        "def inspect_props(obj):\n"
+        "    a = hasattr(obj, 'x')\n"
+        "    b = hasattr(obj, 'y')\n"
+        "    c = getattr(obj, 'x', None)\n"
+        "    d = getattr(obj, 'y', None)\n"
+        "    return a, b, c, d\n",
+        encoding="utf-8",
+    )
+
+    violations = scan_repository(tmp_path)
+    assert len(violations["hasattr_ratchet_in_ui"]) == 1
+    assert "UI hasattr references (2) exceed ratchet baseline (1)" in str(violations["hasattr_ratchet_in_ui"][0][2])
+    assert len(violations["getattr_ratchet_in_ui"]) == 1
+    assert "UI getattr references (2) exceed ratchet baseline (1)" in str(violations["getattr_ratchet_in_ui"][0][2])

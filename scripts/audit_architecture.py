@@ -32,6 +32,10 @@ BPY_DATA_RATCHET_BASELINE = 0
 HASATTR_RATCHET_BASELINE = 0
 GETATTR_RATCHET_BASELINE = 5
 
+# Monotonic ratchet baseline for defensive hasattr and getattr calls in ui/
+UI_HASATTR_RATCHET_BASELINE = 254
+UI_GETATTR_RATCHET_BASELINE = 725
+
 # Monotonic ratchet baseline for log-only (including log-and-exit) exception handlers in core/ and exporters/
 # Raised from 62 to 99 when detection expanded to include log + return/continue/break swallowing.
 LOG_ONLY_EXCEPT_RATCHET_BASELINE = 0
@@ -244,6 +248,8 @@ def scan_repository(repo_root: Path | None = None) -> dict[str, list[tuple[objec
         "bpy_data_ratchet_in_core_exporters": [],
         "hasattr_ratchet_in_core_exporters": [],
         "getattr_ratchet_in_core_exporters": [],
+        "hasattr_ratchet_in_ui": [],
+        "getattr_ratchet_in_ui": [],
         "log_only_except_ratchet_in_core_exporters": [],
         "unallowed_log_only_except_in_core_exporters": [],
         "except_pass_ratchet_in_core_exporters": [],
@@ -263,6 +269,8 @@ def scan_repository(repo_root: Path | None = None) -> dict[str, list[tuple[objec
     total_bpy_data_count = 0
     total_hasattr_count = 0
     total_getattr_count = 0
+    total_ui_hasattr_count = 0
+    total_ui_getattr_count = 0
     total_log_only_except_count = 0
     total_except_pass_count = 0
     total_type_ignore_count = 0
@@ -380,6 +388,12 @@ def scan_repository(repo_root: Path | None = None) -> dict[str, list[tuple[objec
                     violations["context_blend_data_leak_in_core"].append(
                         (rel_path, node.lineno, 'getattr(..., "blend_data")')
                     )
+
+            if is_ui and isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                if node.func.id == "hasattr":
+                    total_ui_hasattr_count += 1
+                elif node.func.id == "getattr":
+                    total_ui_getattr_count += 1
 
             # Check for legacy lod_tool.* operator IDs or bpy.ops.lod_tool calls in ui/
             if is_ui and isinstance(node, ast.Assign):
@@ -604,6 +618,18 @@ def scan_repository(repo_root: Path | None = None) -> dict[str, list[tuple[objec
         (total_hasattr_count, HASATTR_RATCHET_BASELINE, "hasattr_ratchet_in_core_exporters", "hasattr references"),
         (total_getattr_count, GETATTR_RATCHET_BASELINE, "getattr_ratchet_in_core_exporters", "getattr references"),
         (
+            total_ui_hasattr_count,
+            UI_HASATTR_RATCHET_BASELINE,
+            "hasattr_ratchet_in_ui",
+            "UI hasattr references",
+        ),
+        (
+            total_ui_getattr_count,
+            UI_GETATTR_RATCHET_BASELINE,
+            "getattr_ratchet_in_ui",
+            "UI getattr references",
+        ),
+        (
             total_log_only_except_count,
             LOG_ONLY_EXCEPT_RATCHET_BASELINE,
             "log_only_except_ratchet_in_core_exporters",
@@ -649,6 +675,8 @@ def main() -> int:
         "bpy_data_ratchet_in_core_exporters",
         "hasattr_ratchet_in_core_exporters",
         "getattr_ratchet_in_core_exporters",
+        "hasattr_ratchet_in_ui",
+        "getattr_ratchet_in_ui",
         "log_only_except_ratchet_in_core_exporters",
         "unallowed_log_only_except_in_core_exporters",
         "except_pass_ratchet_in_core_exporters",
