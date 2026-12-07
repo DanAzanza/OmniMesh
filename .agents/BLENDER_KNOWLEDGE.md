@@ -29,6 +29,7 @@
 * **`bpy.context` Volatility in Headless & Batch Environments**: In headless Blender (`blender -b`) or background workers, `bpy.context` attributes (`view_layer`, `scene`) are frequently `None` when no active viewport exists (see `PROJECT.md` §1.1 for the repository's explicit DI contract).
 * **Copy-on-Write (CoW) Mesh Datablock Safety**: Applying modifiers or `transform_apply` on objects whose mesh datablock has multiple users (`obj.data.users > 1`, e.g. `Alt+D` duplicates) mutates shared geometry across all instances. Always isolate first: `if obj.data.users > 1: obj.data = obj.data.copy()`.
 * **Blender RNA `ReferenceError` on Removed Objects**: Accessing attributes on an unlinked/removed RNA struct raises `ReferenceError: StructRNA of type Object has been removed`. Viewport draw handlers and event listeners must guard with `(ReferenceError, AttributeError)`.
+* **Remaining Empty Slot After `mesh.materials.pop()` (Blender 5.3)**: Popping every material from `mesh.materials` (`len(mesh.materials) == 0`) still leaves `len(obj.material_slots) == 1` with `[None]`. Checks for "no materials" must inspect `len(mesh.materials) == 0` or `all(s.material is None for s in obj.material_slots)` rather than `len(obj.material_slots) == 0`.
 
 ---
 
@@ -105,6 +106,7 @@
   * Octahedral atlas normals render via camera-orbit animation frames in an unlit scene (`neutral = (0.5, 0.5, 1.0)`).
   * At zenith $(0, 0, 1)$, switch the camera tracking up-vector from $(0, 0, 1)$ to $(0, 1, 0)$ when $|\text{Forward}_z| \ge 0.999$ to avoid pole flip singularities.
   * Blender camera forward is $-Z$ in camera space ($Z_{\text{cam}} = -1.0$ for camera-facing surfaces). The Z scale factor in unlit emission normal overrides must be $-0.5$ (`(0.5, -0.5, -0.5)` for DirectX, `(0.5, 0.5, -0.5)` for OpenGL); $+0.5$ yields black normals ($Z \le 0$).
+* **Cycles Unlit Emission Overrides & Alpha Transparency**: Wiring `ShaderNodeEmission` directly to `Material Output.Surface` during unlit Cycles impostor bakes renders alpha/glass materials opaque and hides geometry behind them. Materials with linked `Alpha`, `Alpha < 1`, or `Transmission Weight > 0.1` must be mixed via `ShaderNodeBsdfTransparent` + `ShaderNodeMixShader` alongside `render.film_transparent = True` and elevated `transparent_max_bounces` (e.g. `16`).
 * **Impostor UV & Billboard Shader Traps**:
   * Exclude single-card and octahedral proxy meshes from `bpy.ops.uv.pack_islands()` so normalized $[0, 1]^2$ UVs are not displaced.
   * Per-fragment `Geometry.Incoming` on billboard quads causes perspective fanning across octahedral tile boundaries at close range; compute a uniform view vector `normalize(CamWorldPos - ObjWorldPos)` via `ShaderNodeVectorTransform`.
