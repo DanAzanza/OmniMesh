@@ -78,7 +78,7 @@ def run_live_mcp_pipeline_tests() -> str:
         from core.lod_presets import LODPresetManager
 
         LODPresetManager.load_presets(force_reload=True)
-        props.lod_preset = "unreal_engine_5"
+        props.lod_preset = "standard_4tier"
         props.export_base_name = "Suzanne"
         project_preset_tiers(props, bpy.context, asset_name="Suzanne")
 

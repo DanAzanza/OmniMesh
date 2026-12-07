@@ -69,13 +69,14 @@ class LOD_OT_create_lod_preset(Operator):
     template_type: EnumProperty(
         name="Starter Template",
         items=[
-            ("unreal_engine_5", "Unreal Engine 5", "Standard 4-tier UE5 screen size curve"),
-            ("unity_standard", "Unity (URP / HDRP)", "Standard Unity LOD Group curve"),
-            ("msfs_2024", "MSFS 2024", "Microsoft Flight Simulator 2024 strict LOD curve"),
+            ("standard_4tier", "Standard (4-Tier Balanced)", "Balanced 4-tier screen size curve (100/50/25/12%)"),
+            ("hero_character", "Hero Character / Skeletal", "Conservative 4-tier curve for hero characters"),
+            ("scene_prop", "Scene Prop / Environment", "3-tier curve for environment props"),
             ("mobile_vr", "Mobile / VR (Aggressive)", "Aggressive triangle reduction for mobile & XR"),
+            ("msfs_2024", "MSFS 2024", "Microsoft Flight Simulator 2024 strict LOD curve"),
             ("minimal", "Minimal (Single Tier)", "Single LOD0 starter tier"),
         ],
-        default="unreal_engine_5",
+        default="standard_4tier",
     )
 
     def invoke(self, context: Any, event: Any) -> set[Any]:

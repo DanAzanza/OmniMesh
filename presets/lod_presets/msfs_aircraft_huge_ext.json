@@ -2,7 +2,6 @@
   "schema_type": "omnimesh_lod_preset",
   "name": "MSFS Aircraft (Huge - Exterior)",
   "version": 2,
-  "target_engine": "MSFS_2024",
   "budget_mode": "ABSOLUTE",
   "tiers": [
     {

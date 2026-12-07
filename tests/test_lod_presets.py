@@ -23,8 +23,7 @@ def test_builtin_lod_presets_discovery_and_schema():
     """Verify all shipped JSON presets in presets/lod_presets/ are discovered and pass schema validation."""
     presets = LODPresetManager.load_presets(force_reload=True)
     expected_builtins = {
-        "unreal_engine_5",
-        "unity_standard",
+        "standard_4tier",
         "msfs_2024",
         "msfs_aircraft_huge_ext",
         "msfs_aircraft_big_ext",
@@ -39,6 +38,7 @@ def test_builtin_lod_presets_discovery_and_schema():
         assert pdata.get("name"), f"Preset '{pid}' must have a valid non-empty name."
         assert pdata.get("version", 0) >= 1, f"Preset '{pid}' must have schema version >= 1."
         assert pdata.get("_is_builtin") is True, f"Preset '{pid}' must be marked as built-in."
+        assert "target_engine" not in pdata, f"Preset '{pid}' must remain engine-agnostic without 'target_engine'."
         assert pdata.get("budget_mode") in {"PERCENTAGE", "ABSOLUTE"}, f"Invalid budget_mode in '{pid}'."
         tiers = pdata.get("tiers", [])
         assert len(tiers) >= 2, f"Preset '{pid}' must define at least two LOD tiers."
@@ -137,8 +137,8 @@ def test_duplicate_lod_preset():
         tmp_path = Path(tmp_user_dir)
         with patch.object(LODPresetManager, "get_user_dir", return_value=tmp_path):
             LODPresetManager.load_presets(force_reload=True)
-            new_id = LODPresetManager.duplicate_preset("unreal_engine_5")
-            assert new_id == "unreal_engine_5_skinned_non-nanite_ucx_copy"
+            new_id = LODPresetManager.duplicate_preset("standard_4tier")
+            assert new_id == "standard_4-tier_balanced_copy"
 
             presets = LODPresetManager.load_presets(force_reload=True)
             assert new_id in presets
@@ -267,7 +267,7 @@ def test_lod_preset_create_new_and_rename(tmp_path: Path, monkeypatch: pytest.Mo
 
     # Negative: cannot rename built-in preset
     with pytest.raises(PermissionError, match="Cannot rename built-in factory preset"):
-        LODPresetManager.rename_custom_preset("unreal_engine_5", "Hacked UE5")
+        LODPresetManager.rename_custom_preset("standard_4tier", "Hacked Standard")
 
     # Negative: empty name rejected
     with pytest.raises(ValueError, match="Preset name cannot be empty"):
@@ -359,7 +359,7 @@ def test_delete_custom_preset_raises_on_unlink_error() -> None:
     with tempfile.TemporaryDirectory() as tmp_user_dir:
         tmp_path = Path(tmp_user_dir)
         with patch.object(LODPresetManager, "get_user_dir", return_value=tmp_path):
-            custom_id = LODPresetManager.duplicate_preset("unreal_engine_5", "Locked Preset")
+            custom_id = LODPresetManager.duplicate_preset("standard_4tier", "Locked Preset")
             with (
                 patch.object(Path, "unlink", side_effect=PermissionError("locked")),
                 pytest.raises(OmniMeshError, match="Failed deleting LOD preset"),

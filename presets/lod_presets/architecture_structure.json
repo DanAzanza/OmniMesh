@@ -2,7 +2,6 @@
   "schema_type": "omnimesh_lod_preset",
   "name": "Architecture / Large Structure",
   "version": 2,
-  "target_engine": "UE5",
   "budget_mode": "PERCENTAGE",
   "tau_sse_pct": 0.056,
   "chunking": {

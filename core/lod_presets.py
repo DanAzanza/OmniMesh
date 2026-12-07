@@ -25,7 +25,7 @@ from .pbr_presets import BasePresetManager
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_LOD_PRESET_ID = "unreal_engine_5"
+DEFAULT_LOD_PRESET_ID = "standard_4tier"
 
 
 class LODPresetManager(BasePresetManager):
@@ -189,6 +189,7 @@ class LODPresetManager(BasePresetManager):
 
         validated = dict(data)
         validated.pop("description", None)
+        validated.pop("target_engine", None)
         validated["name"] = name
         validated["budget_mode"] = budget_mode
         validated["tiers"] = valid_tiers
@@ -198,7 +199,6 @@ class LODPresetManager(BasePresetManager):
         validated["pinning"] = validated_pin
         validated["schema_type"] = cls.SCHEMA_TYPE
         validated["version"] = max(3, int(data.get("version", 2)))
-        validated["target_engine"] = str(data.get("target_engine", "UE5"))
         validated["tau_sse"] = validated_tau
         validated["tau_sse_pct"] = validated_tau
         validated["cull_screen_size_pct"] = validated_cull_screen
@@ -212,7 +212,6 @@ class LODPresetManager(BasePresetManager):
             "schema_type": cls.SCHEMA_TYPE,
             "name": clean_name,
             "version": 3,
-            "target_engine": "UE5",
             "budget_mode": "PERCENTAGE",
             "tiers": [
                 {"name": "LOD0", "screen_size_pct": 100.0, "target_tris_pct": 100.0},

@@ -91,7 +91,7 @@ class TestPopoversDeep:
             impostor_resolution="2048",
             impostor_replace_last_lod=True,
             enable_impostor_lod=True,
-            lod_preset="unreal_engine_5",
+            lod_preset="standard_4tier",
             lod_preset_budget_mode="SCREEN_SIZE",
             lod_preset_active_tiers=[],
             lod_preset_active_tier_index=0,

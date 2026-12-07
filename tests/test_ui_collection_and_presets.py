@@ -416,7 +416,7 @@ def test_lods_compact_card_show_details(monkeypatch):
     ctx.scene.lod_tool.ui_active_tab = "LODS"
     ctx.scene.lod_tool.lods = [tier0, tier1]
     ctx.scene.lod_tool.base_triangles = 10000
-    ctx.scene.lod_tool.lod_preset = "unreal_engine_5"
+    ctx.scene.lod_tool.lod_preset = "standard_4tier"
     ctx.scene.lod_tool.tau_sse = 2.0
     ctx.scene.lod_tool.active_asset = ""
     ctx.scene.lod_tool.is_simulator_running = False

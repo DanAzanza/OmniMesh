@@ -24,7 +24,7 @@ def test_callbacks_and_presets_deep() -> None:
     props.pbr_export_texture_strategy = "SMART_AUTO"
     props.pbr_export_bit_depth = "8"
     props.pbr_export_naming_pattern = "{asset}_{material}{suffix}{udim}"
-    props.lod_preset = "unreal_engine_5"
+    props.lod_preset = "standard_4tier"
     props.engine_import_preset = "msfs_2024_aircraft"
 
     # 1. Dynamic enum item getters
@@ -119,7 +119,7 @@ def test_callbacks_asset_state_and_tiers_deep() -> None:
     ctx.scene.camera.data.sensor_fit = "AUTO"
 
     props = ctx.scene.lod_tool
-    props.lod_preset = "unreal_engine_5"
+    props.lod_preset = "standard_4tier"
     props.export_base_name = "HeroAsset"
     props.active_asset = "HeroAsset"
     props.is_simulator_running = False

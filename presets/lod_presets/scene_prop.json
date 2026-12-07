@@ -2,7 +2,6 @@
   "schema_type": "omnimesh_lod_preset",
   "name": "Scene Prop / Environment",
   "version": 2,
-  "target_engine": "UE5",
   "budget_mode": "PERCENTAGE",
   "tau_sse_pct": 0.074,
   "tiers": [

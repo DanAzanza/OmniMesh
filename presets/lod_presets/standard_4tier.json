@@ -1,8 +1,7 @@
 {
   "schema_type": "omnimesh_lod_preset",
-  "name": "Unreal Engine 5 (Skinned / Non-Nanite / UCX)",
-  "version": 2,
-  "target_engine": "UE5",
+  "name": "Standard (4-Tier Balanced)",
+  "version": 3,
   "budget_mode": "PERCENTAGE",
   "tiers": [
     {
