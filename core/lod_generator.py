@@ -514,6 +514,7 @@ def generate_all_lods(
     *,
     blend_data: BlendData,
     impostor_callback: Callable[[bpy.types.Context], object] | None = None,
+    progress_callback: Callable[[int, int], None] | None = None,
 ) -> tuple[bool, str]:
     """Execute the full multi-tier LOD generation pipeline across selected meshes."""
     if not bpy or not context:
@@ -550,9 +551,12 @@ def generate_all_lods(
             )
 
         updated_tier_count = 0
+        total_steps = max(1, len(lods_list))
         valid_tier_collections = [c for c in all_tier_collections if c is not None]
         with LayerCollectionGuard(context.view_layer, valid_tier_collections):
             for i, tier in enumerate(lods_list):
+                if progress_callback is not None:
+                    progress_callback(i, total_steps)
                 if i == 0:
                     tier_tris, tier_mats = _compute_lod0_stats(mesh_objs)
                     tier.actual_tris = tier_tris
@@ -595,6 +599,9 @@ def generate_all_lods(
                     context,
                     blend_data=blend_data,
                 )
+
+        if progress_callback is not None:
+            progress_callback(total_steps, total_steps)
 
         update_lod_summary_metrics(props, lods_list)
         msg = (

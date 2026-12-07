@@ -191,6 +191,15 @@ class LOD_OT_generate_all(Operator):
         bdata = getattr(context, "blend_data", None) or (bpy.data if bpy and hasattr(bpy, "data") else None)
         if bdata is None:
             return {"CANCELLED"}
+        wm = getattr(context, "window_manager", None)
+        has_wm_progress = bool(
+            wm is not None
+            and hasattr(wm, "progress_begin")
+            and hasattr(wm, "progress_update")
+            and hasattr(wm, "progress_end")
+        )
+        if has_wm_progress and wm is not None:
+            wm.progress_begin(0, max(1, len(props.lods)))
         try:
             success, msg = generate_all_lods(
                 context=context,
@@ -201,10 +210,16 @@ class LOD_OT_generate_all(Operator):
                 only_out_of_sync=bool(self.only_out_of_sync),
                 blend_data=bdata,
                 impostor_callback=lambda _ctx: cast("Any", bpy.ops).omnimesh.generate_impostor(),
+                progress_callback=(
+                    (lambda step, _total: wm.progress_update(step)) if (has_wm_progress and wm is not None) else None
+                ),
             )
         except OmniMeshError as exc:
             safe_report(self, {"ERROR"}, str(exc))
             return {"CANCELLED"}
+        finally:
+            if has_wm_progress and wm is not None:
+                wm.progress_end()
 
         if success:
             tag_view3d_redraw(context)
