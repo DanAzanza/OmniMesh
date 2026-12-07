@@ -36,22 +36,24 @@ try:
     from ..core.msfs.cst_parser import MSFSCSTParser
     from ..core.msfs.models import CFGLineRecord, LightPoint
     from ..core.msfs.transforms import (
-        FEET_TO_METERS,
-        METERS_TO_FEET,
         blender_rotation_to_msfs_pbh,
+        blender_to_msfs,
         format_coordinate_float,
         msfs_pbh_to_blender_rotation,
+        msfs_to_blender,
     )
+    from ..core.units import get_parent_world_scale, get_scene_unit_scale
 except (ImportError, ValueError):
     from core.msfs.cst_parser import MSFSCSTParser
     from core.msfs.models import CFGLineRecord, LightPoint
     from core.msfs.transforms import (
-        FEET_TO_METERS,
-        METERS_TO_FEET,
         blender_rotation_to_msfs_pbh,
+        blender_to_msfs,
         format_coordinate_float,
         msfs_pbh_to_blender_rotation,
+        msfs_to_blender,
     )
+    from core.units import get_parent_world_scale, get_scene_unit_scale
 
 logger = logging.getLogger(__name__)
 
@@ -262,12 +264,9 @@ class OMNIMESH_OT_import_msfs_lights(Operator):
             light_obj.rotation_euler = (0.0, 0.0, 0.0)
 
         # 3. Parenting & Placement
+        unit_scale = get_scene_unit_scale(context.scene if context else None)
         coords_ft = light.coords_msfs_rel_ft
-        local_pos_m = (
-            coords_ft[1] * FEET_TO_METERS,  # Lateral -> X
-            coords_ft[0] * FEET_TO_METERS,  # Longitudinal -> Y
-            coords_ft[2] * FEET_TO_METERS,  # Vertical -> Z
-        )
+        local_pos_bu = msfs_to_blender(coords_ft[0], coords_ft[1], coords_ft[2], unit_scale=unit_scale)
 
         parent_node = None
         if light.em_mesh:
@@ -279,7 +278,8 @@ class OMNIMESH_OT_import_msfs_lights(Operator):
         if parent_node and light_obj != parent_node and light_obj.parent != parent_node:
             light_obj.parent = parent_node
 
-        light_obj.location = local_pos_m
+        psx, psy, psz = get_parent_world_scale(light_obj.parent)
+        light_obj.location = (local_pos_bu[0] / psx, local_pos_bu[1] / psy, local_pos_bu[2] / psz)
 
         # 4. Custom Properties for round-trip sync
         light_obj["msfs_id"] = light.point_id
@@ -337,6 +337,7 @@ class OMNIMESH_OT_export_msfs_lights(Operator):
             return {"CANCELLED"}
 
         depsgraph = context.evaluated_depsgraph_get()
+        unit_scale = get_scene_unit_scale(context.scene)
         updated_coords: dict[str, tuple[float, float, float]] = {}
         updated_rotations: dict[str, tuple[float, float, float]] = {}
 
@@ -348,11 +349,14 @@ class OMNIMESH_OT_export_msfs_lights(Operator):
 
             eval_obj = obj.evaluated_get(depsgraph)
 
-            # Local coordinates relative to parent (datum or em_mesh)
-            rel_long = obj.location.y * METERS_TO_FEET
-            rel_lat = obj.location.x * METERS_TO_FEET
-            rel_vert = obj.location.z * METERS_TO_FEET
-            coords_ft = (rel_long, rel_lat, rel_vert)
+            # Local coordinates relative to parent (datum or em_mesh), accounting for parent world scale
+            psx, psy, psz = get_parent_world_scale(obj.parent)
+            coords_ft = blender_to_msfs(
+                obj.location.x * psx,
+                obj.location.y * psy,
+                obj.location.z * psz,
+                unit_scale=unit_scale,
+            )
 
             # Check rotation if spot light
             rot_pbh = (0.0, 0.0, 0.0)

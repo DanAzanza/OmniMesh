@@ -2,7 +2,7 @@
 """
 MSFS Spatial Configuration Operators for Blender.
 Provides viewport operators for importing, visualizing, and synchronizing
-MSFS 2020 & 2024 aircraft contact points, fuel tanks, and datum points.
+MSFS 2024 aircraft contact points, fuel tanks, and datum points.
 """
 
 from __future__ import annotations
@@ -33,11 +33,13 @@ else:
 try:
     from ..core.msfs.cst_parser import MSFSCSTParser
     from ..core.msfs.models import SpatialPoint
-    from ..core.msfs.transforms import FEET_TO_METERS, METERS_TO_FEET, blender_to_msfs
+    from ..core.msfs.transforms import blender_to_msfs, msfs_to_blender
+    from ..core.units import get_scene_unit_scale, vec_meters_to_bu
 except (ImportError, ValueError):
     from core.msfs.cst_parser import MSFSCSTParser
     from core.msfs.models import SpatialPoint
-    from core.msfs.transforms import FEET_TO_METERS, METERS_TO_FEET, blender_to_msfs
+    from core.msfs.transforms import blender_to_msfs, msfs_to_blender
+    from core.units import get_scene_unit_scale, vec_meters_to_bu
 
 logger = logging.getLogger(__name__)
 
@@ -131,13 +133,16 @@ class OMNIMESH_OT_import_msfs_spatial(Operator):
             self.report({"ERROR"}, "Failed to access spatial collection.")
             return {"CANCELLED"}
 
+        unit_scale = get_scene_unit_scale(context.scene)
+
         # 1. Root Datum Empty (Placed in World Space)
         datum_coords_m = config.points[0].coords_blender_m if config.points else (0.0, 0.0, 0.0)
+        datum_coords_bu = vec_meters_to_bu(datum_coords_m, unit_scale)
         datum_empty = self._ensure_empty(
             col=col,
             point_id=DATUM_POINT_ID,
             name="Datum",
-            local_pos_m=datum_coords_m,
+            local_pos_m=datum_coords_bu,
             display_type="PLAIN_AXES",
             display_size=0.5,
             point=config.points[0] if config.points else None,
@@ -180,13 +185,9 @@ class OMNIMESH_OT_import_msfs_spatial(Operator):
             else:
                 empty_name = f"{point.name_tag or point.key}"
 
-            # Compute parent-local coordinates (relative to datum in meters)
+            # Compute parent-local coordinates (relative to datum in scene Blender units)
             rel_ft = point.coords_msfs_rel_ft
-            local_pos_m = (
-                rel_ft[1] * FEET_TO_METERS,  # Lateral -> X
-                rel_ft[0] * FEET_TO_METERS,  # Longitudinal -> Y
-                rel_ft[2] * FEET_TO_METERS,  # Vertical -> Z
-            )
+            local_pos_m = msfs_to_blender(rel_ft[0], rel_ft[1], rel_ft[2], unit_scale=unit_scale)
 
             self._ensure_empty(
                 col=col,
@@ -295,6 +296,7 @@ class OMNIMESH_OT_export_msfs_spatial(Operator):
             return {"CANCELLED"}
 
         depsgraph = context.evaluated_depsgraph_get()
+        unit_scale = get_scene_unit_scale(context.scene)
         updated_coords: dict[str, tuple[float, float, float]] = {}
 
         # 1. First locate and evaluate the Datum Empty to determine the active reference datum
@@ -310,10 +312,11 @@ class OMNIMESH_OT_export_msfs_spatial(Operator):
             eval_datum = datum_empty.evaluated_get(depsgraph)
             datum_world = eval_datum.matrix_world.translation
             # Datum in world space maps: X -> Lat, Y -> Long, Z -> Vert in feet
-            active_datum = (
-                datum_world.y * METERS_TO_FEET,
-                datum_world.x * METERS_TO_FEET,
-                datum_world.z * METERS_TO_FEET,
+            active_datum = blender_to_msfs(
+                datum_world.x,
+                datum_world.y,
+                datum_world.z,
+                unit_scale=unit_scale,
             )
             updated_coords[DATUM_POINT_ID] = active_datum
 
@@ -326,8 +329,14 @@ class OMNIMESH_OT_export_msfs_spatial(Operator):
             eval_obj = obj.evaluated_get(depsgraph)
             world_pos = eval_obj.matrix_world.translation
 
-            # Convert Blender world meters back to MSFS feet relative to active datum
-            rel_long, rel_lat, rel_vert = blender_to_msfs(world_pos.x, world_pos.y, world_pos.z, active_datum)
+            # Convert Blender world units back to MSFS feet relative to active datum
+            rel_long, rel_lat, rel_vert = blender_to_msfs(
+                world_pos.x,
+                world_pos.y,
+                world_pos.z,
+                active_datum,
+                unit_scale=unit_scale,
+            )
             updated_coords[point_id] = (rel_long, rel_lat, rel_vert)
 
         if not updated_coords:

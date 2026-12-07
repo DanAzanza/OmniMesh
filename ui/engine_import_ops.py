@@ -55,6 +55,7 @@ try:
     from .utils import get_or_create_engine_import_collection
     from ..core.hierarchy import safe_remove_collection_objects
     from ..core.texture_resolver import PBRTextureResolver
+    from ..core.units import get_scene_unit_scale, is_non_meter_scene
 except (ImportError, ValueError):
     from core.engine_import_presets import (
         DEFAULT_ENGINE_IMPORT_PRESET_ID,
@@ -79,6 +80,7 @@ except (ImportError, ValueError):
     from ui.utils import get_or_create_engine_import_collection
     from core.hierarchy import safe_remove_collection_objects
     from core.texture_resolver import PBRTextureResolver
+    from core.units import get_scene_unit_scale, is_non_meter_scene
 
 logger = logging.getLogger(__name__)
 
@@ -226,6 +228,7 @@ class OMNIMESH_OT_import_engine_project(Operator):
         reuse_rig = getattr(props, "engine_import_reuse_master_rig", preset.get("reuse_master_rig", True))
 
         target_models = self._resolve_target_models(manifest, props, preset)
+        unit_scale = get_scene_unit_scale(getattr(context, "scene", None))
 
         primary_model_name = target_models[0][0] if target_models else "exterior"
         bdata = getattr(context, "blend_data", None) or (getattr(bpy, "data", None) if bpy else None)
@@ -255,6 +258,18 @@ class OMNIMESH_OT_import_engine_project(Operator):
                     is_interior=(not is_exterior),
                     blend_data=bdata,
                 )
+                if is_non_meter_scene(unit_scale) and new_objs:
+                    inv_scale = 1.0 / unit_scale
+                    new_set = set(new_objs)
+                    for obj in new_objs:
+                        if obj.parent is None or obj.parent not in new_set:
+                            obj.location = (
+                                obj.location[0] * inv_scale,
+                                obj.location[1] * inv_scale,
+                                obj.location[2] * inv_scale,
+                            )
+                            obj.scale = (obj.scale[0] * inv_scale, obj.scale[1] * inv_scale, obj.scale[2] * inv_scale)
+                    logger.info("Scaled imported glTF roots by %.4f for scene unit_scale=%.6f", inv_scale, unit_scale)
                 all_imported_objects.extend(new_objs)
                 model_imported_objects.extend(new_objs)
 

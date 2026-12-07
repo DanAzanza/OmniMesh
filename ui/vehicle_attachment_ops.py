@@ -31,21 +31,23 @@ try:
     from ..core.msfs.attachments_cst import MSFSAttachmentsCST
     from ..core.msfs.models import SimAttachmentPoint
     from ..core.msfs.transforms import (
-        FEET_TO_METERS,
-        METERS_TO_FEET,
         blender_empty_rotation_to_msfs_pbh,
+        blender_to_msfs,
         msfs_pbh_to_blender_empty_rotation,
+        msfs_to_blender,
     )
+    from ..core.units import get_parent_world_scale, get_scene_unit_scale
     from .utils import get_or_create_engine_import_collection, resolve_effective_asset_name
 except (ImportError, ValueError):
     from core.msfs.attachments_cst import MSFSAttachmentsCST
     from core.msfs.models import SimAttachmentPoint
     from core.msfs.transforms import (
-        FEET_TO_METERS,
-        METERS_TO_FEET,
         blender_empty_rotation_to_msfs_pbh,
+        blender_to_msfs,
         msfs_pbh_to_blender_empty_rotation,
+        msfs_to_blender,
     )
+    from core.units import get_parent_world_scale, get_scene_unit_scale
     from ui.utils import get_or_create_engine_import_collection, resolve_effective_asset_name
 
 logger = logging.getLogger(__name__)
@@ -138,6 +140,7 @@ def import_msfs_attachments_file(context: Any, cfg_path: str) -> int:
     asset_name = resolve_effective_asset_name(context, props)
     ext_col = get_or_create_attachments_collection(context, asset_name, is_interior=False)
     inte_col = get_or_create_attachments_collection(context, asset_name, is_interior=True)
+    unit_scale = get_scene_unit_scale(getattr(context, "scene", None))
 
     imported_count = 0
     auto_parent = getattr(msfs_cfg, "auto_parent_to_socket", True)
@@ -168,11 +171,7 @@ def import_msfs_attachments_file(context: Any, cfg_path: str) -> int:
         empty.empty_display_size = 0.15
 
         off_ft = att.attach_offset_ft
-        local_pos_m = (
-            off_ft[1] * FEET_TO_METERS,
-            off_ft[0] * FEET_TO_METERS,
-            off_ft[2] * FEET_TO_METERS,
-        )
+        local_pos_m = msfs_to_blender(off_ft[0], off_ft[1], off_ft[2], unit_scale=unit_scale)
         pbh = att.attach_pbh_deg
         local_rot_rad = msfs_pbh_to_blender_empty_rotation(pbh[0], pbh[1], pbh[2])
 
@@ -186,7 +185,8 @@ def import_msfs_attachments_file(context: Any, cfg_path: str) -> int:
                 empty.parent_type = "BONE"
                 empty.parent_bone = parent_bone
 
-        empty.location = local_pos_m
+        psx, psy, psz = get_parent_world_scale(empty.parent)
+        empty.location = (local_pos_m[0] / psx, local_pos_m[1] / psy, local_pos_m[2] / psz)
         empty.rotation_euler = local_rot_rad
         if abs(att.attach_scale - 1.0) > 1e-4:
             empty.scale = (att.attach_scale, att.attach_scale, att.attach_scale)
@@ -319,6 +319,7 @@ class OMNIMESH_OT_export_msfs_attachments(Operator):
             except Exception as exc:
                 logger.debug("View layer update skipped: %s", exc)
         depsgraph = context.evaluated_depsgraph_get()
+        unit_scale = get_scene_unit_scale(getattr(context, "scene", None))
         updated_points: dict[str, tuple[float, float, float]] = {}
         updated_rotations: dict[str, tuple[float, float, float]] = {}
         synthesized_attachments: list[SimAttachmentPoint] = []
@@ -338,10 +339,14 @@ class OMNIMESH_OT_export_msfs_attachments(Operator):
             local_trans = m_local.to_translation()
             local_rot_euler = m_local.to_euler("XYZ")
 
-            # Blender local meters (X=lat, Y=long, Z=vert) -> MSFS feet (long, lat, vert)
-            rel_long_ft = local_trans.y * METERS_TO_FEET
-            rel_lat_ft = local_trans.x * METERS_TO_FEET
-            rel_vert_ft = local_trans.z * METERS_TO_FEET
+            # Blender local units (X=lat, Y=long, Z=vert) scaled by parent world scale -> MSFS feet
+            psx, psy, psz = get_parent_world_scale(obj.parent)
+            rel_long_ft, rel_lat_ft, rel_vert_ft = blender_to_msfs(
+                local_trans.x * psx,
+                local_trans.y * psy,
+                local_trans.z * psz,
+                unit_scale=unit_scale,
+            )
 
             updated_points[point_id] = (rel_long_ft, rel_lat_ft, rel_vert_ft)
             updated_points[section] = (rel_long_ft, rel_lat_ft, rel_vert_ft)

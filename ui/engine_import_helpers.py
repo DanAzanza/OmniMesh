@@ -21,18 +21,20 @@ else:
 try:
     from ..core.msfs.cst_parser import MSFSCSTParser
     from ..core.msfs.transforms import (
-        FEET_TO_METERS,
         msfs_pbh_to_blender_rotation,
+        msfs_to_blender,
         msfs_zoom_to_blender_focal_length,
     )
+    from ..core.units import get_scene_unit_scale, vec_meters_to_bu
     from .utils import get_or_create_engine_import_collection
 except (ImportError, ValueError):
     from core.msfs.cst_parser import MSFSCSTParser
     from core.msfs.transforms import (
-        FEET_TO_METERS,
         msfs_pbh_to_blender_rotation,
+        msfs_to_blender,
         msfs_zoom_to_blender_focal_length,
     )
+    from core.units import get_scene_unit_scale, vec_meters_to_bu
     from ui.utils import get_or_create_engine_import_collection
 
 logger = logging.getLogger(__name__)
@@ -55,8 +57,9 @@ def import_spatial_points(
         return 0, None
 
     try:
+        unit_scale = get_scene_unit_scale(getattr(context, "scene", None))
         cfg = MSFSCSTParser.parse_file(manifest.flight_model_cfg_path)
-        datum_coords = cfg.points[0].coords_blender_m if cfg.points else (0.0, 0.0, 0.0)
+        datum_coords = vec_meters_to_bu(cfg.points[0].coords_blender_m, unit_scale) if cfg.points else (0.0, 0.0, 0.0)
 
         # Datum Empty (scoped strictly to spatial_col)
         datum_empty = next(
@@ -123,7 +126,10 @@ def import_spatial_points(
                 empty_name = f"Point_{point.key.replace('.', '_')}"
 
             # Ensure unique name or find existing
-            p_empty = next((o for o in spatial_col.objects if o.get("msfs_id") == point.key), None)
+            p_empty = next(
+                (o for o in spatial_col.objects if o.get("msfs_id") in (point.point_id, point.key)),
+                None,
+            )
             if not p_empty:
                 clean_empty_name = re.sub(r"[^\w]", "_", empty_name).strip("_")
                 p_empty = bpy.data.objects.new(clean_empty_name, None)
@@ -131,16 +137,19 @@ def import_spatial_points(
 
             p_empty.empty_display_type = display_type
             p_empty.empty_display_size = display_size
-            p_empty["msfs_id"] = point.key
+            p_empty["msfs_id"] = point.point_id
+            p_empty["msfs_section"] = point.section
+            p_empty["msfs_key"] = point.key
             p_empty["msfs_type"] = point.point_type
             p_empty["msfs_class"] = point.point_class
             p_empty["msfs_tag"] = point.name_tag
 
             p_empty.parent = datum_empty
-            p_empty.location = (
-                point.coords_msfs_rel_ft[1] * FEET_TO_METERS,
-                point.coords_msfs_rel_ft[0] * FEET_TO_METERS,
-                point.coords_msfs_rel_ft[2] * FEET_TO_METERS,
+            p_empty.location = msfs_to_blender(
+                point.coords_msfs_rel_ft[0],
+                point.coords_msfs_rel_ft[1],
+                point.coords_msfs_rel_ft[2],
+                unit_scale=unit_scale,
             )
             spatial_count += 1
 
@@ -214,6 +223,7 @@ def import_cameras(
         return 0
 
     try:
+        unit_scale = get_scene_unit_scale(getattr(context, "scene", None))
         cam_cfg = MSFSCSTParser.parse_cameras_file(manifest.cameras_cfg_path)
         datum = datum_empty or bpy.data.objects.get("Datum") or bpy.data.objects.get("MSFS_Datum")
 
@@ -252,10 +262,11 @@ def import_cameras(
             eye_empty.parent = datum
 
         eye_ft = cam_cfg.eyepoint_ft
-        eye_empty.location = (
-            eye_ft[1] * FEET_TO_METERS,
-            eye_ft[0] * FEET_TO_METERS,
-            eye_ft[2] * FEET_TO_METERS,
+        eye_empty.location = msfs_to_blender(
+            eye_ft[0],
+            eye_ft[1],
+            eye_ft[2],
+            unit_scale=unit_scale,
         )
         eye_empty.empty_display_type = "SINGLE_ARROW"
         eye_empty.empty_display_size = 0.3
@@ -294,7 +305,7 @@ def import_cameras(
             cam_obj.rotation_euler = msfs_pbh_to_blender_rotation(p_deg, b_deg, h_deg)
 
             init_x, init_y, init_z = cam.initial_xyz_m
-            offset_m = (init_x, init_z, init_y)
+            offset_m = vec_meters_to_bu((init_x, init_z, init_y), unit_scale)
             if is_vc and eye_empty:
                 cam_obj.parent = eye_empty
                 cam_obj.location = offset_m

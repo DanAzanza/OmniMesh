@@ -2,7 +2,7 @@
 """
 MSFS Camera Configuration Operators for Blender.
 Provides operators for importing, visualizing, aligning, and synchronizing
-MSFS 2020 & 2024 cockpit and external cameras (cameras.cfg).
+MSFS 2024 cockpit and external cameras (cameras.cfg).
 """
 
 from __future__ import annotations
@@ -35,24 +35,26 @@ try:
     from ..core.msfs.cst_parser import MSFSCSTParser
     from ..core.msfs.models import CameraDefinition
     from ..core.msfs.transforms import (
-        FEET_TO_METERS,
-        METERS_TO_FEET,
         blender_focal_length_to_msfs_zoom,
         blender_rotation_to_msfs_pbh,
+        blender_to_msfs,
         msfs_pbh_to_blender_rotation,
+        msfs_to_blender,
         msfs_zoom_to_blender_focal_length,
     )
+    from ..core.units import get_scene_unit_scale, vec_bu_to_meters, vec_meters_to_bu
 except (ImportError, ValueError):
     from core.msfs.cst_parser import MSFSCSTParser
     from core.msfs.models import CameraDefinition
     from core.msfs.transforms import (
-        FEET_TO_METERS,
-        METERS_TO_FEET,
         blender_focal_length_to_msfs_zoom,
         blender_rotation_to_msfs_pbh,
+        blender_to_msfs,
         msfs_pbh_to_blender_rotation,
+        msfs_to_blender,
         msfs_zoom_to_blender_focal_length,
     )
+    from core.units import get_scene_unit_scale, vec_bu_to_meters, vec_meters_to_bu
 
 logger = logging.getLogger(__name__)
 
@@ -164,12 +166,15 @@ class OMNIMESH_OT_import_msfs_cameras(Operator):
                     datum_empty = obj
                     break
 
-        # 2. Setup Eyepoint Marker (in Blender meters relative to datum)
+        unit_scale = get_scene_unit_scale(context.scene)
+
+        # 2. Setup Eyepoint Marker (in scene Blender units relative to datum)
         eyepoint_ft = cam_config.eyepoint_ft
-        eyepoint_local_m = (
-            eyepoint_ft[1] * FEET_TO_METERS,  # Lat -> X
-            eyepoint_ft[0] * FEET_TO_METERS,  # Long -> Y
-            eyepoint_ft[2] * FEET_TO_METERS,  # Vert -> Z
+        eyepoint_local_bu = msfs_to_blender(
+            eyepoint_ft[0],
+            eyepoint_ft[1],
+            eyepoint_ft[2],
+            unit_scale=unit_scale,
         )
 
         eye_empty: Optional[Object] = None
@@ -190,7 +195,7 @@ class OMNIMESH_OT_import_msfs_cameras(Operator):
             self.report({"ERROR"}, "Failed to create Eyepoint empty.")
             return {"CANCELLED"}
 
-        eye_empty.location = eyepoint_local_m
+        eye_empty.location = eyepoint_local_bu
         eye_empty.empty_display_type = "SINGLE_ARROW"
         eye_empty.empty_display_size = 0.3
         eye_empty["msfs_id"] = "VIEWS:eyepoint"
@@ -238,8 +243,8 @@ class OMNIMESH_OT_import_msfs_cameras(Operator):
             # Compute location based on Origin
             # InitialXyz is (Lateral, Vertical, Longitudinal) in METERS
             init_x, init_y, init_z = cam.initial_xyz_m
-            # Blender space: X=Lat, Y=Long, Z=Vert
-            offset_blender_m = (init_x, init_z, init_y)
+            # Blender space: X=Lat, Y=Long, Z=Vert converted into scene Blender units
+            offset_blender_m = vec_meters_to_bu((init_x, init_z, init_y), unit_scale)
 
             if is_vc and eye_empty:
                 # Relative to Eyepoint
@@ -318,6 +323,7 @@ class OMNIMESH_OT_export_msfs_cameras(Operator):
             return {"CANCELLED"}
 
         depsgraph = context.evaluated_depsgraph_get()
+        unit_scale = get_scene_unit_scale(context.scene)
 
         # Check for modified eyepoint and datum
         eye_empty: Optional[Object] = None
@@ -337,10 +343,11 @@ class OMNIMESH_OT_export_msfs_cameras(Operator):
         if eye_empty:
             loc = eye_empty.location
             # Blender (X_lat, Y_long, Z_vert) -> MSFS (Long, Lat, Vert) in feet
-            updated_eyepoint_ft = (
-                loc.y * METERS_TO_FEET,
-                loc.x * METERS_TO_FEET,
-                loc.z * METERS_TO_FEET,
+            updated_eyepoint_ft = blender_to_msfs(
+                loc.x,
+                loc.y,
+                loc.z,
+                unit_scale=unit_scale,
             )
 
         updated_cams: dict[str, CameraDefinition] = {}
@@ -367,16 +374,17 @@ class OMNIMESH_OT_export_msfs_cameras(Operator):
             if origin == "Virtual Cockpit" and eye_empty:
                 # Relative to eyepoint
                 mat_rel = eye_empty.matrix_world.inverted() @ eval_obj.matrix_world
-                pos_m = mat_rel.translation
+                pos_bu = mat_rel.translation
             elif datum_empty:
                 # Relative to datum
                 mat_rel = datum_empty.matrix_world.inverted() @ eval_obj.matrix_world
-                pos_m = mat_rel.translation
+                pos_bu = mat_rel.translation
             else:
-                pos_m = eval_obj.matrix_world.translation
+                pos_bu = eval_obj.matrix_world.translation
 
             # Blender (X_lat, Y_long, Z_vert) -> MSFS (Lateral, Vertical, Longitudinal) in METERS
-            initial_xyz_m = (pos_m.x, pos_m.z, pos_m.y)
+            px_m, py_m, pz_m = vec_bu_to_meters((pos_bu.x, pos_bu.y, pos_bu.z), unit_scale)
+            initial_xyz_m = (px_m, pz_m, py_m)
 
             # Find matching definition in config
             match_def: Optional[CameraDefinition] = None
