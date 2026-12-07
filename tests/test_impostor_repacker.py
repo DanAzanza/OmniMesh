@@ -218,7 +218,8 @@ class TestImpostorTextureRepacker:
 
         ue_sources = CanonicalImpostorSources("Ship", str(bc), str(dx), str(orm), source_convention="UE5")
         unity_dir = tmp_path / "to_unity"
-        unity_out = ImpostorTextureRepacker.repack_impostor_textures(ue_sources, str(unity_dir), "UNITY_6")
+        hdrp_preset = PBRExportPresetManager.get_preset("unity_hdrp_maskmap")
+        unity_out = ImpostorTextureRepacker.repack_impostor_textures(ue_sources, str(unity_dir), "UNITY_6", hdrp_preset)
         # Reconstructed OpenGL Green should equal 200 * 257 in 16-bit HDRP preset
         assert png_writer.read_png_direct(unity_out["normal"])[0, 0, 1] == 200 * 257
         assert tuple(png_writer.read_png_direct(unity_out["maskmap"])[0, 0]) == (240 * 257, 210 * 257, 0, 155 * 257)
@@ -240,7 +241,7 @@ class TestImpostorTextureRepacker:
         assert tuple(png_writer.read_png_direct(ue5_out["orm"])[0, 0]) == (210, 100, 240, 255)
 
     def test_helpers_and_negative_missing_source(self, tmp_path: Path) -> None:
-        assert resolve_factory_preset_id_for_engine("UNITY_6") == "unity_hdrp_maskmap"
+        assert resolve_factory_preset_id_for_engine("UNITY_6") == "unity_urp_metallic"
         assert resolve_factory_preset_id_for_engine("MSFS_2024") == "msfs_2024_comp"
         assert resolve_factory_preset_id_for_engine("UNKNOWN") == "standard_pbr_split"
         assert parse_sphere_center("1.5, -2.0, 3.25") == (1.5, -2.0, 3.25)

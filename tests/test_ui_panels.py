@@ -314,7 +314,8 @@ def test_preset_delete_button_disabled_for_factory_presets():
     assert PBRImportPresetManager.is_builtin("unreal_engine_5") is True
     assert PBRImportPresetManager.is_builtin("standard_pbr_split") is True
     assert PBRExportPresetManager.is_builtin("unreal_engine_5") is True
-    assert PBRExportPresetManager.is_builtin("unity_hdrp") is True
+    assert PBRExportPresetManager.is_builtin("unity_urp_metallic") is True
+    assert PBRExportPresetManager.is_builtin("unity_hdrp_maskmap") is True
 
     # 2. Empty or invalid preset ID must safely fall back to is_builtin=True (locked)
     assert PBRImportPresetManager.is_builtin("") is True

@@ -98,7 +98,7 @@ public class OmniMeshPostprocessor : AssetPostprocessor
         {
             importer.textureType = TextureImporterType.NormalMap;
         }
-        else if (lowerPath.Contains("_maskmap") || lowerPath.Contains("_orm") || lowerPath.Contains("_comp"))
+        else if (lowerPath.Contains("_maskmap") || lowerPath.Contains("_metallic") || lowerPath.Contains("_ao") || lowerPath.Contains("_orm") || lowerPath.Contains("_comp"))
         {
             importer.sRGBTexture = false;
         }

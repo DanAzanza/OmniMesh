@@ -46,7 +46,7 @@ logger = logging.getLogger(__name__)
 
 ENGINE_TO_FACTORY_PRESET: dict[str, str] = {
     "UE5": "unreal_engine_5",
-    "UNITY_6": "unity_hdrp_maskmap",
+    "UNITY_6": "unity_urp_metallic",
     "MSFS_2024": "msfs_2024_comp",
 }
 

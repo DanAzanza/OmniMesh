@@ -1,6 +1,6 @@
 {
   "schema_type": "omnimesh_pbr_export",
-  "name": "Unity HDRP (MaskMap)",
+  "name": "Unity MaskMap (HDRP / Custom URP)",
   "version": 2,
   "target_engine": "UNITY_6",
   "strategy": "CONVERT_PNG",

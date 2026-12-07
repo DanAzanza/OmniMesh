@@ -24,7 +24,7 @@ def test_builtin_lod_presets_discovery_and_schema():
     presets = LODPresetManager.load_presets(force_reload=True)
     expected_builtins = {
         "unreal_engine_5",
-        "unity_hdrp",
+        "unity_standard",
         "msfs_2024",
         "msfs_aircraft_huge_ext",
         "msfs_aircraft_big_ext",

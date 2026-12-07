@@ -547,7 +547,13 @@ def test_callbacks_target_engine_and_export_preset_sync(monkeypatch):
         cb.on_target_engine_updated(props, None)
     assert props.pbr_export_preset == "msfs_2024_comp"
 
-    # 3. Switching pbr_export_preset to unity_hdrp_maskmap updates target_engine to UNITY_6
+    # 3. Switching target_engine to UNITY_6 selects unity_urp_metallic by default
+    props.target_engine = "UNITY_6"
+    cb.on_target_engine_updated(props, None)
+    assert props.pbr_export_preset == "unity_urp_metallic"
+
+    # 4. Switching pbr_export_preset to unity_hdrp_maskmap updates target_engine to UNITY_6
+    props.target_engine = "UE5"
     monkeypatch.setattr(cb.PBRExportPresetManager, "set_last_active_preset", MagicMock())
     props.pbr_export_preset = "unity_hdrp_maskmap"
     cb.on_export_preset_updated(props, None)

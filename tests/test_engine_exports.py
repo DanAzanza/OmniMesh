@@ -313,6 +313,8 @@ def test_unity_export_normalizes_lod0_impostor_and_writes_postprocessor(tmp_path
     cs_text = cs_path.read_text(encoding="utf-8")
     assert "class OmniMeshPostprocessor : AssetPostprocessor" in cs_text
     assert "AddComponent<MeshCollider>()" in cs_text
+    for linear_suffix in ("_maskmap", "_metallic", "_ao", "_orm", "_comp"):
+        assert f'lowerPath.Contains("{linear_suffix}")' in cs_text
 
     # Negative: failing FBX export skips writing companion C# helper and restores names
     fail_dir = tmp_path / "unity_fail"

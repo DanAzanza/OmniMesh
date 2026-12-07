@@ -142,7 +142,8 @@ class LOD_OT_create_import_preset(Operator):
             ("standard_pbr_split", "Standard PBR (Split Maps)", "Discrete texture files for each channel"),
             ("unreal_engine_5", "Unreal Engine 5 (Packed ORM)", "Base Color, Packed ORM, and Normal"),
             ("msfs_2024_comp", "MSFS 2024 (Packed COMP)", "Base Color, Packed COMP, and Normal"),
-            ("unity_hdrp_maskmap", "Unity HDRP (MaskMap)", "Base Color, Packed MaskMap, and Normal"),
+            ("unity_urp_metallic", "Unity URP (Metallic Standard)", "Base Color, Metallic+Smoothness, AO, and Normal"),
+            ("unity_hdrp_maskmap", "Unity MaskMap (HDRP / Custom URP)", "Base Color, Packed MaskMap, and Normal"),
             ("minimal", "Minimal (Base Color Only)", "Minimal single-texture starter rule"),
         ],
         default="standard_pbr_split",
@@ -262,7 +263,16 @@ class LOD_OT_create_export_preset(Operator):
         name="Starter Template",
         items=[
             ("unreal_engine_5", "Unreal Engine 5 (Packed ORM)", "UE5 Base Color, Packed ORM, and DirectX Normal"),
-            ("unity_hdrp_maskmap", "Unity HDRP (MaskMap)", "Unity HDRP Base Color, MaskMap, and OpenGL Normal"),
+            (
+                "unity_urp_metallic",
+                "Unity URP (Metallic Standard)",
+                "Unity URP Base Color, Metallic+Smoothness, AO, and OpenGL Normal",
+            ),
+            (
+                "unity_hdrp_maskmap",
+                "Unity MaskMap (HDRP / Custom URP)",
+                "Unity MaskMap Base Color, MaskMap, and OpenGL Normal",
+            ),
             ("msfs_2024_comp", "MSFS 2024 (Packed COMP)", "MSFS 2024 Base Color, COMP, and DirectX Normal"),
             ("standard_pbr_split", "Standard PBR (Split Maps)", "Discrete sRGB/Non-Color export maps"),
             ("minimal", "Minimal (Base Color Only)", "Minimal single-texture export preset"),

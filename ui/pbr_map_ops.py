@@ -189,7 +189,7 @@ MAP_TEMPLATE_DEFINITIONS: dict[str, dict[str, Any]] = {
     },
     "UNITY_MASKMAP": {
         "map_id": "maskmap",
-        "name": "Packed MaskMap (Unity HDRP)",
+        "name": "Packed MaskMap (Unity HDRP / Custom URP)",
         "suffixes": "_MaskMap, _Mask",
         "color_space": "Non-Color",
         "is_normal_map": False,
@@ -255,7 +255,7 @@ TEMPLATE_ITEMS: list[tuple[str, str, str]] = [
     ("OCCLUSION", "Ambient Occlusion", "Ambient occlusion mask"),
     ("ORM", "Packed ORM (R:AO, G:Rough, B:Metal)", "Unreal Engine 5 packed texture format"),
     ("MSFS_COMP", "Packed COMP (MSFS 2024)", "Microsoft Flight Simulator COMP texture format"),
-    ("UNITY_MASKMAP", "Packed MaskMap (Unity HDRP)", "Unity HDRP packed MaskMap format"),
+    ("UNITY_MASKMAP", "Packed MaskMap (Unity HDRP / Custom URP)", "Unity HDRP / Custom URP packed MaskMap format"),
     ("DISPLACEMENT", "Height / Displacement", "Height displacement mask"),
     ("EMISSION", "Emission / Emissive", "Self-illumination color map"),
     ("ALPHA", "Alpha / Opacity", "Cutout or transparency opacity mask"),

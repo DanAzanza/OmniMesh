@@ -1,6 +1,6 @@
 {
   "schema_type": "omnimesh_lod_preset",
-  "name": "Unity 6 HDRP (Standard)",
+  "name": "Unity 6+ (Standard)",
   "version": 2,
   "target_engine": "UNITY_6",
   "budget_mode": "PERCENTAGE",

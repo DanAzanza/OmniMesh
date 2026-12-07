@@ -70,7 +70,7 @@ class LOD_OT_create_lod_preset(Operator):
         name="Starter Template",
         items=[
             ("unreal_engine_5", "Unreal Engine 5", "Standard 4-tier UE5 screen size curve"),
-            ("unity_hdrp", "Unity HDRP / URP", "Standard Unity LOD Group curve"),
+            ("unity_standard", "Unity (URP / HDRP)", "Standard Unity LOD Group curve"),
             ("msfs_2024", "MSFS 2024", "Microsoft Flight Simulator 2024 strict LOD curve"),
             ("mobile_vr", "Mobile / VR (Aggressive)", "Aggressive triangle reduction for mobile & XR"),
             ("minimal", "Minimal (Single Tier)", "Single LOD0 starter tier"),

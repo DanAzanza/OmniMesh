@@ -31,7 +31,7 @@
 | Skeletal Rig Clamping & Bone Pruning | 4/8 bone weight clamping, sum=1.0 guard, distal leaf-bone pruning, shape-key purge | Rigging/retargeting or animation retiming | [`tests/in_blender/test_rigging_pipeline.py`](../tests/in_blender/test_rigging_pipeline.py) |
 | Live Simulator & LOD Preview | 25 Hz viewport distance simulator, virtual distance scrubber, side-by-side layout | Final engine shader/lighting parity preview | [`tests/in_blender/test_simulator_pipeline.py`](../tests/in_blender/test_simulator_pipeline.py) |
 | Export MSFS 2024 | Multi-model glTF 2.0, `ModelInfo` XML (`minSize`), lossless CST `.cfg` sync, COMP textures | `fspackagetool` package compilation / Steam launch | [`tests/test_msfs_package_export.py`](../tests/test_msfs_package_export.py) |
-| Export Unity 6 | FBX `LODGroup` hierarchy, HDRP/URP MaskMap packing, `OmniMeshPostprocessor.cs`, HLSL | Addressables / AssetBundle packaging | [`tests/in_blender/test_engine_export_and_simulator_pipeline.py`](../tests/in_blender/test_engine_export_and_simulator_pipeline.py) |
+| Export Unity 6 | FBX `LODGroup` hierarchy, URP Metallic / HDRP MaskMap packing, `OmniMeshPostprocessor.cs`, HLSL | Addressables / AssetBundle packaging | [`tests/in_blender/test_engine_export_and_simulator_pipeline.py`](../tests/in_blender/test_engine_export_and_simulator_pipeline.py) |
 | Export Unreal Engine 5 | `SM_`/`SK_` FBX, `UCX_` colliders, ORM packing, `{Asset}_ue5_import.py`, HLSL guide | Nanite / PCG / UnrealPak cooking | [`tests/in_blender/test_engine_export_and_simulator_pipeline.py`](../tests/in_blender/test_engine_export_and_simulator_pipeline.py) |
 
 ---

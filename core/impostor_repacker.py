@@ -22,8 +22,8 @@ logger = logging.getLogger(__name__)
 
 _ENGINE_DEFAULT_PRESETS: dict[str, str] = {
     "UE5": "unreal_engine_5",
-    "UNITY": "unity_hdrp_maskmap",
-    "UNITY_6": "unity_hdrp_maskmap",
+    "UNITY": "unity_urp_metallic",
+    "UNITY_6": "unity_urp_metallic",
     "MSFS_2024": "msfs_2024_comp",
 }
 
