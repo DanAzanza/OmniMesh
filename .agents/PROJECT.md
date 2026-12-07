@@ -113,7 +113,7 @@ Repository-specific component scopes required by `AGENTS.md` Section 6:
   * **`Cameras` Subcollection**: Camera empties for pilot/driver eyepoints, instrument inspection zooms, exterior orbit pivots, and chase camera anchors.
   * **`Interaction` Subcollection**: Bounding box and hull empties defining VR/mouse click trigger volumes, grab handles, and switch articulation limits.
 * **Serialization & Geometry Isolation Boundaries**:
-  * **MSFS 2024 Serialization**: Serializes `{AssetName}_Config` into modular XML and CFG specifications (`systems.xml`, `cameras.xml`, `flight_model.cfg`, `attached_objects.cfg`).
+  * **MSFS 2024 Serialization**: `MSFSExporter.export_project_package()` delegates to `exporters/msfs_cfg_export.py` for non-scenery assets to automatically export `{AssetName}_Config` into `{package_root}/config/*.cfg` (`flight_model.cfg`, `systems.cfg`, `cameras.cfg`, `attached_objects.cfg`), supporting both lossless CST roundtrip updates and greenfield synthesis.
   * **Geometry Export Isolation**: Mounting sockets (`ATTACH_POINT_*`) in LOD0 are preserved in exported glTF meshes for attachment rigging, whereas `{AssetName}_Config` empties and attachment instances are filtered out during mesh export.
 
 ---
@@ -132,6 +132,7 @@ Repository-specific component scopes required by `AGENTS.md` Section 6:
 * **Export Visibility & Multi-Scene Isolation**: All exporters must wrap collection/layer visibility restoration and billboard constraint muting in `scoped_export_visibility` (`exporters/base.py`), capture pre-export world transforms prior to constraint muting or billboard rotation resets (see `BLENDER_KNOWLEDGE.md` §6), and pass `use_active_scene=True` to `bpy.ops.export_scene.gltf` (`exporters/msfs_export.py`, per `BLENDER_KNOWLEDGE.md` §1.1).
 * **Multi-LOD Pivot & Origin Parity on Impostors**: All engine LOD parsers require all tiers to share the exact same pivot translation (`(obj.matrix_world.translation - lod0_pivot).length <= 1e-4`). Center impostors in local BMesh space rather than offsetting object location.
 * **MSFS XML `minSize` Lower-Bound Invariance**: In MSFS XML, `<LOD minSize="X">` is the lower-bound exit threshold, whereas OmniMesh `tier.screen_size_pct` is the upper-bound entry threshold. LOD0 is always 100%, and LOD $i$ receives `lod_infos[i - 1].min_size`.
+* **Central Scene Unit Conversion (`core/units.py`)**: All BU ↔ meter/feet transforms, vehicle operators, glTF scale normalization, and non-meter FBX/CFG diagnostics use `core/units.py` (`get_scene_unit_scale`, `get_parent_world_scale`, `bu_to_meters`, `meters_to_bu`) as the single source of truth for `scene.unit_settings.scale_length != 1.0`.
 * **Scene Unit Scale Normalization**: Never assume `1 BU == 1 m`; MSFS operators and CFG/XML serializers must normalize `scene.unit_settings.scale_length` via `core/units.py`, and UE5/Unity FBX exporters must apply `apply_unit_scale=True` with `FBX_SCALE_ALL`.
 * **MSFS 2024 `attached_objects.cfg` CST Serialization Invariants**:
   * `attach_offset` coordinates in `[sim_attachment.N]` are strictly relative to the mounting socket empty (`attach_to_node`), never aircraft datum.
