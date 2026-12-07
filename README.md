@@ -250,3 +250,6 @@ Developed with ❤️ by **Daniel Azanza** ([@DanAzanza](https://github.com/DanA
 ## 📜 License
 
 This project is licensed under the **GNU General Public License v3.0 or later** (`GPL-3.0-or-later`) - see the [LICENSE](LICENSE) file for details.
+
+* **Generated Export Outputs (`CC0-1.0`)**: While the OmniMesh Blender add-on itself is licensed under `GPL-3.0-or-later`, all generated export outputs (exported 3D meshes, textures, HLSL shader templates, and engine import scripts) are dedicated to the public domain under **CC0-1.0** and may be freely used in commercial and proprietary projects without GPL obligations.
+* **Trademarks**: *Blender*, *Unreal Engine*, *Unity*, and *Microsoft Flight Simulator* are trademarks or registered trademarks of their respective owners. OmniMesh is an independent open-source project and is not affiliated with, endorsed by, or sponsored by any of them.

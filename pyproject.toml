@@ -7,7 +7,7 @@ name = "omnimesh"
 version = "0.8.5"
 description = "All-in-One 3D Mesh Optimization, Topology Sanitization, Skeletal Rigging, Real-Time LOD Simulation & Multi-Engine Pipeline"
 readme = "README.md"
-authors = [{ name = "Daniel" }]
+authors = [{ name = "Daniel Azanza" }]
 license = "GPL-3.0-or-later"
 requires-python = ">=3.12"
 dependencies = [
