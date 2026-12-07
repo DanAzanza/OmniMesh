@@ -684,3 +684,16 @@ def test_octahedral_shader_generators_sanitize_injected_newlines() -> None:
     assert "bad\nfile.png" not in guide
     assert "Grid: 1x1" in unity_hlsl
     assert "Grid: 1x1" in unreal_hlsl
+
+
+def test_resolve_export_asset_name_does_not_return_all_sentinel() -> None:
+    """When active_asset is 'ALL', resolve_export_asset_name resolves export_base_name or effective asset."""
+    from types import SimpleNamespace
+    from typing import Any, cast
+
+    from exporters.engine_export import resolve_export_asset_name
+
+    props = SimpleNamespace(active_asset="ALL", export_base_name="Fab_semf4")
+    ctx = SimpleNamespace(scene=SimpleNamespace(lod_tool=props), blend_data=None)
+
+    assert resolve_export_asset_name(cast("Any", ctx), props) == "Fab_semf4"

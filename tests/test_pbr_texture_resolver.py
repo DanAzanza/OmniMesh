@@ -322,6 +322,52 @@ def test_operator_import_pbr_set_error_toast_on_unresolved():
         assert "M_Wing" in args[1]
 
 
+def test_operator_import_pbr_set_reports_populated_slots_when_relinked_is_zero():
+    """Verify summary reports populated materials instead of '0 texture(s) relinked' when empty slots are built."""
+    from ui.pbr_ops import LOD_OT_import_pbr_set
+
+    op = LOD_OT_import_pbr_set()
+    op.report = MagicMock()
+
+    mock_bpy = MagicMock()
+    mock_bpy.data.filepath = "C:/Project/scene.blend"
+
+    mat = MockMaterial("MatID_1", MockNodeTree([]))
+    obj = MagicMock()
+    obj.type = "MESH"
+    slot = MagicMock()
+    slot.name = "MatID_1"
+    slot.material = mat
+    obj.material_slots = [slot]
+
+    context = MagicMock()
+    context.scene.lod_tool.pbr_import_directory = "C:/Textures"
+    context.scene.lod_tool.pbr_import_preset = "standard_pbr_split"
+
+    with (
+        patch("ui.pbr_ops.bpy", mock_bpy),
+        patch("ui.pbr_ops.get_lod0_mesh_objects", return_value=[obj]),
+        patch("os.path.isdir", return_value=True),
+        patch.object(
+            PBRTextureResolver,
+            "resolve_material_textures",
+            return_value=TextureResolutionSummary(total_nodes_checked=0, already_valid=0, relinked=0, unresolved=()),
+        ),
+        patch(
+            "ui.pbr_ops.BatchMaterialSlotMatcher.match_directory_to_slots", return_value={"MatID_1": {"albedo": "x"}}
+        ),
+        patch("ui.pbr_ops.ShaderGraphBuilder.build_pbr_graph", return_value=True),
+    ):
+        res = op.execute(context)
+        assert res == {"FINISHED"}
+
+        op.report.assert_called_once()
+        args, _ = op.report.call_args
+        assert args[0] == {"INFO"}
+        assert "0 texture(s) relinked" not in args[1]
+        assert "1 material(s) populated" in args[1]
+
+
 def test_operator_import_pbr_set_invoke_opens_fileselect():
     """Verify LOD_OT_import_pbr_set.invoke opens the file/directory browser modal dialog."""
     from ui.pbr_ops import LOD_OT_import_pbr_set

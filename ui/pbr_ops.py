@@ -235,9 +235,17 @@ class LOD_OT_import_pbr_set(Operator):
             safe_report(self, {"ERROR"}, err_msg)
             return {"FINISHED"}
 
-        relinked_total = summary.relinked + populated_slots
-        if relinked_total > 0:
+        if summary.relinked > 0 and populated_slots > 0:
+            msg = (
+                f"PBR Import: {summary.relinked} texture(s) relinked and "
+                f"{populated_slots} material(s) populated across {len(unique_materials)} LOD0 material(s)."
+            )
+            safe_report(self, {"INFO"}, msg)
+        elif summary.relinked > 0:
             msg = f"PBR Import: {summary.relinked} texture(s) relinked across {len(unique_materials)} LOD0 material(s)."
+            safe_report(self, {"INFO"}, msg)
+        elif populated_slots > 0:
+            msg = f"PBR Import: {populated_slots} material(s) populated from folder across {len(unique_materials)} LOD0 material(s)."
             safe_report(self, {"INFO"}, msg)
         else:
             msg = f"PBR Import: All {summary.total_nodes_checked} textures verified and valid."

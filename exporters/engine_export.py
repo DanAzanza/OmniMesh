@@ -360,13 +360,13 @@ def resolve_export_asset_name(context: bpy.types.Context | None, props: object =
     if not props_obj and context:
         props_obj = _get_lod_tool_props(context.scene)
     active_asset = props_obj.active_asset if props_obj else None
-    if active_asset and active_asset not in ("AUTO", "NONE"):
+    if active_asset and active_asset not in ("AUTO", "NONE", "ALL"):
         return str(active_asset)
     raw_name = ""
     bdata = context.blend_data if context else None
     if bdata is not None:
         raw_name = resolve_effective_asset_name(context, props_obj, blend_data=bdata)
-    if not raw_name or raw_name in ("AUTO", "NONE", "Asset"):
+    if not raw_name or raw_name in ("AUTO", "NONE", "ALL", "Asset"):
         raw_name = str(props_obj.export_base_name).strip() if props_obj else ""
     return raw_name or "SM_Asset"
 
