@@ -132,12 +132,12 @@ graph LR
 ## 🧠 Deep-Dive Architecture & Core Technologies
 
 ### 1. 📐 Screen-Space Error Bound (SSE)
-Instead of guessing decimation percentages (e.g. "reduce by 50%"), OmniMesh couples tolerances directly to human eye perception and viewport resolution ($H = 1080\text{px}$):
+Instead of guessing decimation percentages (e.g. "reduce by 50%"), OmniMesh derives world-space error bounds from the target on-screen size fraction ($S_{\text{frac}}$) and the screen-height tolerance $\tau_{\text{sse}}$ (in `%` of viewport height, where $H$ cancels out):
 
-$$\delta_{\text{world}} = \frac{2 \cdot \tau_{\text{sse}} \cdot r_{\text{bound}}}{S_{\text{frac}} \cdot H}$$
+$$\delta_{\text{world}} = \frac{2 \cdot (\tau_{\text{sse}} / 100) \cdot r_{\text{bound}}}{S_{\text{frac}}}$$
 
-* **Coupled Tolerances**: Merge distance $\epsilon$, feature dissolution $w_{\text{crit}}$, planar angle $\theta_{\text{limit}}$, and QEM ratio are derived deterministically from the user's Visual Stability threshold $\tau_{\text{sse}}$ (0.2px to 3.0px).
-* **Perceptual Logarithmic Progression**: Automatically generates logarithmic screen-size tiers matching physical camera distance curves.
+* **Coupled Tolerances**: Merge distance $\epsilon$, feature dissolution $w_{\text{crit}}$, planar angle $\theta_{\text{limit}}$, and QEM ratio are derived deterministically from $\tau_{\text{sse}}$ (0.01% to 2.0% of viewport height).
+* **Logarithmic Tier Progression**: Automatically generates geometrically distributed screen-size tiers from 100% down to the cull threshold.
 
 ### 2. 🦴 Skeletal Rigging, GPU Clamping & Bone Pruning
 * **GPU 4/8-Influence Clamping**: Restricts active bone weights per vertex to **4** (glTF/Mobile/Unity) or **8** (Unreal Engine 5) and normalizes $\sum w = 1.0$.

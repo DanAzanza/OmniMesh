@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable
 import logging
 import math
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, cast
 
 from .compat import get_lod_tool
 from .decimator import MeshDecimator
@@ -26,7 +26,7 @@ from .lod_setup import (
 )
 from .material_analyzer import MSFSMaterialAnalyzer, MSFSMaterialKind
 from .materials import MaterialOptimizer
-from .metrics import compute_coupled_tolerances
+from .metrics import CoupledTolerances, compute_coupled_tolerances
 from .modifiers import ModifierManager
 from .normals import NormalManager
 from .occlusion import HardenedOcclusionCuller
@@ -67,7 +67,7 @@ def _sanitize_and_decimate_tier_mesh(
     tier: LODTierProtocol,
     tier_idx: int,
     qem_ratio: float,
-    tolerances: dict[str, Any],
+    tolerances: CoupledTolerances,
     props: LODSettingsProtocol,
     render: bpy.types.RenderSettings,
     radius: float,
@@ -81,8 +81,8 @@ def _sanitize_and_decimate_tier_mesh(
         MeshSanitizer.sanitize_mesh_full(
             bm,
             options=SanitizeOptions(
-                epsilon_merge=tolerances["epsilon_merge"],
-                w_crit=tolerances["w_crit"],
+                epsilon_merge=tolerances.epsilon_merge,
+                w_crit=tolerances.w_crit,
             ),
         )
 
@@ -102,10 +102,10 @@ def _sanitize_and_decimate_tier_mesh(
                 bm,
                 ray_density=int(props.occlusion_ray_density),
                 evaluate_alpha=bool(props.occlusion_evaluate_alpha),
-                delta_world=tolerances["delta_world"],
+                delta_world=tolerances.delta_world,
             )
 
-        MeshDecimator.apply_planar_limited_dissolve(bm, math.radians(tolerances["planar_angle_deg"]))
+        MeshDecimator.apply_planar_limited_dissolve(bm, math.radians(tolerances.planar_angle_deg))
         pinned_verts = MeshDecimator.tag_boundaries_and_uv_seams(
             bm,
             pin_uv_seams=bool(props.pin_uv_seams),
@@ -122,7 +122,7 @@ def _sanitize_and_decimate_tier_mesh(
     )
     MaterialOptimizer.consolidate_micro_materials(
         target_obj,
-        area_crit=tolerances["area_crit"],
+        area_crit=tolerances.area_crit,
         preserve_slot_indexing=bool(props.preserve_slot_indexing),
     )
     return culled_slender_count
@@ -166,7 +166,7 @@ def _process_merged_tier(
     mesh_objs: list[bpy.types.Object],
     armature_obj: bpy.types.Object | None,
     tier_pivot: bpy.types.Object | None,
-    tolerances: dict[str, Any],
+    tolerances: CoupledTolerances,
     props_in: LODSettingsProtocol,
     render_in: bpy.types.RenderSettings | object,
     radius: float,
@@ -205,7 +205,7 @@ def _process_merged_tier(
 
     tier_mesh = cast("bpy.types.Mesh", tier_obj.data)
     target_tris_pct = float(tier.target_tris_pct)
-    qem_ratio = target_tris_pct / 100.0 if target_tris_pct > 0.0 else tolerances["qem_ratio"]
+    qem_ratio = target_tris_pct / 100.0 if target_tris_pct > 0.0 else tolerances.qem_ratio
     culled_slender_count = _sanitize_and_decimate_tier_mesh(
         tier_obj,
         tier_mesh,
@@ -229,7 +229,7 @@ def _process_merged_tier(
                 mesh_objs, ref_merged_name, armature_obj=armature_obj, pivot_obj=tier_pivot, blend_data=bdata
             )
             owned_ref = True
-        NormalManager.reproject_custom_split_normals(tier_obj, target_ref, tolerances["delta_world"], context=context)
+        NormalManager.reproject_custom_split_normals(tier_obj, target_ref, tolerances.delta_world, context=context)
     except (RuntimeError, ValueError, AttributeError) as exc:
         logger.warning(
             "Merged custom split normal reprojection failed for '%s' (LOD%d): %s; attempting single-mesh fallback",
@@ -240,7 +240,7 @@ def _process_merged_tier(
         if mesh_objs:
             try:
                 NormalManager.reproject_custom_split_normals(
-                    tier_obj, mesh_objs[0], tolerances["delta_world"], context=context
+                    tier_obj, mesh_objs[0], tolerances.delta_world, context=context
                 )
             except (RuntimeError, ValueError, AttributeError) as fb_exc:
                 logger.error(
@@ -292,7 +292,7 @@ def _process_unmerged_tier(
     armature_obj: bpy.types.Object | None,
     tier_pivot: bpy.types.Object | None,
     root_pivot: bpy.types.Object | None,
-    tolerances: dict[str, Any],
+    tolerances: CoupledTolerances,
     props_in: LODSettingsProtocol,
     render_in: bpy.types.RenderSettings | object,
     radius: float,
@@ -362,7 +362,7 @@ def _process_unmerged_tier(
             is_decal = MSFSMaterialAnalyzer.is_decal_mesh(source_obj)
 
         target_tris_pct = float(tier.target_tris_pct)
-        qem_ratio = target_tris_pct / 100.0 if target_tris_pct > 0.0 else tolerances["qem_ratio"]
+        qem_ratio = target_tris_pct / 100.0 if target_tris_pct > 0.0 else tolerances.qem_ratio
         if is_decal and bool(props.msfs_preserve_decals):
             qem_ratio = max(qem_ratio, 0.75 if tier_idx <= 2 else 0.5)
 
@@ -379,7 +379,7 @@ def _process_unmerged_tier(
             context,
         )
 
-        NormalManager.reproject_custom_split_normals(lod_obj, source_obj, tolerances["delta_world"], context=context)
+        NormalManager.reproject_custom_split_normals(lod_obj, source_obj, tolerances.delta_world, context=context)
 
         obj_tris, obj_mats = _finalize_tier_armature_and_metrics(
             lod_obj,
@@ -442,7 +442,7 @@ def _dispatch_cloned_tier(
 ) -> bpy.types.Object | None:
     """Selects merged vs. unmerged decimation for a cloned tier and updates tier metrics."""
     s_frac = tier.screen_size_pct / 100.0
-    tolerances = compute_coupled_tolerances(radius, s_frac, float(props.tau_sse), render.resolution_y)
+    tolerances = compute_coupled_tolerances(radius, s_frac, float(props.tau_sse))
     hierarchy_mode = str(props.hierarchy_mode)
     should_merge = tier_idx >= 1 and (
         bool(props.consolidate_hierarchy)

@@ -105,31 +105,29 @@ def test_distance_and_screen_size_clamping():
 def test_screen_space_error_bound():
     radius = 10.0
     s = 0.50
-    tau_sse = 1.0
-    h = 1080
+    tau_sse = 0.1
 
-    delta = compute_screen_space_error_bound(radius, s, tau_sse, h)
-    expected = 20.0 / 540.0
+    delta = compute_screen_space_error_bound(radius, s, tau_sse)
+    expected = (2.0 * (0.1 / 100.0) * 10.0) / 0.50
     assert pytest.approx(delta, rel=1e-4) == expected
 
-    # Edge cases
-    delta_zero_r = compute_screen_space_error_bound(0.0, 0.0, 0.0, 0)
+    # Zero radius / zero screen size clamping
+    delta_zero_r = compute_screen_space_error_bound(0.0, 0.0, 0.08)
     assert delta_zero_r > 0.0
 
 
 def test_coupled_tolerances():
     radius = 10.0
     s = 0.50
-    tau_sse = 1.0
-    h = 1080
+    tau_sse = 0.1
 
-    tol = compute_coupled_tolerances(radius, s, tau_sse, h)
-    assert tol["delta_world"] > 0
-    assert tol["epsilon_merge"] == pytest.approx(tol["delta_world"] / 8.0, rel=1e-4)
-    assert tol["w_crit"] == tol["delta_world"]
-    assert 0.0 < tol["planar_angle_deg"] <= 45.0
-    assert tol["area_crit"] == pytest.approx((math.pi / 4.0) * (tol["delta_world"] ** 2), rel=1e-4)
-    assert 0.0 < tol["qem_ratio"] <= 1.0
+    tol = compute_coupled_tolerances(radius, s, tau_sse)
+    assert tol.delta_world > 0
+    assert tol.epsilon_merge == pytest.approx(tol.delta_world / 8.0, rel=1e-4)
+    assert tol.w_crit == tol.delta_world
+    assert 0.0 < tol.planar_angle_deg <= 45.0
+    assert tol.area_crit == pytest.approx((math.pi / 4.0) * (tol.delta_world**2), rel=1e-4)
+    assert 0.0 < tol.qem_ratio <= 1.0
 
 
 def test_coupled_tolerances_extreme_values():
@@ -137,13 +135,12 @@ def test_coupled_tolerances_extreme_values():
     tol_extreme = compute_coupled_tolerances(
         radius=100.0,
         screen_size_fraction=0.001,
-        tau_sse_pixels=10.0,
-        screen_height_px=240,
+        tau_sse_pct=1.0,
         local_curvature_radius=0.001,
     )
-    assert 0.5 <= tol_extreme["planar_angle_deg"] <= 45.0
-    assert 0.005 <= tol_extreme["qem_ratio"] <= 1.0
-    assert tol_extreme["epsilon_merge"] <= 100.0 * 0.05
+    assert 0.5 <= tol_extreme.planar_angle_deg <= 45.0
+    assert 0.005 <= tol_extreme.qem_ratio <= 1.0
+    assert tol_extreme.epsilon_merge <= 100.0 * 0.05
 
 
 def test_logarithmic_screen_tiers():
@@ -176,3 +173,26 @@ def test_distance_hysteresis_interval():
     # Zero distance test
     d0_in, d0_out = compute_distance_hysteresis_interval(0.0)
     assert d0_in == 0.0 and d0_out == 0.0
+
+
+def test_sse_tau_monotonicity_across_slider_range():
+    """Verify delta_world strictly increases and qem_ratio strictly decreases (until floor) across tau_sse_pct."""
+    tau_values = [0.01, 0.05, 0.08, 0.20, 0.39, 0.40, 0.41, 0.75, 1.0, 1.5, 2.0]
+    deltas = [compute_screen_space_error_bound(1.0, 0.25, tau_sse_pct=t) for t in tau_values]
+    tols = [compute_coupled_tolerances(1.0, 0.25, tau_sse_pct=t) for t in tau_values]
+
+    for i in range(len(tau_values) - 1):
+        assert deltas[i] < deltas[i + 1], f"Non-monotonic delta_world at tau={tau_values[i]} -> {tau_values[i + 1]}"
+        assert tols[i].delta_world < tols[i + 1].delta_world
+        assert tols[i].qem_ratio >= tols[i + 1].qem_ratio
+        if tols[i].qem_ratio > 0.005:
+            assert tols[i].qem_ratio > tols[i + 1].qem_ratio
+
+
+@pytest.mark.parametrize("bad_tau", [0.0, -0.05, float("nan"), float("inf"), float("-inf")])
+def test_sse_rejects_non_positive_or_non_finite_tau(bad_tau):
+    """Verify invalid tau_sse_pct values fail fast with ValueError."""
+    with pytest.raises(ValueError, match="tau_sse_pct"):
+        compute_screen_space_error_bound(1.0, 0.5, tau_sse_pct=bad_tau)
+    with pytest.raises(ValueError, match="tau_sse_pct"):
+        compute_coupled_tolerances(1.0, 0.5, tau_sse_pct=bad_tau)

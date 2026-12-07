@@ -5,6 +5,7 @@ Provides projection solvers, PCA bounding extents, and coupled SSE tolerances.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import math
 from typing import Sequence
 
@@ -98,12 +99,24 @@ def compute_screen_size_from_distance(radius: float, distance: float, vertical_f
     return max(0.0, min(1.0, s))
 
 
+@dataclass(frozen=True, slots=True)
+class CoupledTolerances:
+    """Typed tolerance bundle derived from the Screen-Space Error bound."""
+
+    delta_world: float
+    epsilon_merge: float
+    w_crit: float
+    planar_angle_deg: float
+    area_crit: float
+    qem_ratio: float
+    screen_size_fraction: float
+    tau_sse_pct: float
+
+
 def compute_screen_space_error_bound(
     radius: float,
     screen_size_fraction: float,
     tau_sse_pct: float = 0.08,
-    screen_height_px: int = 1080,
-    tau_sse_pixels: float | None = None,
 ) -> float:
     """
     Computes the maximum allowable world-space error delta_world (in meters)
@@ -113,17 +126,12 @@ def compute_screen_space_error_bound(
     where tau_fraction = tau_sse_pct / 100.0.
     Screen height H cancels out completely, making the bound resolution-independent.
     """
-    if tau_sse_pixels is not None:
-        tau_sse_pct = tau_sse_pixels
+    if not math.isfinite(tau_sse_pct) or tau_sse_pct <= 0.0:
+        raise ValueError("tau_sse_pct must be a finite positive percentage")
 
     s_clamped = max(0.001, min(1.0, screen_size_fraction))
     r = max(1e-4, radius)
-
-    # Legacy compatibility: if tau_sse_pct >= 0.4, interpret as raw pixel count at 1080p
-    if tau_sse_pct >= 0.4 and screen_height_px > 0:
-        tau_frac = tau_sse_pct / float(screen_height_px)
-    else:
-        tau_frac = max(0.0001, tau_sse_pct / 100.0)
+    tau_frac = tau_sse_pct / 100.0
 
     return (2.0 * tau_frac * r) / s_clamped
 
@@ -132,18 +140,14 @@ def compute_coupled_tolerances(
     radius: float,
     screen_size_fraction: float,
     tau_sse_pct: float = 0.08,
-    screen_height_px: int = 1080,
     local_curvature_radius: float = 0.1,
-    tau_sse_pixels: float | None = None,
-) -> dict[str, float]:
+) -> CoupledTolerances:
     """
     Derives all decimation and cleanup tolerances from the master Screen-Space Error bound.
     """
-    if tau_sse_pixels is not None:
-        tau_sse_pct = tau_sse_pixels
     s = max(0.001, min(1.0, screen_size_fraction))
     r = max(1e-4, radius)
-    delta_world = compute_screen_space_error_bound(r, s, tau_sse_pct, screen_height_px)
+    delta_world = compute_screen_space_error_bound(r, s, tau_sse_pct)
 
     # 1. Epsilon Merge Distance (clamped between 1µm and 5% of radius)
     epsilon_merge = max(1e-6, min(r * 0.05, delta_world / 8.0))
@@ -161,22 +165,21 @@ def compute_coupled_tolerances(
     # 4. Critical Surface Area for Material Consolidation (m²)
     area_crit = (math.pi / 4.0) * (delta_world**2)
 
-    # 5. Perceptual Power-Law QEM Decimation Ratio
-    # Calibrated against nominal baseline where 0.10% (0.001 fraction) corresponds to nominal 1.0px @ 1080p
-    nominal_pct = 0.10 if tau_sse_pct < 0.4 else 1.0
-    gamma = 1.5 * math.sqrt(max(0.01, tau_sse_pct) / nominal_pct)
+    # 5. Power-Law QEM Decimation Ratio calibrated against nominal 0.10% baseline
+    nominal_pct = 0.10
+    gamma = 1.5 * math.sqrt(tau_sse_pct / nominal_pct)
     qem_ratio = max(0.005, min(1.0, math.pow(s, gamma)))
 
-    return {
-        "delta_world": delta_world,
-        "epsilon_merge": epsilon_merge,
-        "w_crit": w_crit,
-        "planar_angle_deg": planar_angle_clamped,
-        "area_crit": area_crit,
-        "qem_ratio": qem_ratio,
-        "screen_size_fraction": s,
-        "tau_sse": tau_sse_pct,
-    }
+    return CoupledTolerances(
+        delta_world=delta_world,
+        epsilon_merge=epsilon_merge,
+        w_crit=w_crit,
+        planar_angle_deg=planar_angle_clamped,
+        area_crit=area_crit,
+        qem_ratio=qem_ratio,
+        screen_size_fraction=s,
+        tau_sse_pct=tau_sse_pct,
+    )
 
 
 def generate_logarithmic_screen_tiers(num_lods: int, cull_screen_size_pct: float = 0.5) -> list[float]:
