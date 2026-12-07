@@ -1,6 +1,6 @@
 """
 OmniMesh MSFS ModelInfo XML Surgical Merger.
-Provides non-destructive, block-level XML merging for MSFS 2020 / 2024 ModelInfo files.
+Provides non-destructive, block-level XML merging for MSFS 2024 ModelInfo files.
 
 Unlike DOM parsers (e.g. xml.etree.ElementTree) which discard XML comments, strip CDATA,
 and alter RPN script logic (<Code>) inside <CompileBehaviors>, this merger performs

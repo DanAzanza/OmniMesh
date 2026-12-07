@@ -11,6 +11,8 @@ import logging
 import math
 from typing import Optional
 
+from ..units import DEFAULT_UNIT_SCALE, bu_to_meters, meters_to_bu
+
 logger = logging.getLogger(__name__)
 
 FEET_TO_METERS: float = 0.3048
@@ -22,10 +24,11 @@ def msfs_to_blender(
     lat_ft: float,
     vert_ft: float,
     datum_ft: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    unit_scale: float = DEFAULT_UNIT_SCALE,
 ) -> tuple[float, float, float]:
     """
     Transforms MSFS coordinate triplet (Longitudinal, Lateral, Vertical) in feet
-    relative to reference datum into Blender world coordinates (X, Y, Z) in meters.
+    relative to reference datum into Blender world coordinates (X, Y, Z) in Blender units.
 
     MSFS Frame:
         Longitudinal: + Forward, - Aft
@@ -41,26 +44,27 @@ def msfs_to_blender(
     abs_lat = lat_ft + datum_ft[1]
     abs_vert = vert_ft + datum_ft[2]
 
-    blender_x = abs_lat * FEET_TO_METERS
-    blender_y = abs_long * FEET_TO_METERS
-    blender_z = abs_vert * FEET_TO_METERS
+    blender_x = meters_to_bu(abs_lat * FEET_TO_METERS, unit_scale)
+    blender_y = meters_to_bu(abs_long * FEET_TO_METERS, unit_scale)
+    blender_z = meters_to_bu(abs_vert * FEET_TO_METERS, unit_scale)
 
     return (blender_x, blender_y, blender_z)
 
 
 def blender_to_msfs(
-    x_m: float,
-    y_m: float,
-    z_m: float,
+    x_bu: float,
+    y_bu: float,
+    z_bu: float,
     datum_ft: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    unit_scale: float = DEFAULT_UNIT_SCALE,
 ) -> tuple[float, float, float]:
     """
-    Transforms Blender world coordinates (X, Y, Z) in meters into MSFS
+    Transforms Blender world coordinates (X, Y, Z) in Blender units into MSFS
     coordinate triplet (Longitudinal, Lateral, Vertical) in feet relative to datum.
     """
-    abs_lat = x_m * METERS_TO_FEET
-    abs_long = y_m * METERS_TO_FEET
-    abs_vert = z_m * METERS_TO_FEET
+    abs_lat = bu_to_meters(x_bu, unit_scale) * METERS_TO_FEET
+    abs_long = bu_to_meters(y_bu, unit_scale) * METERS_TO_FEET
+    abs_vert = bu_to_meters(z_bu, unit_scale) * METERS_TO_FEET
 
     rel_long = abs_long - datum_ft[0]
     rel_lat = abs_lat - datum_ft[1]

@@ -262,6 +262,9 @@ class MSFSCSTParser:
             raise ValueError("Destination file path must be specified.")
 
         dest_file = os.path.abspath(dest_file)
+        dest_dir = os.path.dirname(dest_file)
+        if dest_dir:
+            os.makedirs(dest_dir, exist_ok=True)
         rotations = updated_rotations or {}
 
         # 1. Pre-flight Snapshot Backup
