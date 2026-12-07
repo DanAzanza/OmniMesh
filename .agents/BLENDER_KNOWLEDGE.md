@@ -64,11 +64,12 @@
 
 * **Rest-Pose Coordinate Inversion & Armature Lock**: Transform bone-parented props into rest-pose local space before joining into a skinned character. During decimation and normal transfer, lock `armature.data.pose_position = 'REST'` and restore afterward.
 * **Quaternion Sign Continuity ($\mathbf{q}_t \cdot \mathbf{q}_{t-1} < 0$)**: Since $\mathbf{q}$ and $-\mathbf{q}$ represent the same 3D orientation, opposite signs between consecutive keyframes cause SLERP/LERP to take the long $360^\circ$ path. Negate $\mathbf{q}_t$ when $\mathbf{q}_t \cdot \mathbf{q}_{t-1} < 0$ prior to baking deform animations.
+* **Slotted Action Channelbag Lookup Trap (Blender 5.2+)**: `strip.channelbag(slot)` can return `None` for some slot handle states even when a channelbag already exists for that slot, causing `strip.channelbags.new(slot=slot)` to fail with `RuntimeError`. Always scan `strip.channelbags` for a matching `.slot` before creating a new channelbag.
 * **Vertex Group Quirks**:
   * **Index Shifting**: `obj.vertex_groups.remove(vg)` shifts subsequent group indices; collect group names first and remove by reference/name.
   * **GPU Weight Singularity Guard**: Stripping micro-weights ($< 0.01$) must never leave $\sum w = 0.0$ (causes NaN shader crashes); fall back to the anchor bone (`1.0`).
   * **`VertexGroup.add()` Signature**: `vg.add(indices, weight, type)` accepts an index list, but `weight` MUST be a single `float`.
-* **Shape Keys & Modifier Application**: In Blender C-API (`modifier.cc`), `bpy.ops.object.modifier_apply` raises `RuntimeError` if the mesh has shape keys. Purge shape keys on derivative LOD meshes before applying modifiers while preserving them on LOD0.
+* **Shape Keys & Modifier Application**: In Blender C-API (`modifier.cc`), `bpy.ops.object.modifier_apply` raises `RuntimeError` if the mesh has shape keys. Purge shape keys on derivative LOD meshes before applying modifiers while preserving them on LOD0. Note that `obj.shape_key_clear()` deletes `mesh_data.shape_keys` directly; calling `bpy.ops.object.shape_key_remove(all=True)` unconditionally afterward fails `poll()` (`RuntimeError`) unless guarded by `if mesh_data.shape_keys is not None`.
 * **BMesh Topological & Indexing Invariants**:
   * **`bm.verts.index_update()`**: Newly created or bisected vertices have `v.index == -1` until `bm.verts.index_update()` is called; omitting it causes `vg.add([v.index ...])` to silently add 0 vertices.
   * **Dissolve Ordering**: `bmesh.ops.dissolve_limit` mutates indices; run planar limited dissolve *before* boundary and UV seam tagging.
