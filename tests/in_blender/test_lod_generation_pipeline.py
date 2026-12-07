@@ -155,6 +155,107 @@ class TestLODGenerationPipeline(unittest.TestCase):
             has_shape_keys = bool(lod2_data.shape_keys and len(lod2_data.shape_keys.key_blocks) > 0)
             self.assertFalse(has_shape_keys, "Shape keys must be purged at LOD2 when purge_shape_keys is True.")
 
+    def test_lod_tier_monotonicity_and_pivot_parity(self) -> None:
+        """Verify generated LOD tiers have monotonically non-increasing triangles and <=1e-4 pivot parity."""
+        with in_blender_sandbox() as scene:
+            if scene is None or bpy is None:
+                return
+            import bmesh
+
+            mesh = bpy.data.meshes.new("SM_MonoSphere_Mesh")
+            bm = bmesh.new()
+            bmesh.ops.create_uvsphere(bm, u_segments=32, v_segments=16, radius=1.5)
+            bm.to_mesh(mesh)
+            bm.free()
+            mesh.update()
+
+            obj = bpy.data.objects.new("SM_MonoSphere", mesh)
+            obj.location = (2.5, -1.5, 0.75)
+            scene.collection.objects.link(obj)
+            obj.select_set(True)
+            bpy.context.view_layer.objects.active = obj
+
+            props: Any = getattr(scene, "lod_tool", None)
+            if props is None:
+                return
+            props.export_base_name = "SM_MonoSphere"
+
+            ops: Any = cast(Any, bpy.ops).omnimesh
+            self.assertEqual(ops.analyze_and_configure(), {"FINISHED"})
+            self.assertEqual(ops.generate_all(), {"FINISHED"})
+
+            lod0_tris = sum(max(0, len(p.vertices) - 2) for p in cast(Any, obj.data).polygons)
+            lod0_pivot = obj.matrix_world.translation.copy()
+            tier_tris = [lod0_tris]
+
+            for tier_idx in range(1, int(props.lod_count)):
+                coll = bpy.data.collections.get(f"SM_MonoSphere_LOD{tier_idx}")
+                self.assertIsNotNone(coll, f"Expected SM_MonoSphere_LOD{tier_idx} collection")
+                if coll is None:
+                    return
+                tier_meshes = [o for o in list(cast(Any, coll.objects)) if o.type == "MESH"]
+                self.assertGreater(len(tier_meshes), 0, f"Expected mesh in LOD{tier_idx}")
+                t_count = sum(sum(max(0, len(p.vertices) - 2) for p in cast(Any, o.data).polygons) for o in tier_meshes)
+                tier_tris.append(t_count)
+                for o in tier_meshes:
+                    delta = (o.matrix_world.translation - lod0_pivot).length
+                    self.assertLessEqual(delta, 1e-4, f"Pivot drift {delta} > 1e-4 on {o.name}")
+
+            for i in range(len(tier_tris) - 1):
+                self.assertGreaterEqual(
+                    tier_tris[i],
+                    tier_tris[i + 1],
+                    f"Non-monotonic LOD triangle count: {tier_tris}",
+                )
+            self.assertLess(tier_tris[-1], tier_tris[0], f"Final LOD did not reduce triangles: {tier_tris}")
+
+    def test_tau_sse_monotonicity_across_former_discontinuity(self) -> None:
+        """Verify higher tau_sse across 0.08 -> 0.45 -> 1.20 yields monotonically non-increasing LOD1 tris."""
+        if not bpy:
+            return
+        import bmesh
+
+        lod1_tris_by_tau: list[int] = []
+        for tau_val in (0.08, 0.45, 1.20):
+            with in_blender_sandbox() as scene:
+                if scene is None:
+                    return
+                mesh = bpy.data.meshes.new("SM_TauSphere_Mesh")
+                bm = bmesh.new()
+                bmesh.ops.create_uvsphere(bm, u_segments=32, v_segments=16, radius=1.0)
+                bm.to_mesh(mesh)
+                bm.free()
+                mesh.update()
+
+                obj = bpy.data.objects.new("SM_TauSphere", mesh)
+                scene.collection.objects.link(obj)
+                obj.select_set(True)
+                bpy.context.view_layer.objects.active = obj
+
+                props: Any = getattr(scene, "lod_tool", None)
+                if props is None:
+                    return
+                props.export_base_name = "SM_TauSphere"
+                props.tau_sse = tau_val
+
+                ops: Any = cast(Any, bpy.ops).omnimesh
+                self.assertEqual(ops.analyze_and_configure(), {"FINISHED"})
+                self.assertEqual(ops.generate_all(), {"FINISHED"})
+
+                lod1_coll = bpy.data.collections.get("SM_TauSphere_LOD1")
+                self.assertIsNotNone(lod1_coll)
+                if lod1_coll is None:
+                    return
+                lod1_tris = sum(
+                    sum(max(0, len(p.vertices) - 2) for p in cast(Any, o.data).polygons)
+                    for o in list(cast(Any, lod1_coll.objects))
+                    if o.type == "MESH"
+                )
+                lod1_tris_by_tau.append(lod1_tris)
+
+        self.assertGreaterEqual(lod1_tris_by_tau[0], lod1_tris_by_tau[1], f"tau 0.08 vs 0.45: {lod1_tris_by_tau}")
+        self.assertGreaterEqual(lod1_tris_by_tau[1], lod1_tris_by_tau[2], f"tau 0.45 vs 1.20: {lod1_tris_by_tau}")
+
 
 if __name__ == "__main__":
     unittest.main()
