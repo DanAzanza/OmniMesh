@@ -1,6 +1,6 @@
 # Contributing to OmniMesh
 
-Thank you for your interest in contributing to **OmniMesh**! OmniMesh is developed and maintained by **Daniel** ([@DanAzanza](https://github.com/DanAzanza)). Bug reports, feature suggestions, documentation enhancements, and pull requests are very welcome.
+Thank you for your interest in contributing to **OmniMesh**! OmniMesh is developed and maintained by **Danial Azanza Hartmann** ([@DanAzanza](https://github.com/DanAzanza)). Bug reports, feature suggestions, documentation enhancements, and pull requests are very welcome.
 
 ---
 

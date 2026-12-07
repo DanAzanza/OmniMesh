@@ -243,7 +243,7 @@ python scripts/build_extension.py
 
 ## 👤 Author & Maintainer
 
-Developed with ❤️ by **Daniel Azanza** ([@DanAzanza](https://github.com/DanAzanza)).
+Developed with ❤️ by **Danial Azanza Hartmann** ([@DanAzanza](https://github.com/DanAzanza)).
 
 ---
 

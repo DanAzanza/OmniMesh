@@ -4,7 +4,7 @@ id = "omnimesh"
 version = "0.8.5"
 name = "OmniMesh"
 tagline = "All-in-One 3D Mesh Optimization, Topology Sanitization, Skeletal Rigging, Real-Time LOD Simulation & Multi-Engine Pipeline"
-maintainer = "Daniel Azanza <https://github.com/DanAzanza>"
+maintainer = "Danial Azanza Hartmann <https://github.com/DanAzanza>"
 type = "add-on"
 
 website = "https://github.com/DanAzanza/OmniMesh"
@@ -15,7 +15,7 @@ license = [
     "SPDX:GPL-3.0-or-later",
 ]
 copyright = [
-    "2026 Daniel Azanza",
+    "2026 Danial Azanza Hartmann",
 ]
 
 [permissions]
