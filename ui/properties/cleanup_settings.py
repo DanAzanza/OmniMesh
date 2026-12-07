@@ -29,7 +29,7 @@ class LODToolCleanupSettingsMixin:
     )
     cleanup_auto_apply_transforms: BoolProperty(
         name="Auto-Apply Scale & Rotation",
-        default=False,
+        default=True,
         description="Apply pending rotation and scale transforms before running mesh cleanup",
     )
     cleanup_apply_modifiers: BoolProperty(

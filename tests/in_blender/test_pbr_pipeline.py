@@ -197,3 +197,48 @@ class TestPBRPipeline(unittest.TestCase):
             # Check open_presets_directory has 'category'
             rna_open = lod_ops.open_presets_directory.get_rna_type()
             self.assertIn("category", rna_open.properties.keys())
+
+    def test_import_pbr_set_populates_single_generic_material_slot(self) -> None:
+        """Verify import_pbr_set populates an empty generic MatID_1 slot from a single PBR folder set."""
+        with in_blender_sandbox() as scene:
+            if scene is None or bpy is None:
+                return
+
+            mesh_objs = create_hierarchy_fixture("SM_FabProp")
+            obj = mesh_objs[0]
+            scene.view_layers[0].objects.active = obj
+            obj.select_set(True)
+
+            mat = bpy.data.materials.new(name="MatID_1")
+            mat.use_nodes = True
+            if mat.node_tree is not None:
+                for node in list(mat.node_tree.nodes):
+                    if node.type == "TEX_IMAGE":
+                        mat.node_tree.nodes.remove(node)
+            obj_data: Any = obj.data
+            obj_data.materials.clear()
+            obj_data.materials.append(mat)
+
+            for fname in (
+                "prop_4K_Basecolor.jpg",
+                "prop_4K_Normal.jpg",
+                "prop_4K_Roughness.jpg",
+                "prop_4K_AO.jpg",
+            ):
+                with open(os.path.join(self.tmpdir, fname), "wb") as f:
+                    f.write(b"\xff\xd8\xff\xd9")
+
+            props: Any = getattr(scene, "lod_tool", None)
+            if props is None:
+                return
+            props.pbr_import_directory = self.tmpdir
+            props.pbr_import_preset = "standard_pbr_split"
+
+            lod_ops: Any = getattr(bpy.ops, "omnimesh", None)
+            if lod_ops is None:
+                self.fail("omnimesh operator category not registered")
+            res = lod_ops.import_pbr_set("EXEC_DEFAULT")
+            self.assertEqual(res, {"FINISHED"})
+
+            tex_nodes = [n for n in mat.node_tree.nodes if n.type == "TEX_IMAGE"] if mat.node_tree else []
+            self.assertGreaterEqual(len(tex_nodes), 3, "Expected Principled BSDF image nodes populated")
