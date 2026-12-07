@@ -19,20 +19,20 @@
 
 | Feature | Essential scope (included) | Out of scope (use specialized tools) | Acceptance tests |
 | :--- | :--- | :--- | :--- |
-| Engine Project Import (MSFS 2024) | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ |
-| PBR Texture Set Import | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ |
-| Mesh Sanitization & Interior/Slender Culling | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ |
-| Material Cleanup | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ |
-| Spatial Chunking & HLOD | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ |
-| Physics Colliders (ACD/UCX) | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ |
-| Billboard & Octahedral Impostors | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ |
-| Interaction Triggers & Vehicle Configurator | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ |
-| Perceptual SSE LOD Generation | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ |
-| Skeletal Rig Clamping & Bone Pruning | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ |
-| Live Simulator & LOD Preview | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ |
-| Export MSFS 2024 | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ |
-| Export Unity 6 | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ |
-| Export Unreal Engine 5 | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ | _TBD (feature polish phase)_ |
+| Engine Project Import (MSFS 2024) | Scan `PackageDefinitions`/`model.cfg`/XML, multi-LOD glTF import, spatial/lights/cameras/attachments | Binary BGL/compiled package decompilation | [`tests/in_blender/test_msfs_pipeline.py`](../tests/in_blender/test_msfs_pipeline.py), [`tests/in_blender/test_msfs_cfg_roundtrip_pipeline.py`](../tests/in_blender/test_msfs_cfg_roundtrip_pipeline.py) |
+| PBR Texture Set Import | Filename/slot matching, sRGB/Non-Color setup, ORM/MaskMap/COMP demux, DX↔GL normal flip | Material authoring, procedural substance synthesis | [`tests/in_blender/test_pbr_pipeline.py`](../tests/in_blender/test_pbr_pipeline.py), [`tests/test_textures.py`](../tests/test_textures.py) |
+| Mesh Sanitization & Interior/Slender Culling | Degenerate/bowtie/loose cleanup, optional transform apply, occlusion & slender culling | Full retopology / quad remeshing | [`tests/in_blender/test_cleanup_pipeline.py`](../tests/in_blender/test_cleanup_pipeline.py), [`tests/in_blender/test_geometry_prep_and_cleanup_ops_pipeline.py`](../tests/in_blender/test_geometry_prep_and_cleanup_ops_pipeline.py) |
+| Material Cleanup | Shader-AST deduplication, orphan node/slot pruning, missing texture relinking | Baking complex multi-UV atlases | [`tests/in_blender/test_material_pipeline.py`](../tests/in_blender/test_material_pipeline.py) |
+| Spatial Chunking & HLOD | 2.5D grid/adaptive partitioning, seam vertex pinning, HLOD merge | Streaming runtime world-partition orchestration | [`tests/in_blender/test_spatial_chunking_pipeline.py`](../tests/in_blender/test_spatial_chunking_pipeline.py), [`tests/in_blender/test_chunk_and_hlod_ops_pipeline.py`](../tests/in_blender/test_chunk_and_hlod_ops_pipeline.py) |
+| Physics Colliders (ACD/UCX) | Convex decomposition & hull budget clamping (`UCX_`) | Cloth/soft-body/ragdoll physics authoring | [`tests/in_blender/test_collision_pipeline.py`](../tests/in_blender/test_collision_pipeline.py) |
+| Billboard & Octahedral Impostors | 8-way & octahedral atlas bake, gutter dilation, GL/DX export repacking | Runtime foliage wind/vertex-shader authoring | [`tests/in_blender/test_impostor_pipeline.py`](../tests/in_blender/test_impostor_pipeline.py), [`tests/in_blender/test_shader_deep_baking_pipeline.py`](../tests/in_blender/test_shader_deep_baking_pipeline.py) |
+| Interaction Triggers & Vehicle Configurator | `{Asset}_Config` spatial/light/camera/attachment empties & vehicle helpers | Flight-dynamics tuning or cockpit logic scripting | [`tests/in_blender/test_msfs_cfg_roundtrip_pipeline.py`](../tests/in_blender/test_msfs_cfg_roundtrip_pipeline.py) |
+| Perceptual SSE LOD Generation | `%`-based SSE bound, coupled tolerances, QEM + custom normal reprojection, monotonic tiers | Cage-based Simplygon/InstaLOD remeshing | [`tests/in_blender/test_lod_generation_pipeline.py`](../tests/in_blender/test_lod_generation_pipeline.py), [`tests/in_blender/test_normals_pipeline.py`](../tests/in_blender/test_normals_pipeline.py) |
+| Skeletal Rig Clamping & Bone Pruning | 4/8 bone weight clamping, sum=1.0 guard, distal leaf-bone pruning, shape-key purge | Rigging/retargeting or animation retiming | [`tests/in_blender/test_rigging_pipeline.py`](../tests/in_blender/test_rigging_pipeline.py) |
+| Live Simulator & LOD Preview | 25 Hz viewport distance simulator, virtual distance scrubber, side-by-side layout | Final engine shader/lighting parity preview | [`tests/in_blender/test_simulator_pipeline.py`](../tests/in_blender/test_simulator_pipeline.py) |
+| Export MSFS 2024 | Multi-model glTF 2.0, `ModelInfo` XML (`minSize`), lossless CST `.cfg` sync, COMP textures | `fspackagetool` package compilation / Steam launch | [`tests/test_msfs_package_export.py`](../tests/test_msfs_package_export.py) |
+| Export Unity 6 | FBX `LODGroup` hierarchy, HDRP/URP MaskMap packing, `OmniMeshPostprocessor.cs`, HLSL | Addressables / AssetBundle packaging | [`tests/in_blender/test_engine_export_and_simulator_pipeline.py`](../tests/in_blender/test_engine_export_and_simulator_pipeline.py) |
+| Export Unreal Engine 5 | `SM_`/`SK_` FBX, `UCX_` colliders, ORM packing, `{Asset}_ue5_import.py`, HLSL guide | Nanite / PCG / UnrealPak cooking | [`tests/in_blender/test_engine_export_and_simulator_pipeline.py`](../tests/in_blender/test_engine_export_and_simulator_pipeline.py) |
 
 ---
 
