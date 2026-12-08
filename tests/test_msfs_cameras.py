@@ -253,3 +253,63 @@ def test_detect_file_format_encodings(tmp_path):
     enc, bom, nl = detect_file_format(str(f_cp1252))
     assert enc == "cp1252"
     assert bom is False
+
+
+def test_serialize_cameras_updates_and_inserts_eyepoint(tmp_path):
+    """Verify updated_eyepoint_ft updates [VIEWS] eyepoint (including zero), inserts missing key, or synthesizes [VIEWS]."""
+    # 1. Existing [VIEWS] eyepoint with inline comment updated to non-zero and then (0, 0, 0)
+    cfg_existing = tmp_path / "existing.cfg"
+    cfg_existing.write_text(
+        "[VERSION]\r\nmajor = 1\r\nminor = 0\r\n\r\n"
+        "[VIEWS]\r\n  eyepoint = 0, 0, 0 ; pilot eye\r\n\r\n"
+        '[CAMERADEFINITION.0]\r\nTitle = "Pilot"\r\n',
+        encoding="utf-8",
+    )
+    parsed_existing = MSFSCSTParser.parse_cameras_file(str(cfg_existing))
+    MSFSCSTParser.serialize_and_save_cameras(
+        parsed_existing,
+        updated_eyepoint_ft=(-1.25, 0.5, 2.0),
+        target_path=str(cfg_existing),
+    )
+    text_updated = cfg_existing.read_text(encoding="utf-8")
+    assert "  eyepoint = -1.25, 0.5, 2 ; pilot eye" in text_updated
+    assert MSFSCSTParser.parse_cameras_file(str(cfg_existing)).eyepoint_ft == pytest.approx((-1.25, 0.5, 2.0))
+
+    # Updating back to (0.0, 0.0, 0.0) must still overwrite the old non-zero value
+    re_parsed = MSFSCSTParser.parse_cameras_file(str(cfg_existing))
+    MSFSCSTParser.serialize_and_save_cameras(
+        re_parsed,
+        updated_eyepoint_ft=(0.0, 0.0, 0.0),
+        target_path=str(cfg_existing),
+    )
+    assert MSFSCSTParser.parse_cameras_file(str(cfg_existing)).eyepoint_ft == pytest.approx((0.0, 0.0, 0.0))
+
+    # 2. [VIEWS] exists without an eyepoint key
+    cfg_missing_key = tmp_path / "missing_key.cfg"
+    cfg_missing_key.write_text(
+        '[VERSION]\nmajor = 1\n\n[VIEWS]\n\n[CAMERADEFINITION.0]\nTitle = "Pilot"\n',
+        encoding="utf-8",
+    )
+    parsed_missing_key = MSFSCSTParser.parse_cameras_file(str(cfg_missing_key))
+    MSFSCSTParser.serialize_and_save_cameras(
+        parsed_missing_key,
+        updated_eyepoint_ft=(1.0, -0.5, 1.5),
+        target_path=str(cfg_missing_key),
+    )
+    assert MSFSCSTParser.parse_cameras_file(str(cfg_missing_key)).eyepoint_ft == pytest.approx((1.0, -0.5, 1.5))
+
+    # 3. No [VIEWS] section in preamble
+    cfg_no_views = tmp_path / "no_views.cfg"
+    cfg_no_views.write_text(
+        '[VERSION]\nmajor = 1\n\n[CAMERADEFINITION.0]\nTitle = "Pilot"\n',
+        encoding="utf-8",
+    )
+    parsed_no_views = MSFSCSTParser.parse_cameras_file(str(cfg_no_views))
+    MSFSCSTParser.serialize_and_save_cameras(
+        parsed_no_views,
+        updated_eyepoint_ft=(-2.0, 0.0, 1.25),
+        target_path=str(cfg_no_views),
+    )
+    no_views_text = cfg_no_views.read_text(encoding="utf-8")
+    assert "[VIEWS]" in no_views_text
+    assert MSFSCSTParser.parse_cameras_file(str(cfg_no_views)).eyepoint_ft == pytest.approx((-2.0, 0.0, 1.25))

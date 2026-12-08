@@ -542,7 +542,7 @@ def _export_cameras_cfg(
 
     eyepoint_ft: tuple[float, float, float] | None = None
     if eye_empty is not None:
-        eye_bu = _read_obj_local_pos(eye_empty)
+        eye_bu = _relative_pos_bu(eye_empty, datum_empty)
         eyepoint_ft = blender_to_msfs(eye_bu[0], eye_bu[1], eye_bu[2], unit_scale=unit_scale)
 
     dest_path = os.path.join(config_dir, "cameras.cfg")

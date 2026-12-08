@@ -78,6 +78,74 @@ def _parse_camera_property(
             logger.debug("initialpbh has fewer than 3 tokens: %s", val)
 
 
+def _insert_before_trailing_blanks(lines: list[str], new_line: str) -> None:
+    """Inserts ``new_line`` immediately before any trailing blank lines."""
+    idx = len(lines)
+    while idx > 0 and not lines[idx - 1].strip():
+        idx -= 1
+    lines.insert(idx, new_line)
+
+
+def _format_eyepoint_line(
+    eyepoint_ft: tuple[float, float, float],
+    comment: str,
+    nl: str,
+    indent: str = "",
+) -> str:
+    """Formats a ``[VIEWS] eyepoint`` line preserving optional comment and indentation."""
+    cmt = f" ; {comment}" if comment else ""
+    s_long = format_coordinate_float(eyepoint_ft[0])
+    s_lat = format_coordinate_float(eyepoint_ft[1])
+    s_vert = format_coordinate_float(eyepoint_ft[2])
+    return f"{indent}eyepoint = {s_long}, {s_lat}, {s_vert}{cmt}{nl}"
+
+
+def _serialize_preamble_lines(
+    config: CameraConfigFile,
+    updated_eyepoint_ft: Optional[tuple[float, float, float]],
+) -> list[str]:
+    """Reconstructs preamble lines, updating or inserting ``[VIEWS] eyepoint`` when provided."""
+    if updated_eyepoint_ft is None:
+        return list(config.preamble_lines)
+
+    nl = config.line_ending
+    eye_line = _format_eyepoint_line(updated_eyepoint_ft, config.eyepoint_comment, nl)
+    serialized_lines: list[str] = []
+    in_views = False
+    eyepoint_written = False
+
+    for raw_line in config.preamble_lines:
+        line_str = raw_line.strip()
+        if line_str.startswith("[") and "]" in line_str:
+            if in_views and not eyepoint_written:
+                _insert_before_trailing_blanks(serialized_lines, eye_line)
+                eyepoint_written = True
+            sec = line_str[1 : line_str.index("]")].strip().upper()
+            in_views = sec == "VIEWS"
+            serialized_lines.append(raw_line)
+            continue
+
+        if in_views and "=" in line_str and not eyepoint_written:
+            k, _ = line_str.split("=", 1)
+            if k.strip().lower() == "eyepoint":
+                indent = raw_line[: len(raw_line) - len(raw_line.lstrip(" \t"))]
+                serialized_lines.append(_format_eyepoint_line(updated_eyepoint_ft, config.eyepoint_comment, nl, indent))
+                eyepoint_written = True
+                continue
+
+        serialized_lines.append(raw_line)
+
+    if not eyepoint_written:
+        if in_views:
+            _insert_before_trailing_blanks(serialized_lines, eye_line)
+        else:
+            if serialized_lines and serialized_lines[-1].strip():
+                serialized_lines.append(nl)
+            serialized_lines.extend([f"[VIEWS]{nl}", eye_line, nl])
+
+    return serialized_lines
+
+
 class MSFSCameraCST:
     """Concrete Syntax Tree parser and serializer for MSFS cameras.cfg files."""
 
@@ -215,30 +283,11 @@ class MSFSCameraCST:
             logger.info("Created cameras backup: %s", backup_path)
 
         nl = config.line_ending
-        serialized_lines: list[str] = []
 
-        # 2. Reconstruct Preamble (and update eyepoint if given)
-        in_views = False
-
-        for raw_line in config.preamble_lines:
-            line_str = raw_line.strip()
-            if line_str.startswith("[") and "]" in line_str:
-                sec = line_str[1 : line_str.index("]")].strip().upper()
-                in_views = sec == "VIEWS"
-                serialized_lines.append(raw_line)
-                continue
-
-            if in_views and "=" in line_str and updated_eyepoint_ft:
-                k, _ = line_str.split("=", 1)
-                if k.strip().lower() == "eyepoint":
-                    cmt = f" ; {config.eyepoint_comment}" if config.eyepoint_comment else ""
-                    s_long = format_coordinate_float(updated_eyepoint_ft[0])
-                    s_lat = format_coordinate_float(updated_eyepoint_ft[1])
-                    s_vert = format_coordinate_float(updated_eyepoint_ft[2])
-                    serialized_lines.append(f"eyepoint = {s_long}, {s_lat}, {s_vert}{cmt}{nl}")
-                    continue
-
-            serialized_lines.append(raw_line)
+        # 2. Reconstruct Preamble (and update/insert [VIEWS] eyepoint if given)
+        if updated_eyepoint_ft is not None:
+            config.eyepoint_ft = updated_eyepoint_ft
+        serialized_lines = _serialize_preamble_lines(config, updated_eyepoint_ft)
 
         # 3. Assemble camera list (ordered, contiguous 0..N-1)
         cams = list(config.cameras)

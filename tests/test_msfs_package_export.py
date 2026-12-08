@@ -417,9 +417,7 @@ def test_msfs_export_package_roundtrip_cfg_export_in_cm_scene(tmp_path: Path) ->
     assert "; pilot eye" in cam_text
     assert "; custom zoom comment" in cam_text
     cam_parsed = MSFSCSTParser.parse_cameras_file(str(cfg_dir / "cameras.cfg"))
-    assert cam_parsed.eyepoint_ft == pytest.approx((0.0, 0.0, 0.0)) or cam_parsed.eyepoint_ft == pytest.approx(
-        (1.0, 0.0, 2.0), abs=1e-3
-    )
+    assert cam_parsed.eyepoint_ft == pytest.approx((-1.0, 0.0, 1.0), abs=1e-3)
     assert cam_parsed.cameras[0].initial_xyz_m == pytest.approx((0.5, 0.2, 0.3), abs=1e-4)
     assert cam_parsed.cameras[0].initial_pbh_deg == pytest.approx((-5.0, 0.0, 12.0), abs=1e-2)
     assert cam_parsed.cameras[0].initial_zoom == pytest.approx(2.0, abs=1e-2)
@@ -473,7 +471,7 @@ def test_msfs_export_package_greenfield_cfg_synthesis(tmp_path: Path) -> None:
     assert sys_parsed.lights[0].coords_msfs_rel_ft == pytest.approx((5.0, 0.0, 0.0), abs=1e-3)
 
     cam_parsed = MSFSCSTParser.parse_cameras_file(str(cfg_dir / "cameras.cfg"))
-    assert cam_parsed.eyepoint_ft == pytest.approx((1.0, 0.0, 2.0), abs=1e-3)
+    assert cam_parsed.eyepoint_ft == pytest.approx((-1.0, 0.0, 1.0), abs=1e-3)
     assert len(cam_parsed.cameras) == 1
     assert cam_parsed.cameras[0].initial_xyz_m == pytest.approx((0.5, 0.2, 0.3), abs=1e-4)
 
