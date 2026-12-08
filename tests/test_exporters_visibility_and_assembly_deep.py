@@ -197,6 +197,7 @@ def test_scoped_export_visibility_and_msfs_ue5_unity_hidden_lod_collections(tmp_
         collider_objects=[],
         attachment_nodes=[att],
         has_impostor_tier=False,
+        impostor_object=None,
         is_skeletal=False,
         armature_obj=None,
     )

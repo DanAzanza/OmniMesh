@@ -262,8 +262,14 @@ def _repack_asset_impostor_if_present(
     raw_imp_base = imp_obj.get("_impostor_base_name", "") if imp_obj else ""
     if isinstance(raw_imp_base, str) and raw_imp_base:
         dedup_names.insert(0, raw_imp_base)
-    elif imp_obj and getattr(imp_obj, "name", "").endswith("_LOD_Impostor"):
-        dedup_names.insert(0, imp_obj.name[: -len("_LOD_Impostor")])
+    elif imp_obj:
+        imp_name = str(imp_obj.name or "")
+        if imp_name.endswith("_LOD_Impostor"):
+            dedup_names.insert(0, imp_name[: -len("_LOD_Impostor")])
+        else:
+            stripped = re.sub(r"_LOD\d+$", "", imp_name)
+            if stripped and stripped != imp_name:
+                dedup_names.insert(0, stripped)
     dedup_names = list(dict.fromkeys(dedup_names))
 
     if not dedup_names:

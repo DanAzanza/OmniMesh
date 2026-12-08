@@ -115,7 +115,8 @@ def test_ue5_exporter_skinned_impostor_chunked_and_existing_empty(tmp_path: Path
     bdata_objs = _FakeBDataObjs()
     lod0 = _ObjMock("SM_Vehicle_LOD0")
     lod1 = _ObjMock("SM_Vehicle_LOD1")
-    imp = _ObjMock("SM_Vehicle_Impostor")
+    imp = _ObjMock("SM_Vehicle_LOD2")
+    imp["_is_impostor"] = True
     col = _ObjMock("Hull_01")
     arm = _ObjMock("Vehicle_Rig")
     ctx = _make_ue5_context(bdata_objs)
@@ -123,10 +124,11 @@ def test_ue5_exporter_skinned_impostor_chunked_and_existing_empty(tmp_path: Path
     ctx.active_object = lod0
 
     payload = SimpleNamespace(
-        export_objects=[lod0, lod1, imp],
+        export_objects=[lod0, lod1],
         lod_tiers={0: [lod0], 1: [lod1], 2: [imp]},
         collider_objects=[col],
         has_impostor_tier=True,
+        impostor_object=imp,
         armature_obj=arm,
     )
 
@@ -143,9 +145,10 @@ def test_ue5_exporter_skinned_impostor_chunked_and_existing_empty(tmp_path: Path
     fbx_kwargs = fake_bpy.ops.export_scene.fbx.call_args.kwargs
     assert fbx_kwargs["add_leaf_bones"] is False
     assert "ARMATURE" in fbx_kwargs["object_types"]
-    # Transactional restore checks
+    # Transactional restore checks: impostor stays unselected and unrenamed
     assert col.name == "Hull_01"
-    assert imp.name == "SM_Vehicle_Impostor"
+    assert imp.name == "SM_Vehicle_LOD2"
+    assert imp.selected is False
     assert lod0.selected is True
 
     # Chunked asset (tier has 2 meshes -> bypasses LODGroup_ empty)
@@ -154,6 +157,7 @@ def test_ue5_exporter_skinned_impostor_chunked_and_existing_empty(tmp_path: Path
         lod_tiers={0: [lod0, lod1]},
         collider_objects=[],
         has_impostor_tier=False,
+        impostor_object=None,
         armature_obj=None,
     )
     with (
@@ -180,6 +184,7 @@ def test_ue5_exporter_skinned_impostor_chunked_and_existing_empty(tmp_path: Path
         lod_tiers={0: [lod0]},
         collider_objects=[col],
         has_impostor_tier=False,
+        impostor_object=None,
         armature_obj=None,
     )
     col.parent = existing_empty
@@ -231,6 +236,7 @@ def test_ue5_and_unity_negative_boundaries_and_rollback_warnings(
         lod_tiers={0: [mesh_obj]},
         collider_objects=[],
         has_impostor_tier=False,
+        impostor_object=None,
         armature_obj=None,
     )
     with (
@@ -256,7 +262,8 @@ def test_ue5_and_unity_negative_boundaries_and_rollback_warnings(
         export_objects=[broken_mesh],
         lod_tiers={0: [broken_mesh]},
         collider_objects=[],
-        has_impostor_tier=True,
+        has_impostor_tier=False,
+        impostor_object=None,
         armature_obj=None,
     )
     with caplog.at_level(logging.WARNING):
@@ -382,3 +389,69 @@ def test_passthrough_copy_raises_export_error_on_os_error(tmp_path: Path) -> Non
         TextureChannelPacker._try_passthrough_copy(
             MagicMock(), channels, (16, 16), 8, str(tmp_path / "out.png"), blend_data=MockBlendData()
         )
+
+
+def test_impostor_export_per_engine_contract_and_negative(tmp_path: Path) -> None:
+    """Verify MSFS exports LODn impostor glTF+XML while UE5 & Unity omit impostors and reject impostor-only."""
+    import xml.etree.ElementTree as ET
+    from typing import cast
+
+    from exporters import msfs_export
+
+    bdata_objs = _FakeBDataObjs()
+    lod0 = _ObjMock("SM_Craft_LOD0")
+    lod1 = _ObjMock("SM_Craft_LOD1")
+    imp = _ObjMock("SM_Craft_LOD2")
+    imp["_is_impostor"] = True
+
+    ctx = _make_ue5_context(bdata_objs)
+    ctx.scene.lod_tool = SimpleNamespace(
+        lods=[SimpleNamespace(screen_size_pct=100.0), SimpleNamespace(screen_size_pct=25.0)],
+        cull_screen_size_pct=1.5,
+    )
+
+    payload_with_imp = SimpleNamespace(
+        lod_tiers={0: [lod0], 1: [lod1], 2: [imp]},
+        collider_objects=[],
+        attachment_nodes=[],
+        armature_obj=None,
+        is_skeletal=False,
+        has_impostor_tier=True,
+        impostor_object=imp,
+    )
+    fake_bpy = MagicMock()
+    msfs_dir = tmp_path / "msfs_out"
+    with (
+        patch.object(msfs_export, "bpy", fake_bpy),
+        patch.object(AssetMeshResolver, "resolve_payload", return_value=payload_with_imp),
+    ):
+        ok_msfs, _ = msfs_export.MSFSExporter.export_asset(cast("Any", ctx), str(msfs_dir), "SM_Craft")
+    assert ok_msfs is True
+    lods_xml = ET.fromstring((msfs_dir / "SM_Craft.xml").read_text(encoding="utf-8")).find("LODS").findall("LOD")  # type: ignore[union-attr]
+    assert [el.attrib["ModelFile"] for el in lods_xml] == [
+        "SM_Craft_LOD0.gltf",
+        "SM_Craft_LOD1.gltf",
+        "SM_Craft_LOD2.gltf",
+    ]
+
+    # Negative: impostor-only payload rejected cleanly by UE5 & Unity FBX exporters
+    imp_only = SimpleNamespace(
+        lod_tiers={1: [imp]},
+        collider_objects=[],
+        armature_obj=None,
+        has_impostor_tier=True,
+        impostor_object=imp,
+    )
+    with (
+        patch.object(ue5_export, "bpy", fake_bpy),
+        patch.object(AssetMeshResolver, "resolve_payload", return_value=imp_only),
+    ):
+        ok_ue5, msg_ue5 = ue5_export.UE5Exporter.export_asset(ctx, str(tmp_path / "ue5_imp"), "SM_Craft")
+    assert ok_ue5 is False and "No generated LOD objects found" in msg_ue5
+
+    with (
+        patch.object(unity_export, "bpy", fake_bpy),
+        patch.object(AssetMeshResolver, "resolve_payload", return_value=imp_only),
+    ):
+        ok_uni, msg_uni = unity_export.UnityExporter.export_asset(ctx, str(tmp_path / "uni_imp"), "SM_Craft")
+    assert ok_uni is False and "No generated LOD objects found" in msg_uni

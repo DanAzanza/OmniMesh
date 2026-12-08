@@ -69,6 +69,18 @@ def _get_lod_tool_props(scene: bpy.types.Scene | None) -> EngineExportSettingsPr
     return cast("EngineExportSettingsProtocol | None", get_lod_tool(scene))
 
 
+def is_impostor_object(
+    obj: bpy.types.Object | None,
+    payload: AssetExportPayload | None = None,
+) -> bool:
+    """Returns True when obj is flagged as _is_impostor or matches payload.impostor_object."""
+    if obj is None:
+        return False
+    if obj.get("_is_impostor", False) in (True, 1):
+        return True
+    return bool(payload is not None and payload.impostor_object is not None and obj == payload.impostor_object)
+
+
 class AssetMeshResolver:
     """Centralized resolver that extracts pure geometry LOD meshes from scene collections.
 

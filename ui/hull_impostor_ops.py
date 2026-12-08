@@ -30,7 +30,13 @@ else:
 try:
     from ..core.collision import CollisionManager
     from ..core.exceptions import OmniMeshError
-    from ..core.impostor import ImpostorManager, clear_stale_impostor_masters, resolve_impostor_export_dir
+    from ..core.hierarchy import CollectionCloneDAG
+    from ..core.impostor import (
+        ImpostorManager,
+        clear_stale_impostor_masters,
+        remove_datablock_safe,
+        resolve_impostor_export_dir,
+    )
     from ..core.impostor_baker import ImpostorAtlasBaker
     from ..core.impostor_math import (
         compute_impostor_atlas_resolution,
@@ -52,7 +58,13 @@ try:
 except (ImportError, ValueError):
     from core.collision import CollisionManager
     from core.exceptions import OmniMeshError
-    from core.impostor import ImpostorManager, clear_stale_impostor_masters, resolve_impostor_export_dir
+    from core.hierarchy import CollectionCloneDAG
+    from core.impostor import (
+        ImpostorManager,
+        clear_stale_impostor_masters,
+        remove_datablock_safe,
+        resolve_impostor_export_dir,
+    )
     from core.impostor_baker import ImpostorAtlasBaker
     from core.impostor_math import (
         compute_impostor_atlas_resolution,
@@ -71,6 +83,77 @@ except (ImportError, ValueError):
         resolve_lod_context,
         safe_report,
     )
+
+
+def _resolve_impostor_tier_index(
+    base_name: str,
+    props: Any,
+    bdata: Any,
+    *,
+    use_lod_settings: bool = False,
+) -> int:
+    """Returns the sequential LODn tier index for the asset's impostor (right after geometry LODs)."""
+    lods = props.lods if props is not None else None
+    if use_lod_settings and lods and len(lods) > 0:
+        geom_count = sum(1 for tier in lods if not bool(tier.is_impostor))
+        return max(1, geom_count)
+
+    max_mesh_tier = 0
+    bdata_cols = bdata.collections if bdata is not None else None
+    if bdata_cols is not None:
+        for n in range(1, 11):
+            coll = bdata_cols.get(f"{base_name}_LOD{n}")
+            if not coll:
+                continue
+            has_regular_mesh = any(
+                obj.type == "MESH"
+                and not bool(obj.get("_is_impostor", False))
+                and not bool(obj.get("_is_collider", False))
+                for obj in coll.objects
+            )
+            if has_regular_mesh:
+                max_mesh_tier = n
+    return max_mesh_tier + 1
+
+
+def _remove_impostor_object_safe(obj: Any, bdata_objs: Any, bdata_meshes: Any) -> None:
+    """Removes an impostor object and cleans up its mesh datablock if orphaned."""
+    old_mesh = obj.data
+    bdata_objs.remove(obj, do_unlink=True)
+    if old_mesh is not None and old_mesh.users == 0 and bdata_meshes is not None:
+        remove_datablock_safe(bdata_meshes, old_mesh, label="stale impostor mesh")
+
+
+def _cleanup_stale_impostor_collections(base_name: str, target_coll_name: str, bdata: Any) -> None:
+    """Removes obsolete _LOD_Impostor or misplaced prior _LODk impostor collections for base_name."""
+    if bdata is None:
+        return
+    bdata_cols = bdata.collections
+    bdata_objs = bdata.objects
+    bdata_meshes = bdata.meshes
+    if bdata_cols is None or bdata_objs is None:
+        return
+
+    candidate_names = [f"{base_name}_LOD_Impostor"] + [
+        f"{base_name}_LOD{n}" for n in range(1, 11) if f"{base_name}_LOD{n}" != target_coll_name
+    ]
+    for cname in candidate_names:
+        coll = bdata_cols.get(cname)
+        if not coll or cname == target_coll_name:
+            continue
+        coll_objs = list(coll.objects)
+        mesh_objs = [o for o in coll_objs if o.type == "MESH"]
+        is_legacy = cname == f"{base_name}_LOD_Impostor"
+        only_impostors = bool(mesh_objs) and all(bool(o.get("_is_impostor", False)) for o in mesh_objs)
+        if not (only_impostors or (is_legacy and not mesh_objs)):
+            continue
+        for obj in coll_objs:
+            _remove_impostor_object_safe(obj, bdata_objs, bdata_meshes)
+        bdata_cols.remove(coll)
+
+    legacy_obj = bdata_objs.get(f"{base_name}_LOD_Impostor")
+    if legacy_obj is not None and legacy_obj.name != target_coll_name:
+        _remove_impostor_object_safe(legacy_obj, bdata_objs, bdata_meshes)
 
 
 class LOD_OT_generate_impostor(Operator):
@@ -106,14 +189,24 @@ class LOD_OT_generate_impostor(Operator):
         if not base_name or base_name in {"AUTO", "NONE"}:
             base_name = resolve_asset_base_name(context, mesh_objs)
 
-        target_coll_name = f"{base_name}_LOD_Impostor"
         bdata = getattr(context, "blend_data", None) or (bpy.data if bpy and hasattr(bpy, "data") else None)
         if bdata is None:
             safe_report(self, {"ERROR"}, "Missing BlendData context for impostor generation.")
             return {"CANCELLED"}
 
-        # Resolution & projection settings (decoupled between LOD Generator and standalone Modify menu)
         use_lod = self.use_lod_settings is True
+        tier_idx = _resolve_impostor_tier_index(base_name, props, bdata, use_lod_settings=use_lod)
+        target_coll_name = f"{base_name}_LOD{tier_idx}"
+        _cleanup_stale_impostor_collections(base_name, target_coll_name, bdata)
+
+        src_coll = bdata.collections.get(f"{base_name}_LOD0") or bdata.collections.get(base_name)
+        target_coll = CollectionCloneDAG.get_or_create_sibling_collection(
+            src_coll, tier_idx, base_name, scene=context.scene, blend_data=bdata
+        )
+        if target_coll is not None and target_coll.hide_viewport:
+            target_coll.hide_viewport = False
+
+        # Resolution & projection settings (decoupled between LOD Generator and standalone Modify menu)
         prefix = "impostor" if use_lod else "standalone_impostor"
         s_pct = props.lods[-1].screen_size_pct if (use_lod and props and len(props.lods) > 0) else 5.0
         auto_res = bool(getattr(props, "auto_impostor_resolution", True)) if use_lod else False
@@ -214,6 +307,8 @@ class LOD_OT_generate_impostor(Operator):
                     logger.debug("Failed exporting companion shaders: %s", sh_err)
 
         safe_report(self, {"INFO"}, props.last_impostor_status)
+        if use_lod and target_coll is not None:
+            target_coll.hide_viewport = True
         return {"FINISHED"}
 
 

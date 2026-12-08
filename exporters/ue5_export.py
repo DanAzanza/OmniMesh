@@ -25,7 +25,7 @@ if TYPE_CHECKING:
     from bpy.types import BlendData
     import mathutils
     from .base import EngineExporterBase, scoped_export_visibility, scoped_object_mode_and_selection
-    from .engine_export import AssetMeshResolver
+    from .engine_export import AssetMeshResolver, is_impostor_object
 else:
     try:
         import bpy
@@ -36,7 +36,7 @@ else:
     BlendData = object
 
     from .base import EngineExporterBase, scoped_export_visibility, scoped_object_mode_and_selection
-    from .engine_export import AssetMeshResolver
+    from .engine_export import AssetMeshResolver, is_impostor_object
 
 
 @dataclass(frozen=True)
@@ -250,10 +250,9 @@ if __name__ == "__main__":
         created_empty: bpy.types.Object | None,
         reused_empty_state: _ReusedEmptyState | None,
         orig_collider_names: dict[bpy.types.Object, str],
-        orig_imp_names: dict[bpy.types.Object, str],
         cleanup_warnings: list[str],
     ) -> None:
-        """Restores parent hierarchy, transforms, temporary LODGroup empties, and object names."""
+        """Restores parent hierarchy, transforms, temporary LODGroup empties, and collider names."""
         for obj, orig_parent in orig_parents.items():
             try:
                 obj.parent = orig_parent
@@ -298,13 +297,6 @@ if __name__ == "__main__":
                 cleanup_warnings.append(f"collider name restore: {exc}")
                 logger.debug("Restoring collider name failed: %s", exc)
 
-        for imp_obj, orig_name in orig_imp_names.items():
-            try:
-                imp_obj.name = orig_name
-            except (RuntimeError, AttributeError, ReferenceError, TypeError) as exc:
-                cleanup_warnings.append(f"impostor name restore: {exc}")
-                logger.debug("Restoring impostor name failed: %s", exc)
-
     @classmethod
     def export_asset(
         cls,
@@ -346,6 +338,8 @@ if __name__ == "__main__":
         export_objects: list[bpy.types.Object] = []
         for tier_idx in sorted(payload.lod_tiers.keys()):
             for obj in payload.lod_tiers[tier_idx]:
+                if is_impostor_object(obj, payload):
+                    continue
                 if obj not in export_objects:
                     export_objects.append(obj)
         if not export_objects:
@@ -358,10 +352,11 @@ if __name__ == "__main__":
         all_export_items = export_objects + collider_objects + ([armature_obj] if armature_obj else [])
 
         orig_collider_names: dict[bpy.types.Object, str] = {}
-        orig_imp_names: dict[bpy.types.Object, str] = {}
         orig_parents: dict[bpy.types.Object, bpy.types.Object | None] = {obj: obj.parent for obj in export_objects}
         orig_collider_parents: dict[bpy.types.Object, bpy.types.Object | None] = {c: c.parent for c in collider_objects}
-        is_chunked_asset = any(len(objs) > 1 for objs in payload.lod_tiers.values())
+        is_chunked_asset = any(
+            sum(1 for obj in objs if not is_impostor_object(obj, payload)) > 1 for objs in payload.lod_tiers.values()
+        )
         orig_matrices: dict[bpy.types.Object, mathutils.Matrix] = (
             {obj: obj.matrix_world.copy() for obj in export_objects + collider_objects if obj.matrix_world is not None}
             if (not armature_obj and not is_chunked_asset)
@@ -383,12 +378,6 @@ if __name__ == "__main__":
                 scoped_export_visibility(context, all_export_items, warnings=prep_warnings),
             ):
                 try:
-                    if payload.has_impostor_tier:
-                        imp_tier_idx = max(payload.lod_tiers.keys())
-                        for obj in payload.lod_tiers[imp_tier_idx]:
-                            orig_imp_names[obj] = obj.name
-                            obj.name = f"{clean_name}_LOD{imp_tier_idx}"
-
                     for idx, c_obj in enumerate(collider_objects, start=1):
                         orig_collider_names[c_obj] = c_obj.name
                         c_obj.name = f"UCX_{clean_name}_{idx:02d}"
@@ -458,7 +447,6 @@ if __name__ == "__main__":
                         created_empty,
                         reused_empty_state,
                         orig_collider_names,
-                        orig_imp_names,
                         cleanup_warnings,
                     )
         finally:

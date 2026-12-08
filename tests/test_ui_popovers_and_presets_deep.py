@@ -155,7 +155,7 @@ class TestPopoversDeep:
             standalone_impostor_resolution="4096",
             target_engine="UE5",
             export_directory="",
-            lods=[SimpleNamespace(screen_size_pct=2.0)],
+            lods=[SimpleNamespace(screen_size_pct=2.0, is_impostor=False)],
             last_impostor_status="",
         )
         mesh_obj = SimpleNamespace(name="Aircraft", type="MESH")

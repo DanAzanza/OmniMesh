@@ -178,6 +178,7 @@ def test_msfs_export_creates_v11_xml_and_merges_existing_shifted_minsize(tmp_pat
         attachment_nodes=[],
         is_skeletal=False,
         has_impostor_tier=False,
+        impostor_object=None,
     )
     props = SimpleNamespace(
         lods=[
@@ -265,7 +266,8 @@ def test_unity_export_normalizes_lod0_impostor_and_writes_postprocessor(tmp_path
 
     fuselage = _obj("Fuselage")
     fuselage_lod1 = _obj("Fuselage_LOD1")
-    impostor = _obj("TestPlane_LOD_Impostor")
+    impostor = _obj("TestPlane_LOD2")
+    impostor.get.side_effect = lambda k, d=None: True if k == "_is_impostor" else d
     collider = _obj("Fuselage_Shell")
 
     payload = SimpleNamespace(
@@ -273,6 +275,7 @@ def test_unity_export_normalizes_lod0_impostor_and_writes_postprocessor(tmp_path
         collider_objects=[collider],
         armature_obj=None,
         has_impostor_tier=True,
+        impostor_object=impostor,
     )
     ctx = SimpleNamespace(
         mode="OBJECT",
@@ -284,7 +287,7 @@ def test_unity_export_normalizes_lod0_impostor_and_writes_postprocessor(tmp_path
     observed_names: list[str] = []
 
     def _capture_fbx(**_kwargs: Any) -> None:
-        observed_names.extend([fuselage.name, fuselage_lod1.name, impostor.name, collider.name])
+        observed_names.extend([fuselage.name, fuselage_lod1.name, collider.name])
 
     fake_bpy = SimpleNamespace(
         ops=SimpleNamespace(
@@ -301,11 +304,13 @@ def test_unity_export_normalizes_lod0_impostor_and_writes_postprocessor(tmp_path
         ok, _ = unity_export.UnityExporter.export_asset(cast("Any", ctx), str(out_dir), "TestPlane")
 
     assert ok is True
-    assert observed_names == ["Fuselage_LOD0", "Fuselage_LOD1", "TestPlane_LOD2", "TestPlane_Collider_01"]
+    # Impostor mesh is omitted from Unity FBX export (only atlas textures & config are exported)
+    assert observed_names == ["Fuselage_LOD0", "Fuselage_LOD1", "TestPlane_Collider_01"]
+    impostor.select_set.assert_not_called()
     assert (fuselage.name, fuselage_lod1.name, impostor.name, collider.name) == (
         "Fuselage",
         "Fuselage_LOD1",
-        "TestPlane_LOD_Impostor",
+        "TestPlane_LOD2",
         "Fuselage_Shell",
     )
     cs_path = out_dir / "Editor" / "OmniMeshPostprocessor.cs"
@@ -331,7 +336,7 @@ def test_unity_export_normalizes_lod0_impostor_and_writes_postprocessor(tmp_path
         ok_fail, msg_fail = unity_export.UnityExporter.export_asset(cast("Any", ctx), str(fail_dir), "TestPlane")
     assert ok_fail is False and "fbx write error" in msg_fail
     assert not (fail_dir / "Editor" / "OmniMeshPostprocessor.cs").exists()
-    assert fuselage.name == "Fuselage" and impostor.name == "TestPlane_LOD_Impostor"
+    assert fuselage.name == "Fuselage" and impostor.name == "TestPlane_LOD2"
 
 
 def test_ue5_export_writes_valid_import_helper_script(tmp_path):
@@ -363,6 +368,7 @@ def test_ue5_export_writes_valid_import_helper_script(tmp_path):
         collider_objects=[],
         armature_obj=arm,
         has_impostor_tier=False,
+        impostor_object=None,
     )
     ctx = SimpleNamespace(
         mode="OBJECT",
@@ -461,6 +467,9 @@ def test_ue5_export_writes_valid_import_helper_script(tmp_path):
         def select_set(self, _state: bool) -> None:
             pass
 
+        def get(self, _k: str, d: Any = None) -> Any:
+            return d
+
     dead_lod = _DeadOnRestoreObj("Plane")
     dead_lod1 = _DeadOnRestoreObj("Plane_LOD1")
     dead_col = _DeadOnRestoreObj("Hull_Box")
@@ -469,6 +478,7 @@ def test_ue5_export_writes_valid_import_helper_script(tmp_path):
         collider_objects=[dead_col],
         armature_obj=None,
         has_impostor_tier=False,
+        impostor_object=None,
     )
     with (
         patch.object(unity_export, "bpy", fake_bpy),
@@ -549,9 +559,18 @@ def test_unity_export_renames_midstring_collider_to_match_csharp_regex(tmp_path:
         def select_set(self, _s: bool) -> None:
             pass
 
+        def get(self, _k: str, d: Any = None) -> Any:
+            return d
+
     lod0 = _ColObj("Hero_LOD0")
     col = _ColObj("Hero_Collider_Part")
-    payload = SimpleNamespace(lod_tiers={0: [lod0]}, collider_objects=[col], armature_obj=None, has_impostor_tier=False)
+    payload = SimpleNamespace(
+        lod_tiers={0: [lod0]},
+        collider_objects=[col],
+        armature_obj=None,
+        has_impostor_tier=False,
+        impostor_object=None,
+    )
     ctx = SimpleNamespace(
         mode="OBJECT",
         view_layer=SimpleNamespace(objects=SimpleNamespace(active=None)),
@@ -649,7 +668,13 @@ def test_ue5_export_restores_preexisting_lodgroup_empty_on_failure(tmp_path: Pat
         selected_objects=[],
         blend_data=bdata,
     )
-    payload = SimpleNamespace(lod_tiers={0: [lod0]}, collider_objects=[], armature_obj=None, has_impostor_tier=False)
+    payload = SimpleNamespace(
+        lod_tiers={0: [lod0]},
+        collider_objects=[],
+        armature_obj=None,
+        has_impostor_tier=False,
+        impostor_object=None,
+    )
     fake_bpy = SimpleNamespace(
         ops=SimpleNamespace(
             object=SimpleNamespace(select_all=MagicMock()),

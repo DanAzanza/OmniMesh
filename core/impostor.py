@@ -461,6 +461,7 @@ class ImpostorManager:
         scene: bpy.types.Scene | None = None,
         context: bpy.types.Context | None = None,
         grid_size: int = 8,
+        impostor_object_name: str = "",
         *,
         blend_data: BlendData,
     ) -> bpy.types.Object | None:
@@ -554,7 +555,7 @@ class ImpostorManager:
         if not bm:
             return None
 
-        impostor_name = f"{base_name}_LOD_Impostor"
+        impostor_name = impostor_object_name or target_collection_name or f"{base_name}_LOD_Impostor"
         impostor_mesh: bpy.types.Mesh | None = None
         try:
             existing = effective_bdata.objects.get(impostor_name)
@@ -588,6 +589,7 @@ class ImpostorManager:
             )
             norm_grid = normalize_impostor_grid_size(grid_size)
             impostor_obj["_is_impostor"] = True
+            impostor_obj["_impostor_base_name"] = base_name
             impostor_obj["_impostor_mode"] = mode
             impostor_obj["_impostor_grid_size"] = norm_grid
             impostor_obj["_impostor_target_engine"] = target_engine

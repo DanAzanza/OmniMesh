@@ -566,7 +566,7 @@ def get_asset_existing_lods(context: Any, asset_name: str) -> dict[int, dict[str
             "is_impostor": False,
         }
 
-    # Check LOD1..10
+    # Check LOD1..10 (includes regular LOD meshes and impostor LODn tiers)
     for n in range(1, 11):
         tier_col = bdata_colls.get(f"{asset_name}_LOD{n}")
         if tier_col:
@@ -574,30 +574,33 @@ def get_asset_existing_lods(context: Any, asset_name: str) -> dict[int, dict[str
                 obj
                 for obj in getattr(tier_col, "objects", [])
                 if _is_base_render_mesh(obj, check_name=False, exclude_lod_suffix=False)
+                or (is_object_valid(obj) and obj.type == "MESH" and _has_idprop_flag(obj, "_is_impostor"))
             ]
             t_count = sum(len(getattr(m.data, "polygons", [])) for m in meshes if hasattr(m, "data"))
             existing[n] = {
                 "collection_name": tier_col.name,
                 "meshes": meshes,
                 "actual_tris": t_count,
-                "is_impostor": False,
+                "is_impostor": bool(meshes and all(_has_idprop_flag(m, "_is_impostor") for m in meshes)),
             }
 
-    # Impostor check
-    imp_col = bdata_colls.get(f"{asset_name}_LOD_Impostor")
-    if imp_col:
-        meshes = [
-            obj
-            for obj in getattr(imp_col, "objects", [])
-            if is_object_valid(obj) and _has_idprop_flag(obj, "_is_impostor")
-        ]
-        t_count = sum(len(getattr(m.data, "polygons", [])) for m in meshes if hasattr(m, "data"))
-        existing[99] = {
-            "collection_name": imp_col.name,
-            "meshes": meshes,
-            "actual_tris": t_count,
-            "is_impostor": True,
-        }
+    # Legacy fallback for _LOD_Impostor when no impostor tier exists in 1..10
+    if not any(info.get("is_impostor") for info in existing.values()):
+        imp_col = bdata_colls.get(f"{asset_name}_LOD_Impostor")
+        if imp_col:
+            meshes = [
+                obj
+                for obj in getattr(imp_col, "objects", [])
+                if is_object_valid(obj) and _has_idprop_flag(obj, "_is_impostor")
+            ]
+            t_count = sum(len(getattr(m.data, "polygons", [])) for m in meshes if hasattr(m, "data"))
+            next_idx = max(existing.keys(), default=0) + 1
+            existing[next_idx] = {
+                "collection_name": imp_col.name,
+                "meshes": meshes,
+                "actual_tris": t_count,
+                "is_impostor": True,
+            }
 
     return existing
 

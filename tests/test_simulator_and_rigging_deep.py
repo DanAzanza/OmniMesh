@@ -415,3 +415,74 @@ def test_side_by_side_pivot_empty_and_multimesh_dedup(monkeypatch):
     assert op.execute(ctx) == {"FINISHED"}
     assert pivot_empty.location.x == 0.0
     assert "_om_sbs_orig_x" not in pivot_store
+
+
+def test_impostor_lodn_creation_cleanup_and_discovery(monkeypatch):
+    """Verify LODn tier resolution, stale impostor cleanup, UI discovery, and viewport rig lookup."""
+    from ui import hull_impostor_ops, impostor_viewport_ops, utils as ui_utils
+
+    def _mesh_obj(name: str, *, is_imp: bool = False) -> Any:
+        m = SimpleNamespace(
+            name=name,
+            type="MESH",
+            data=SimpleNamespace(polygons=[1, 2], users=1),
+            get=lambda k, d=None: is_imp if k == "_is_impostor" else (False if k == "_is_collider" else d),
+        )
+        return m
+
+    col_lod1 = SimpleNamespace(name="Tree_LOD1", objects=[_mesh_obj("Tree_LOD1", is_imp=False)])
+    col_lod2_imp = SimpleNamespace(name="Tree_LOD2", objects=[_mesh_obj("Tree_LOD2", is_imp=True)])
+    col_legacy = SimpleNamespace(name="Tree_LOD_Impostor", objects=[_mesh_obj("Tree_LOD_Impostor", is_imp=True)])
+    col_map = {"Tree_LOD1": col_lod1, "Tree_LOD2": col_lod2_imp, "Tree_LOD_Impostor": col_legacy}
+
+    class _ColDict(dict):
+        def remove(self, c):
+            self.pop(c.name, None)
+
+    class _ObjDict(dict):
+        def remove(self, o, do_unlink=True):
+            self.pop(o.name, None)
+
+    bdata_cols = _ColDict(col_map)
+    bdata_objs = _ObjDict({o.name: o for c in col_map.values() for o in c.objects})
+    bdata = SimpleNamespace(collections=bdata_cols, objects=bdata_objs, meshes=SimpleNamespace())
+
+    props_cfg = SimpleNamespace(lods=[SimpleNamespace(is_impostor=False), SimpleNamespace(is_impostor=False)])
+    assert hull_impostor_ops._resolve_impostor_tier_index("Tree", props_cfg, bdata, use_lod_settings=True) == 2
+    assert hull_impostor_ops._resolve_impostor_tier_index("Tree", props_cfg, bdata, use_lod_settings=False) == 2
+
+    # Cleanup removes legacy _LOD_Impostor when target is Tree_LOD2, preserving Tree_LOD1
+    with patch.object(hull_impostor_ops, "remove_datablock_safe"):
+        hull_impostor_ops._cleanup_stale_impostor_collections("Tree", "Tree_LOD2", bdata)
+    assert "Tree_LOD_Impostor" not in bdata_cols
+    assert "Tree_LOD1" in bdata_cols
+
+    # get_asset_existing_lods returns Tree_LOD2 with is_impostor=True (no magic index 99)
+    monkeypatch.setattr(ui_utils, "_get_blend_collections", lambda: bdata_cols)
+    monkeypatch.setattr(ui_utils, "is_object_valid", lambda o: True)
+    existing = ui_utils.get_asset_existing_lods(MagicMock(), "Tree")
+    assert existing[1]["is_impostor"] is False
+    assert existing[2]["is_impostor"] is True
+    assert existing[2]["collection_name"] == "Tree_LOD2"
+    assert 99 not in existing
+
+    # sync_rig_to_viewport locates Tree_LOD2 via _is_impostor flag
+    target_empty = MagicMock()
+    imp_lod2 = SimpleNamespace(
+        name="Tree_LOD2",
+        get=lambda k, d=None: True if k == "_is_impostor" else ("Tree" if k == "_impostor_base_name" else d),
+    )
+
+    class _FakeObjs(list):
+        def get(self, n: str, d: Any = None) -> Any:
+            return target_empty if n == "Tree_Impostor_ViewTarget" else d
+
+    fake_bpy = SimpleNamespace(
+        data=SimpleNamespace(
+            collections=SimpleNamespace(get=lambda n: None),
+            objects=_FakeObjs([imp_lod2]),
+        ),
+        context=SimpleNamespace(window_manager=SimpleNamespace(windows=[])),
+    )
+    with patch.object(impostor_viewport_ops, "bpy", fake_bpy):
+        assert impostor_viewport_ops.sync_rig_to_viewport("Tree") == pytest.approx(1.0 / 30.0)

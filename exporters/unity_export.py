@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     import bpy
     from bpy.types import BlendData
     from .base import EngineExporterBase, scoped_export_visibility, scoped_object_mode_and_selection
-    from .engine_export import AssetExportPayload, AssetMeshResolver
+    from .engine_export import AssetExportPayload, AssetMeshResolver, is_impostor_object
 else:
     try:
         import bpy
@@ -33,29 +33,25 @@ else:
     BlendData = object
 
     from .base import EngineExporterBase, scoped_export_visibility, scoped_object_mode_and_selection
-    from .engine_export import AssetExportPayload, AssetMeshResolver
+    from .engine_export import AssetExportPayload, AssetMeshResolver, is_impostor_object
 
 
 def _normalize_unity_lod_names(
     payload: AssetExportPayload,
     clean_name: str,
 ) -> dict[bpy.types.Object, str]:
-    """Applies Unity's _LOD0..N suffix convention transactionally across LODs and impostors."""
+    """Applies Unity's _LOD0..N suffix convention transactionally across geometry LODs (excluding impostors)."""
     orig_names: dict[bpy.types.Object, str] = {}
-    multi_tier = len(payload.lod_tiers) > 1
-    imp_tier_idx = max(payload.lod_tiers.keys()) if payload.has_impostor_tier else None
+    geom_tiers = {
+        tier_idx: [obj for obj in tier_objs if not is_impostor_object(obj, payload)]
+        for tier_idx, tier_objs in payload.lod_tiers.items()
+    }
+    non_empty_tiers = {k: v for k, v in geom_tiers.items() if v}
+    multi_tier = len(non_empty_tiers) > 1
+    if not multi_tier:
+        return orig_names
 
-    for tier_idx, tier_objs in payload.lod_tiers.items():
-        if imp_tier_idx is not None and tier_idx == imp_tier_idx:
-            for sub_idx, obj in enumerate(tier_objs):
-                orig_names[obj] = obj.name
-                prefix = clean_name if len(tier_objs) == 1 else f"{clean_name}_{sub_idx:02d}"
-                obj.name = f"{prefix}_LOD{tier_idx}"
-            continue
-
-        if not multi_tier:
-            continue
-
+    for tier_idx, tier_objs in non_empty_tiers.items():
         expected_sfx = f"_LOD{tier_idx}"
         for obj in tier_objs:
             if re.search(rf"_LOD{tier_idx}$", obj.name, flags=re.IGNORECASE):
@@ -202,6 +198,8 @@ public class OmniMeshPostprocessor : AssetPostprocessor
         export_objects: list[bpy.types.Object] = []
         for tier_idx in sorted(payload.lod_tiers.keys()):
             for obj in payload.lod_tiers[tier_idx]:
+                if is_impostor_object(obj, payload):
+                    continue
                 if obj not in export_objects:
                     export_objects.append(obj)
 

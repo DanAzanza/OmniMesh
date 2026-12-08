@@ -388,7 +388,7 @@ class LODSimulatorEngine:
                 if m_d is not None:
                     all_coords.extend([o.matrix_world @ v.co for v in m_d.vertices])
 
-        for i in range(1, 8):
+        for i in range(1, 11):
             s_c = bdata_cols.get(f"{root_name}_LOD{i}") if bdata_cols is not None else None
             if s_c is not None:
                 s_objs = [o for o in list(s_c.objects) if o.type == "MESH" and not o.get("_is_collider", False)]
@@ -396,7 +396,12 @@ class LODSimulatorEngine:
                     record.tier_objects[i] = s_objs
                     record.tier_collections[i] = s_c
 
-        imp_c = bdata_cols.get(f"{root_name}_LOD_Impostor") if bdata_cols is not None else None
+        has_impostor_tier = any(
+            bool(o.get("_is_impostor", False)) for objs in record.tier_objects.values() for o in objs
+        )
+        imp_c = (
+            bdata_cols.get(f"{root_name}_LOD_Impostor") if (not has_impostor_tier and bdata_cols is not None) else None
+        )
         if imp_c is not None:
             imp_objs = [o for o in list(imp_c.objects) if o.type == "MESH" and not o.get("_is_collider", False)]
             if imp_objs:
@@ -453,7 +458,7 @@ class LODSimulatorEngine:
                     continue
                 has_siblings = (
                     (
-                        any(bdata_cols.get(f"{root_name}_LOD{i}") is not None for i in range(1, 8))
+                        any(bdata_cols.get(f"{root_name}_LOD{i}") is not None for i in range(1, 11))
                         or bdata_cols.get(f"{root_name}_LOD_Impostor") is not None
                     )
                     if bdata_cols is not None
@@ -468,7 +473,7 @@ class LODSimulatorEngine:
                     continue
                 has_siblings = (
                     (
-                        any(bdata_cols.get(f"{coll.name}_LOD{i}") is not None for i in range(1, 8))
+                        any(bdata_cols.get(f"{coll.name}_LOD{i}") is not None for i in range(1, 11))
                         or bdata_cols.get(f"{coll.name}_LOD_Impostor") is not None
                     )
                     if bdata_cols is not None

@@ -396,3 +396,73 @@ class TestEngineExportAndSimulatorPipeline(unittest.TestCase):
                 obj1.data = empty_mesh
                 errs_empty = PreFlightValidator.run_checks(bpy.context, blend_data=bpy.data)
                 self.assertTrue(any("0 polygons" in e for e in errs_empty), f"Got: {errs_empty}")
+
+    def test_impostor_as_lodn_discovery_simulator_and_per_engine_export(self) -> None:
+        """Verify {Asset}_LOD2 impostor integrates with Blender discovery/simulator and exports only for MSFS."""
+        import bmesh
+        from core.simulator import LODSimulatorEngine
+        from exporters.engine_export import AssetMeshResolver
+        from exporters.msfs_export import MSFSExporter
+        from exporters.ue5_export import UE5Exporter
+        from exporters.unity_export import UnityExporter
+        from ui.utils import get_asset_existing_lods
+
+        with in_blender_sandbox() as scene:
+            if scene is None or bpy is None:
+                return
+
+            asset_name = "SM_ImpLodN"
+            obj0, obj1, _ = self._create_export_fixture_collections(asset_name, scene)
+
+            imp_col = bpy.data.collections.new(f"{asset_name}_LOD2")
+            root_col = bpy.data.collections.get(asset_name)
+            if root_col:
+                root_col.children.link(imp_col)
+            imp_mesh = bpy.data.meshes.new(f"{asset_name}_LOD2_Mesh")
+            bm_i = bmesh.new()
+            bmesh.ops.create_grid(bm_i, x_segments=1, y_segments=1, size=1.0)
+            bm_i.to_mesh(imp_mesh)
+            bm_i.free()
+            imp_obj = bpy.data.objects.new(f"{asset_name}_LOD2", imp_mesh)
+            imp_obj["_is_impostor"] = True
+            imp_obj["_impostor_base_name"] = asset_name
+            imp_col.objects.link(imp_obj)
+
+            # 1. UI existing LOD discovery finds 0, 1, and impostor 2
+            existing = get_asset_existing_lods(bpy.context, asset_name)
+            self.assertEqual(sorted(existing.keys()), [0, 1, 2])
+            self.assertFalse(existing[1]["is_impostor"])
+            self.assertTrue(existing[2]["is_impostor"])
+
+            # 2. Simulator indexes LOD2 as tier 2
+            LODSimulatorEngine._tracked_assets.clear()
+            count = LODSimulatorEngine.index_scene_assets(scene, blend_data=bpy.data)
+            self.assertEqual(count, 1)
+            rec = LODSimulatorEngine.get_tracked_assets()[asset_name]
+            self.assertEqual(sorted(rec.tier_objects.keys()), [0, 1, 2])
+            self.assertIn(imp_obj, rec.tier_objects[2])
+
+            # 3. Resolver marks impostor as LOD2
+            payload = AssetMeshResolver.resolve_payload(bpy.context, asset_name, blend_data=bpy.data)
+            self.assertTrue(payload.has_impostor_tier)
+            self.assertEqual(payload.impostor_object, imp_obj)
+            self.assertEqual(payload.lod_tiers[2], [imp_obj])
+
+            # 4. MSFS exports SM_ImpLodN_LOD2.gltf; UE5 & Unity succeed exporting only LOD0+LOD1
+            with tempfile.TemporaryDirectory() as tmp_dir:
+                msfs_dir = Path(tmp_dir) / "msfs"
+                ok_msfs, msg_msfs = MSFSExporter.export_asset(
+                    bpy.context, export_dir=str(msfs_dir), asset_name=asset_name, blend_data=bpy.data
+                )
+                self.assertTrue(ok_msfs, msg_msfs)
+                self.assertTrue((msfs_dir / f"{asset_name}_LOD2.gltf").is_file())
+
+                ok_ue5, msg_ue5 = UE5Exporter.export_asset(
+                    bpy.context, export_dir=str(Path(tmp_dir) / "ue5"), asset_name=asset_name, blend_data=bpy.data
+                )
+                self.assertTrue(ok_ue5, msg_ue5)
+
+                ok_uni, msg_uni = UnityExporter.export_asset(
+                    bpy.context, export_dir=str(Path(tmp_dir) / "unity"), asset_name=asset_name, blend_data=bpy.data
+                )
+                self.assertTrue(ok_uni, msg_uni)

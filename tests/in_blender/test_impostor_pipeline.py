@@ -70,7 +70,7 @@ class TestImpostorPipeline(unittest.TestCase):
             res = ops.generate_impostor()
             self.assertEqual(res, {"FINISHED"})
 
-            coll_name = "SM_OrthoTree_LOD_Impostor"
+            coll_name = "SM_OrthoTree_LOD1"
             target_coll = bpy.data.collections.get(coll_name)
             self.assertIsNotNone(target_coll, f"Collection '{coll_name}' must exist in scene.")
             if target_coll is None:
@@ -80,7 +80,7 @@ class TestImpostorPipeline(unittest.TestCase):
             self.assertEqual(len(impostor_objs), 1, "Exactly one impostor billboard object must be created.")
 
             imp_obj = impostor_objs[0]
-            self.assertEqual(imp_obj.name, "SM_OrthoTree_LOD_Impostor")
+            self.assertEqual(imp_obj.name, "SM_OrthoTree_LOD1")
             self.assertTrue(imp_obj.get("_is_impostor", False), "Impostor tag _is_impostor must be True.")
             self.assertEqual(imp_obj.get("_impostor_mode", ""), "ORTHO_3_AXES")
 
@@ -126,12 +126,12 @@ class TestImpostorPipeline(unittest.TestCase):
             res = ops.generate_impostor()
             self.assertEqual(res, {"FINISHED"})
 
-            target_coll = bpy.data.collections.get("SM_OctaTree_LOD_Impostor")
+            target_coll = bpy.data.collections.get("SM_OctaTree_LOD1")
             self.assertIsNotNone(target_coll)
             if target_coll is None:
                 return
 
-            imp_obj = target_coll.objects.get("SM_OctaTree_LOD_Impostor")
+            imp_obj = target_coll.objects.get("SM_OctaTree_LOD1")
             self.assertIsNotNone(imp_obj)
             if imp_obj is None:
                 return
@@ -178,7 +178,7 @@ class TestImpostorPipeline(unittest.TestCase):
             res = ops.generate_impostor()
             self.assertEqual(res, {"FINISHED"})
 
-            imp_obj = bpy.data.objects.get("SM_ShaderAsset_LOD_Impostor")
+            imp_obj = bpy.data.objects.get("SM_ShaderAsset_LOD1")
             self.assertIsNotNone(imp_obj)
             if imp_obj is not None:
                 self.assertTrue(bool(imp_obj.get("_impostor_canonical", False)))
@@ -274,7 +274,7 @@ class TestImpostorPipeline(unittest.TestCase):
             res = ops.generate_impostor()
             self.assertEqual(res, {"FINISHED"})
 
-            imp_obj = bpy.data.objects.get("SM_SphereAsset_LOD_Impostor")
+            imp_obj = bpy.data.objects.get("SM_SphereAsset_LOD1")
             self.assertIsNotNone(imp_obj)
             if imp_obj is None:
                 return

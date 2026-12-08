@@ -44,6 +44,16 @@ def sync_rig_to_viewport(base_name: str) -> Optional[float]:
     rig_target = bpy.data.objects.get(f"{base_name}_Preview_Tracker_Target") if rig_coll else None
 
     imp_obj = bpy.data.objects.get(f"{base_name}_LOD_Impostor")
+    if imp_obj is None:
+        imp_obj = next(
+            (
+                o
+                for o in bpy.data.objects
+                if o.get("_is_impostor", False)
+                and (o.get("_impostor_base_name") == base_name or o.name.startswith(f"{base_name}_LOD"))
+            ),
+            None,
+        )
     billboard_target = bpy.data.objects.get(f"{base_name}_Impostor_ViewTarget") if imp_obj else None
 
     targets = [t for t in (rig_target, billboard_target) if t is not None]

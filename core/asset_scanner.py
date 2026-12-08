@@ -289,20 +289,21 @@ def scan_asset_state(
                     "collection_name": c_name,
                     "meshes": meshes,
                     "actual_tris": t_count,
-                    "is_impostor": False,
+                    "is_impostor": bool(meshes and all(bool(o.get("_is_impostor", False)) for o in meshes)),
                 }
 
-        imp_name = f"{asset_name}_LOD_Impostor"
-        c_imp = bdata_cols.get(imp_name)
-        if c_imp:
-            meshes = [o for o in list(c_imp.objects) if o.type == "MESH"]
-            t_count = sum(count_mesh_triangles(cast("bpy.types.Mesh | None", m.data)) for m in meshes)
-            existing_tiers[-1] = {
-                "collection_name": imp_name,
-                "meshes": meshes,
-                "actual_tris": t_count,
-                "is_impostor": True,
-            }
+        if not any(bool(info.get("is_impostor", False)) for info in existing_tiers.values()):
+            imp_name = f"{asset_name}_LOD_Impostor"
+            c_imp = bdata_cols.get(imp_name)
+            if c_imp:
+                meshes = [o for o in list(c_imp.objects) if o.type == "MESH"]
+                t_count = sum(count_mesh_triangles(cast("bpy.types.Mesh | None", m.data)) for m in meshes)
+                existing_tiers[-1] = {
+                    "collection_name": imp_name,
+                    "meshes": meshes,
+                    "actual_tris": t_count,
+                    "is_impostor": True,
+                }
 
     return {
         "base_meshes": base_meshes,
