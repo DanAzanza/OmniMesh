@@ -53,6 +53,20 @@ else:
         BlendData = object
 
 
+def _compute_local_merge_dist(obj: bpy.types.Object, world_dist: float) -> float:
+    """Converts a world-space merge threshold into object-local space using mean world scale."""
+    if world_dist <= 1e-8:
+        return 0.0
+    if obj.matrix_world is None:
+        return world_dist
+    try:
+        scale = obj.matrix_world.to_scale()
+        avg_scale = (abs(float(scale[0])) + abs(float(scale[1])) + abs(float(scale[2]))) / 3.0
+    except (AttributeError, TypeError, ValueError, IndexError):
+        return world_dist
+    return world_dist / avg_scale if avg_scale > 1e-6 else world_dist
+
+
 def _sanitize_and_decimate_tier_mesh(
     target_obj: bpy.types.Object,
     target_mesh: bpy.types.Mesh,
@@ -67,19 +81,16 @@ def _sanitize_and_decimate_tier_mesh(
     fov_v: float,
     armature_obj: bpy.types.Object | None,
     context: bpy.types.Context | None,
+    *,
+    is_from_lod0: bool = True,
 ) -> int:
-    """Runs BMesh sanitization, one-time occlusion, world-space slender culling, material/bone pruning, and conditional QEM."""
+    """Runs one-time sanitize & occlusion, world-space slender culling, SSE vertex welding, pruning, and Collapse QEM."""
     bm = bmesh.new()
     culled_slender_count = 0
     try:
         bm.from_mesh(target_mesh)
-        MeshSanitizer.sanitize_mesh_full(
-            bm,
-            options=SanitizeOptions(
-                epsilon_merge=tolerances.epsilon_merge,
-                w_crit=tolerances.w_crit,
-            ),
-        )
+        if is_from_lod0:
+            MeshSanitizer.sanitize_mesh_full(bm, options=SanitizeOptions())
 
         if bool(props.enable_occlusion_culling) and tier_idx == int(props.occlusion_lod_start):
             HardenedOcclusionCuller.cull_interior_faces(
@@ -101,6 +112,12 @@ def _sanitize_and_decimate_tier_mesh(
                 world_matrix=target_obj.matrix_world,
             )
             culled_slender_count += res_slender.get("culled_islands", 0)
+
+        local_merge_dist = _compute_local_merge_dist(target_obj, tolerances.epsilon_merge)
+        if local_merge_dist > 1e-8:
+            merged_verts = MeshSanitizer.merge_doubles_boundary_safe(bm, dist=local_merge_dist)
+            if merged_verts > 0:
+                MeshSanitizer.clean_loose_and_degenerates(bm)
 
         bm.to_mesh(target_mesh)
     finally:
@@ -241,6 +258,7 @@ def _process_merged_tier(
     all_decals = bool(lod0_mesh_objs) and all(MSFSMaterialAnalyzer.is_decal_mesh(o) for o in lod0_mesh_objs)
     desired_ratio = _resolve_desired_ratio(tier, tier_idx, tolerances, props, is_decal=all_decals)
 
+    is_from_lod0 = tier_idx == 1 or cascade_source_objs == lod0_mesh_objs
     culled_slender_count = _sanitize_and_decimate_tier_mesh(
         tier_obj,
         tier_mesh,
@@ -255,6 +273,7 @@ def _process_merged_tier(
         fov_v,
         armature_obj,
         context,
+        is_from_lod0=is_from_lod0,
     )
 
     owned_ref = False
@@ -390,6 +409,7 @@ def _process_unmerged_tier(
             fov_v,
             armature_obj,
             context,
+            is_from_lod0=is_from_lod0,
         )
 
         # Always reproject normals from LOD0 to prevent generational shading drift

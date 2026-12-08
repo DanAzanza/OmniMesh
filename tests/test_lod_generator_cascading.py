@@ -14,7 +14,7 @@ else:
 
 import core.lod_generator as lg_mod
 import core.lod_setup as lod_setup_mod
-from core.lod_generator import generate_all_lods
+from core.lod_generator import _compute_local_merge_dist, generate_all_lods
 
 
 @dataclass
@@ -138,7 +138,9 @@ def test_cascading_pipeline_occlusion_once_lod0_normals_and_count_reset() -> Non
         ),
         patch.object(lg_mod.CollectionCloneDAG, "get_or_create_sibling_collection", return_value=MagicMock()),
         patch.object(lg_mod.CollectionCloneDAG, "clone_collection_hierarchy", return_value={"pivot": MagicMock()}),
-        patch.object(lg_mod.MeshSanitizer, "sanitize_mesh_full"),
+        patch.object(lg_mod.MeshSanitizer, "sanitize_mesh_full") as m_san,
+        patch.object(lg_mod.MeshSanitizer, "merge_doubles_boundary_safe", return_value=3) as m_weld,
+        patch.object(lg_mod.MeshSanitizer, "clean_loose_and_degenerates") as m_clean,
         patch.object(lg_mod.SlenderFeatureCuller, "cull_slender_features", return_value={"culled_islands": 2}) as m_sl,
         patch.object(lg_mod.HardenedOcclusionCuller, "cull_interior_faces") as m_occ,
         patch.object(lg_mod.MeshDecimator, "purge_all_shape_keys"),
@@ -150,6 +152,14 @@ def test_cascading_pipeline_occlusion_once_lod0_normals_and_count_reset() -> Non
         assert ok is True
         lod0_obj.copy.assert_called_once()
         lod1_obj.copy.assert_called_once()
+        # Full sanitize runs ONLY once (LOD1 from LOD0), skipped on cascaded LOD2
+        m_san.assert_called_once()
+        # SSE merge-by-distance runs on both tiers with distance increasing at lower screen %
+        assert m_weld.call_count == 2
+        dist_lod1 = m_weld.call_args_list[0].kwargs["dist"]
+        dist_lod2 = m_weld.call_args_list[1].kwargs["dist"]
+        assert dist_lod2 > dist_lod1 > 0.0
+        assert m_clean.call_count == 2
         m_occ.assert_called_once()
         assert m_occ.call_args.args[0] is lod1_obj
         assert m_norm.call_count == 2
@@ -318,3 +328,11 @@ def test_draw_lod_card_clean_header_and_no_duplicate_pct(monkeypatch: Any) -> No
     prop_texts = [c.kwargs.get("text", "") for c in mock_row.prop.call_args_list]
     assert "Tris (~500)" in prop_texts and "Screen  (12.5m)" in prop_texts
     assert not any("%" in t for t in prop_texts)
+
+
+def test_compute_local_merge_dist_scales_with_object_matrix() -> None:
+    """Verify world-space SSE merge distance normalizes by object scale into local space."""
+    scaled_obj = MagicMock()
+    scaled_obj.matrix_world.to_scale.return_value = (0.01, 0.01, 0.01)
+    assert math.isclose(_compute_local_merge_dist(scaled_obj, 0.005), 0.5, rel_tol=1e-6)
+    assert _compute_local_merge_dist(scaled_obj, 0.0) == 0.0
