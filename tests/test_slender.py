@@ -6,6 +6,7 @@ Architected for Blender 4.2+ LTS & Blender 5.2 LTS.
 from __future__ import annotations
 
 import math
+from typing import Any, cast
 from unittest.mock import MagicMock
 
 from core.slender import SlenderFeatureCuller
@@ -128,3 +129,70 @@ def test_slender_total_extinction_safeguard():
     )
     # Extinction safeguard must preserve at least 1 island
     assert res["culled_faces"] < len(bm.faces)
+
+
+def test_analyze_island_geometry_world_matrix_scaling():
+    """Verify analyze_island_geometry evaluates dimensions, area, and volume in world space when world_matrix is given."""
+
+    class _ScaleMatrix:
+        def __init__(self, sx: float, sy: float, sz: float) -> None:
+            self.scale = (sx, sy, sz)
+
+        def __matmul__(self, vec: tuple[float, float, float]) -> tuple[float, float, float]:
+            return (vec[0] * self.scale[0], vec[1] * self.scale[1], vec[2] * self.scale[2])
+
+    # Unit-cube-like closed box (8 verts, 6 quad faces) with local extents 1.0 x 1.0 x 1.0
+    coords = [
+        (0.0, 0.0, 0.0),
+        (1.0, 0.0, 0.0),
+        (1.0, 1.0, 0.0),
+        (0.0, 1.0, 0.0),
+        (0.0, 0.0, 1.0),
+        (1.0, 0.0, 1.0),
+        (1.0, 1.0, 1.0),
+        (0.0, 1.0, 1.0),
+    ]
+    verts = [MagicMock(co=c) for c in coords]
+    face_defs = [
+        (0, 3, 2, 1),
+        (4, 5, 6, 7),
+        (0, 1, 5, 4),
+        (1, 2, 6, 5),
+        (2, 3, 7, 6),
+        (3, 0, 4, 7),
+    ]
+    faces = []
+    for idxs in face_defs:
+        f = MagicMock()
+        f.verts = [verts[i] for i in idxs]
+        f.edges = []
+        f.calc_area.return_value = 1.0
+        faces.append(f)
+
+    # Edge mocks so topology check sees 2 neighbors per edge (watertight)
+    edge_map: dict[tuple[int, int], MagicMock] = {}
+    for fi, idxs in enumerate(face_defs):
+        f_edges = []
+        for k in range(4):
+            a, b = idxs[k], idxs[(k + 1) % 4]
+            key = (min(a, b), max(a, b))
+            if key not in edge_map:
+                e = MagicMock()
+                e.link_faces = []
+                edge_map[key] = e
+            edge_map[key].link_faces.append(faces[fi])
+            f_edges.append(edge_map[key])
+        faces[fi].edges = f_edges
+
+    small_res = SlenderFeatureCuller.analyze_island_geometry(
+        faces, world_matrix=cast(Any, _ScaleMatrix(0.01, 0.01, 0.01))
+    )
+    large_res = SlenderFeatureCuller.analyze_island_geometry(
+        faces, world_matrix=cast(Any, _ScaleMatrix(10.0, 10.0, 10.0))
+    )
+
+    assert math.isclose(small_res["max_dim"], 0.01, rel_tol=1e-5)
+    assert math.isclose(large_res["max_dim"], 10.0, rel_tol=1e-5)
+    assert math.isclose(small_res["area"], 6.0 * (0.01**2), rel_tol=1e-4)
+    assert math.isclose(large_res["area"], 6.0 * (10.0**2), rel_tol=1e-4)
+    assert math.isclose(large_res["volume"], 1000.0, rel_tol=1e-4)

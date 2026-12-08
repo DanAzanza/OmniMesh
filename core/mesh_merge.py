@@ -179,12 +179,13 @@ class MeshMergeEngine:
         dvert_lay: bmesh.types.BMLayerItem[bmesh.types.BMDeformVert] | None,
         mat_to_global_idx: dict[bpy.types.Material | None, int],
         global_group_names: list[str],
+        context: bpy.types.Context | None = None,
     ) -> None:
         """Evaluates, transforms into pivot space, and appends one source object into target_bm."""
         eval_mesh = None
         eval_obj = None
         if ModifierManager.has_unapplied_modifiers(obj):
-            eval_mesh, eval_obj = ModifierManager.get_evaluated_mesh(obj, preserve_armature=True)
+            eval_mesh, eval_obj = ModifierManager.get_evaluated_mesh(obj, preserve_armature=True, context=context)
 
         src_mesh = cast("bpy.types.Mesh", eval_mesh if eval_mesh else obj.data)
         temp_bm = bmesh.new()
@@ -254,6 +255,7 @@ class MeshMergeEngine:
         output_obj_name: str,
         armature_obj: bpy.types.Object | None = None,
         pivot_obj: bpy.types.Object | None = None,
+        context: bpy.types.Context | None = None,
         *,
         blend_data: BlendData,
     ) -> bpy.types.Object | None:
@@ -294,6 +296,7 @@ class MeshMergeEngine:
                     dvert_lay,
                     mat_to_global_idx,
                     global_group_names,
+                    context=context,
                 )
 
             merged_mesh = blend_data.meshes.new(f"{output_obj_name}_Mesh")

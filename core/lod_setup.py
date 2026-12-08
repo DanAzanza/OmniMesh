@@ -6,6 +6,8 @@ import logging
 import math
 from typing import TYPE_CHECKING, cast
 
+from .compat import get_lod_tool
+from .exceptions import OmniMeshError
 from .hierarchy import CollectionCloneDAG
 from .lod_protocols import LODSettingsProtocol, LODTierProtocol
 from .metrics import compute_bounding_sphere, compute_vertical_fov
@@ -85,10 +87,15 @@ def compute_scene_camera_fov_and_bounds(
 
 
 def is_tier_in_sync(tier: LODTierProtocol, tier_coll: bpy.types.Collection | None) -> bool:
-    """Returns True if an existing baked LOD tier collection still matches target_tris_pct."""
+    """Returns True if an existing baked LOD tier collection still matches target_tris_pct and screen_size_pct."""
     last_target = float(tier.last_baked_target_pct)
     has_mesh_in_scene = bool(tier_coll and tier_coll.objects)
-    return has_mesh_in_scene and last_target > 0.0 and abs(tier.target_tris_pct - last_target) <= 0.01
+    if not (has_mesh_in_scene and last_target > 0.0 and abs(tier.target_tris_pct - last_target) <= 0.01):
+        return False
+    last_screen = float(tier.last_baked_screen_pct)
+    if last_screen > 0.0 and abs(tier.screen_size_pct - last_screen) > 0.01:
+        return False
+    return True
 
 
 def update_lod_summary_metrics(
@@ -127,3 +134,73 @@ def cleanup_shared_reference_mesh(
     except (RuntimeError, ReferenceError, AttributeError) as exc:
         logger.error("Cleanup shared_ref_merged_obj exception: %s", exc)
         return f"{shared_ref_merged_obj.name}: {exc}"
+
+
+def mark_lod_metadata(obj: bpy.types.Object, root_obj: bpy.types.Object | None, tier_idx: int) -> None:
+    """Populates OmniMesh LOD object metadata when the PropertyGroup extension is registered."""
+    lod_tool_meta = get_lod_tool(obj)
+    if lod_tool_meta is not None:
+        lod_tool_meta.lod_root_object = root_obj
+        lod_tool_meta.is_generated_lod = True
+        lod_tool_meta.lod_index = tier_idx
+
+
+def remove_existing_tier_object(
+    obj_name: str,
+    protected_objs: tuple[bpy.types.Object, ...],
+    *,
+    blend_data: BlendData,
+) -> None:
+    """Removes a pre-existing object with the target tier name and frees orphaned mesh data."""
+    bdata_objs = blend_data.objects if blend_data else None
+    existing = bdata_objs.get(obj_name) if bdata_objs else None
+    if not existing or existing in protected_objs or not bdata_objs:
+        return
+    old_mesh = cast("bpy.types.Mesh | None", existing.data)
+    bdata_objs.remove(existing, do_unlink=True)
+    bdata_meshes = blend_data.meshes if blend_data else None
+    if old_mesh and old_mesh.users == 0 and bdata_meshes:
+        try:
+            bdata_meshes.remove(old_mesh)
+        except (RuntimeError, ReferenceError, AttributeError) as exc:
+            logger.error("Failed deallocating orphan mesh %s: %s", old_mesh.name, exc)
+            raise OmniMeshError(f"Failed removing old mesh '{old_mesh.name}': {exc}") from exc
+
+
+def clone_mesh_object(
+    source_obj: bpy.types.Object,
+    new_name: str,
+    tier_coll: bpy.types.Collection | None,
+    tier_pivot: bpy.types.Object | None,
+    prev_pivots: tuple[bpy.types.Object | None, ...],
+    context: bpy.types.Context | None,
+) -> bpy.types.Object | None:
+    """Clones a source mesh object and its mesh datablock into tier_coll with pivot parenting."""
+    lod_obj = source_obj.copy()
+    if lod_obj is None:
+        return None
+    src_data = cast("bpy.types.Mesh | None", source_obj.data)
+    lod_mesh = cast("bpy.types.Mesh", src_data.copy() if src_data else src_data)
+    lod_obj.data = lod_mesh
+    lod_obj.name = new_name
+    if lod_obj.data:
+        lod_obj.data.name = f"{new_name}_Mesh"
+    if tier_coll:
+        tier_coll.objects.link(lod_obj)
+
+    if tier_pivot:
+        lod_parent = lod_obj.parent
+        pivot_names = {p.name for p in prev_pivots if p is not None}
+        is_parent_pivot = (
+            lod_parent is None
+            or lod_parent in prev_pivots
+            or (lod_parent is not None and lod_parent.name in pivot_names)
+            or (lod_parent is not None and "pivot" in lod_parent.name.lower())
+        )
+        if is_parent_pivot:
+            lod_obj.parent = tier_pivot
+            lod_obj.matrix_parent_inverse = source_obj.matrix_parent_inverse.copy()
+
+    if context and context.view_layer is not None:
+        context.view_layer.update()
+    return lod_obj

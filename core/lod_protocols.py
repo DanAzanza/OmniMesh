@@ -38,6 +38,7 @@ class LODSettingsProtocol(Protocol):
     occlusion_evaluate_alpha: bool
     pin_uv_seams: bool
     pin_material_borders: bool
+    preserve_silhouette: bool
     msfs_preserve_decals: bool
     purge_shape_keys: bool
     preserve_slot_indexing: bool

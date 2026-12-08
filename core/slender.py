@@ -21,13 +21,16 @@ logger = logging.getLogger(__name__)
 if TYPE_CHECKING:
     import bmesh
     import bpy
+    from mathutils import Matrix
 else:
     try:
         import bmesh
         import bpy
+        from mathutils import Matrix
     except ImportError:
         bpy = None
         bmesh = None
+        Matrix = None
 
 
 class SlenderFeatureCuller:
@@ -97,10 +100,15 @@ class SlenderFeatureCuller:
         return (tau_frac * 2.0 * root_radius_m) / s_frac
 
     @classmethod
-    def analyze_island_geometry(cls, face_group: Sequence[bmesh.types.BMFace]) -> dict[str, float]:
+    def analyze_island_geometry(
+        cls,
+        face_group: Sequence[bmesh.types.BMFace],
+        world_matrix: Matrix | None = None,
+    ) -> dict[str, float]:
         """
         Analyzes a connected face island's volume, area, bounding extents, and slenderness.
         Handles both watertight closed shells and open/uncapped cables, tubes, and ribbons.
+        When world_matrix is provided, evaluates extents, area, and volume in world space.
         """
         if not face_group:
             return {"thickness": 0.0, "aspect_ratio": 0.0, "volume": 0.0, "area": 0.0, "max_dim": 0.0}
@@ -109,37 +117,49 @@ class SlenderFeatureCuller:
         min_co = [float("inf"), float("inf"), float("inf")]
         max_co = [float("-inf"), float("-inf"), float("-inf")]
 
-        # First pass: collect unique vertices, bounding box, and centroid to eliminate translation offsets
-        unique_verts: set[bmesh.types.BMVert] = set()
+        # First pass: collect unique vertices (in world space if world_matrix given), bounding box, and centroid
+        vert_coords: dict[bmesh.types.BMVert, tuple[float, float, float]] = {}
         for f in face_group:
             for v in f.verts:
-                unique_verts.add(v)
-                co = v.co
+                if v in vert_coords:
+                    continue
+                raw_co = world_matrix @ v.co if world_matrix is not None else v.co
+                co = (float(raw_co[0]), float(raw_co[1]), float(raw_co[2]))
+                vert_coords[v] = co
                 for axis in range(3):
                     if co[axis] < min_co[axis]:
                         min_co[axis] = co[axis]
                     if co[axis] > max_co[axis]:
                         max_co[axis] = co[axis]
 
-        if not unique_verts:
+        if not vert_coords:
             return {"thickness": 0.0, "aspect_ratio": 0.0, "volume": 0.0, "area": 0.0, "max_dim": 0.0}
 
-        c_x = sum(v.co[0] for v in unique_verts) / len(unique_verts)
-        c_y = sum(v.co[1] for v in unique_verts) / len(unique_verts)
-        c_z = sum(v.co[2] for v in unique_verts) / len(unique_verts)
+        n_verts = len(vert_coords)
+        c_x = sum(co[0] for co in vert_coords.values()) / n_verts
+        c_y = sum(co[1] for co in vert_coords.values()) / n_verts
+        c_z = sum(co[2] for co in vert_coords.values()) / n_verts
 
         signed_volume = 0.0
         for f in face_group:
-            area = f.calc_area()
-            total_area += area
-
-            # Signed volume contribution relative to island centroid (eliminates spurious origin offset)
             verts = f.verts
+            if world_matrix is None:
+                total_area += f.calc_area()
             if len(verts) >= 3:
-                v0 = [verts[0].co[0] - c_x, verts[0].co[1] - c_y, verts[0].co[2] - c_z]
+                p0 = vert_coords[verts[0]]
+                v0 = (p0[0] - c_x, p0[1] - c_y, p0[2] - c_z)
                 for i in range(1, len(verts) - 1):
-                    v1 = [verts[i].co[0] - c_x, verts[i].co[1] - c_y, verts[i].co[2] - c_z]
-                    v2 = [verts[i + 1].co[0] - c_x, verts[i + 1].co[1] - c_y, verts[i + 1].co[2] - c_z]
+                    p1 = vert_coords[verts[i]]
+                    p2 = vert_coords[verts[i + 1]]
+                    if world_matrix is not None:
+                        e1x, e1y, e1z = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+                        e2x, e2y, e2z = p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]
+                        ax = e1y * e2z - e1z * e2y
+                        ay = e1z * e2x - e1x * e2z
+                        az = e1x * e2y - e1y * e2x
+                        total_area += 0.5 * math.sqrt(ax * ax + ay * ay + az * az)
+                    v1 = (p1[0] - c_x, p1[1] - c_y, p1[2] - c_z)
+                    v2 = (p2[0] - c_x, p2[1] - c_y, p2[2] - c_z)
                     # 1/6 * v0 . (v1 x v2)
                     cr_x = v1[1] * v2[2] - v1[2] * v2[1]
                     cr_y = v1[2] * v2[0] - v1[0] * v2[2]
@@ -184,7 +204,10 @@ class SlenderFeatureCuller:
 
         # 2. Open cylindrical tube / cable (boundary edges form end rings): derive diameter from ring perimeter
         if boundary_edges and total_area > 1e-8:
-            total_b_len = sum(e.calc_length() for e in boundary_edges)
+            if world_matrix is not None:
+                total_b_len = sum(math.dist(vert_coords[e.verts[0]], vert_coords[e.verts[1]]) for e in boundary_edges)
+            else:
+                total_b_len = sum(e.calc_length() for e in boundary_edges)
             # Typically 2 end rings for an open tube
             num_rings = 2 if len(boundary_edges) >= 6 else 1
             avg_ring_circ = total_b_len / num_rings
@@ -220,6 +243,7 @@ class SlenderFeatureCuller:
         root_radius_m: float = 1.0,
         tau_sse: float = 0.08,
         protect_silhouettes: bool = False,
+        world_matrix: Matrix | None = None,
     ) -> dict[str, int]:
         """
         Identifies and removes all sub-pixel small parts and slender face islands from BMesh.
@@ -266,7 +290,7 @@ class SlenderFeatureCuller:
         culled_islands_count = 0
 
         for island in islands:
-            analysis = cls.analyze_island_geometry(island)
+            analysis = cls.analyze_island_geometry(island, world_matrix=world_matrix)
             thickness = analysis["thickness"]
             aspect_ratio = analysis["aspect_ratio"]
             max_dim = analysis["max_dim"]

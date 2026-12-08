@@ -267,15 +267,6 @@ class _UsersProto(Protocol):
     users: int
 
 
-@runtime_checkable
-class _HasLoopsPolys(Protocol):
-    @property
-    def loops(self) -> object: ...
-
-    @property
-    def polygons(self) -> object: ...
-
-
 def _matrix_fallback(mat: M, identity_fallback: bool) -> M:
     """Returns an identity matrix matching ``mat`` type or a safe copy on failure."""
     if identity_fallback:
@@ -530,10 +521,13 @@ def get_scene_eevee(scene: object | None) -> EeveeSettingsProtocol | None:
 
 def count_mesh_triangles(mesh_data: bpy.types.Mesh | None) -> int:
     """Computes accurate triangle count in O(1) via loop-poly invariant (n_loops - 2 * n_polys)."""
-    if not isinstance(mesh_data, _HasLoopsPolys):
+    if mesh_data is None:
         return 0
-    loops: object = mesh_data.loops
-    polys: object = mesh_data.polygons
+    try:
+        loops: object = mesh_data.loops
+        polys: object = mesh_data.polygons
+    except AttributeError:
+        return 0
     if not isinstance(loops, Sized) or not isinstance(polys, Sized):
         return 0
     n_loops = len(loops)

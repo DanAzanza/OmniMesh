@@ -1,0 +1,300 @@
+"""Unit tests for the cascading LOD generator pipeline, conditional QEM, and selective sync."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import math
+from typing import TYPE_CHECKING as _TC, Any, Any as _Any
+from unittest.mock import MagicMock, patch
+
+if _TC:
+    _MockBase: type[_Any] = object
+else:
+    _MockBase = object
+
+import core.lod_generator as lg_mod
+import core.lod_setup as lod_setup_mod
+from core.lod_generator import generate_all_lods
+
+
+@dataclass
+class _Vec3:
+    x: float = 0.0
+    y: float = 0.0
+    z: float = 0.0
+
+    def __getitem__(self, idx: int) -> float:
+        return (self.x, self.y, self.z)[idx]
+
+
+@dataclass
+class _TierDouble:
+    screen_size_pct: float = 50.0
+    target_tris_pct: float = 50.0
+    distance_m: float = 15.0
+    last_baked_target_pct: float = 0.0
+    last_baked_screen_pct: float = 0.0
+    actual_tris: int = 0
+    actual_triangles: int = 0
+    mat_slots_count: int = 0
+    generated_obj: Any = None
+    state: str = "PENDING"
+    target_tris: int = 100
+
+
+@dataclass
+class _LODPropsDouble(_MockBase):
+    enable_slender_culling: bool = True
+    tau_sse: float = 1.0
+    enable_occlusion_culling: bool = True
+    occlusion_lod_start: int = 1
+    occlusion_ray_density: int = 8
+    occlusion_evaluate_alpha: bool = True
+    pin_uv_seams: bool = True
+    pin_material_borders: bool = True
+    preserve_silhouette: bool = True
+    msfs_preserve_decals: bool = True
+    purge_shape_keys: bool = True
+    preserve_slot_indexing: bool = False
+    enable_bone_pruning: bool = True
+    max_bone_influences: int = 4
+    hierarchy_mode: str = "PRESERVE"
+    consolidate_hierarchy: bool = False
+    merge_start_tier: int = 1
+    enable_impostor_lod: bool = False
+    lods: list[_TierDouble] = field(default_factory=lambda: [_TierDouble(100.0, 100.0), _TierDouble(50.0, 50.0)])
+    last_culled_slender_count: int = 0
+    last_generated_base_tris: int = 0
+    last_generated_final_tris: int = 0
+    last_generated_reduction_pct: float = 0.0
+    last_generated_tier_count: int = 0
+
+
+def _make_tri_mesh_mock(tri_count: int) -> MagicMock:
+    mesh = MagicMock()
+    mesh.loops = [0] * (tri_count * 3)
+    mesh.polygons = [MagicMock(vertices=[0, 1, 2]) for _ in range(tri_count)]
+    mesh.vertices = [MagicMock(co=_Vec3(0.0, 0.0, 0.0)), MagicMock(co=_Vec3(1.0, 1.0, 1.0))]
+    mesh.shape_keys = None
+    return mesh
+
+
+def _make_mesh_obj_mock(name: str, tri_count: int) -> MagicMock:
+    obj = MagicMock()
+    obj.name = name
+    obj.type = "MESH"
+    obj.data = _make_tri_mesh_mock(tri_count)
+    obj.bound_box = [(0.0, 0.0, 0.0), (1.0, 1.0, 1.0)]
+    obj.matrix_world = MagicMock()
+    obj.matrix_world.__matmul__.side_effect = lambda v: v
+    obj.material_slots = [MagicMock()]
+    obj.vertex_groups = []
+    obj.modifiers = []
+    obj.parent = None
+    return obj
+
+
+def _make_scene_ctx() -> MagicMock:
+    ctx = MagicMock()
+    ctx.scene.render.resolution_x = 1920
+    ctx.scene.render.resolution_y = 1080
+    ctx.scene.camera.type = "CAMERA"
+    ctx.scene.camera.data.angle = 1.0
+    ctx.scene.camera.data.sensor_fit = "AUTO"
+    return ctx
+
+
+def test_cascading_pipeline_occlusion_once_lod0_normals_and_count_reset() -> None:
+    """Verify LOD2 cascades from LOD1, occlusion runs once, normals target LOD0, and slender count resets."""
+    bdata = MagicMock()
+    ctx = _make_scene_ctx()
+    props = _LODPropsDouble(
+        occlusion_lod_start=1,
+        preserve_silhouette=True,
+        last_culled_slender_count=99,
+        lods=[_TierDouble(100.0, 100.0), _TierDouble(50.0, 50.0), _TierDouble(25.0, 25.0)],
+    )
+
+    lod0_obj = _make_mesh_obj_mock("Prop_Base", 100)
+    lod1_obj = _make_mesh_obj_mock("Prop_Base_LOD1", 70)
+    lod2_obj = _make_mesh_obj_mock("Prop_Base_LOD2", 40)
+
+    lod0_obj.copy.return_value = lod1_obj
+    lod0_obj.data.copy.return_value = lod1_obj.data
+    lod1_obj.copy.return_value = lod2_obj
+    lod1_obj.data.copy.return_value = lod2_obj.data
+
+    fake_bmesh_mod = MagicMock()
+    fake_bmesh_mod.new.return_value = MagicMock()
+
+    with (
+        patch.object(lg_mod, "bpy", MagicMock()),
+        patch.object(lg_mod, "bmesh", fake_bmesh_mod),
+        patch.object(lod_setup_mod, "Vector", lambda b: _Vec3(b[0], b[1], b[2])),
+        patch.object(
+            lg_mod.CollectionCloneDAG,
+            "wrap_loose_objects_into_root_collection",
+            return_value=(MagicMock(), MagicMock()),
+        ),
+        patch.object(lg_mod.CollectionCloneDAG, "get_or_create_sibling_collection", return_value=MagicMock()),
+        patch.object(lg_mod.CollectionCloneDAG, "clone_collection_hierarchy", return_value={"pivot": MagicMock()}),
+        patch.object(lg_mod.MeshSanitizer, "sanitize_mesh_full"),
+        patch.object(lg_mod.SlenderFeatureCuller, "cull_slender_features", return_value={"culled_islands": 2}) as m_sl,
+        patch.object(lg_mod.HardenedOcclusionCuller, "cull_interior_faces") as m_occ,
+        patch.object(lg_mod.MeshDecimator, "apply_planar_limited_dissolve"),
+        patch.object(lg_mod.MeshDecimator, "tag_boundaries_and_uv_seams", return_value={0}),
+        patch.object(lg_mod.MeshDecimator, "inject_curvature_weights"),
+        patch.object(lg_mod.MeshDecimator, "purge_all_shape_keys"),
+        patch.object(lg_mod.MeshDecimator, "execute_decimate_qem"),
+        patch.object(lg_mod.MaterialOptimizer, "consolidate_micro_materials"),
+        patch.object(lg_mod.NormalManager, "reproject_custom_split_normals") as m_norm,
+    ):
+        ok, _ = generate_all_lods(ctx, props, [lod0_obj], base_name="Prop", blend_data=bdata)
+        assert ok is True
+        lod0_obj.copy.assert_called_once()
+        lod1_obj.copy.assert_called_once()
+        m_occ.assert_called_once()
+        assert m_occ.call_args.args[0] is lod1_obj
+        assert m_norm.call_count == 2
+        assert m_norm.call_args_list[0].args[:2] == (lod1_obj, lod0_obj)
+        assert m_norm.call_args_list[1].args[:2] == (lod2_obj, lod0_obj)
+        assert props.last_culled_slender_count == 4
+        assert m_sl.call_args_list[0].kwargs["protect_silhouettes"] is True
+        assert m_sl.call_args_list[0].kwargs["world_matrix"] is lod1_obj.matrix_world
+
+
+def test_conditional_qem_skips_within_budget_and_adjusts_ratio() -> None:
+    """Verify QEM is skipped when culling meets target_tris and uses adjusted ratio otherwise."""
+    bdata = MagicMock()
+    ctx = _make_scene_ctx()
+    lod0_obj = _make_mesh_obj_mock("Chair", 100)
+
+    fake_bmesh_mod = MagicMock()
+    fake_bmesh_mod.new.return_value = MagicMock()
+
+    # Case A: Culling brings mesh to 40 tris, below target of 50 tris (50%) -> QEM & dissolve skipped
+    lod1_under = _make_mesh_obj_mock("Chair_LOD1", 40)
+    lod0_obj.copy.return_value = lod1_under
+    lod0_obj.data.copy.return_value = lod1_under.data
+
+    props_a = _LODPropsDouble(lods=[_TierDouble(100.0, 100.0), _TierDouble(50.0, 50.0)])
+    with (
+        patch.object(lg_mod, "bpy", MagicMock()),
+        patch.object(lg_mod, "bmesh", fake_bmesh_mod),
+        patch.object(lod_setup_mod, "Vector", lambda b: _Vec3(b[0], b[1], b[2])),
+        patch.object(
+            lg_mod.CollectionCloneDAG,
+            "wrap_loose_objects_into_root_collection",
+            return_value=(MagicMock(), MagicMock()),
+        ),
+        patch.object(lg_mod.CollectionCloneDAG, "get_or_create_sibling_collection", return_value=MagicMock()),
+        patch.object(lg_mod.CollectionCloneDAG, "clone_collection_hierarchy", return_value={"pivot": MagicMock()}),
+        patch.object(lg_mod.MeshSanitizer, "sanitize_mesh_full"),
+        patch.object(lg_mod.SlenderFeatureCuller, "cull_slender_features", return_value={"culled_islands": 1}),
+        patch.object(lg_mod.HardenedOcclusionCuller, "cull_interior_faces"),
+        patch.object(lg_mod.MeshDecimator, "apply_planar_limited_dissolve") as m_dis,
+        patch.object(lg_mod.MeshDecimator, "execute_decimate_qem") as m_qem,
+        patch.object(lg_mod.MaterialOptimizer, "consolidate_micro_materials"),
+        patch.object(lg_mod.NormalManager, "reproject_custom_split_normals"),
+    ):
+        ok, _ = generate_all_lods(ctx, props_a, [lod0_obj], base_name="Chair", blend_data=bdata)
+        assert ok is True
+        m_dis.assert_not_called()
+        m_qem.assert_not_called()
+
+    # Case B: Mesh stays at 50 tris after culling, target is 25 tris (25%) -> QEM ratio = 25/50 = 0.5
+    lod1_over = _make_mesh_obj_mock("Chair_LOD1", 50)
+    lod0_obj.copy.return_value = lod1_over
+    lod0_obj.data.copy.return_value = lod1_over.data
+
+    props_b = _LODPropsDouble(lods=[_TierDouble(100.0, 100.0), _TierDouble(50.0, 25.0)])
+    with (
+        patch.object(lg_mod, "bpy", MagicMock()),
+        patch.object(lg_mod, "bmesh", fake_bmesh_mod),
+        patch.object(lod_setup_mod, "Vector", lambda b: _Vec3(b[0], b[1], b[2])),
+        patch.object(
+            lg_mod.CollectionCloneDAG,
+            "wrap_loose_objects_into_root_collection",
+            return_value=(MagicMock(), MagicMock()),
+        ),
+        patch.object(lg_mod.CollectionCloneDAG, "get_or_create_sibling_collection", return_value=MagicMock()),
+        patch.object(lg_mod.CollectionCloneDAG, "clone_collection_hierarchy", return_value={"pivot": MagicMock()}),
+        patch.object(lg_mod.MeshSanitizer, "sanitize_mesh_full"),
+        patch.object(lg_mod.SlenderFeatureCuller, "cull_slender_features", return_value={"culled_islands": 0}),
+        patch.object(lg_mod.HardenedOcclusionCuller, "cull_interior_faces"),
+        patch.object(lg_mod.MeshDecimator, "apply_planar_limited_dissolve") as m_dis_b,
+        patch.object(lg_mod.MeshDecimator, "tag_boundaries_and_uv_seams", return_value={0}),
+        patch.object(lg_mod.MeshDecimator, "inject_curvature_weights"),
+        patch.object(lg_mod.MeshDecimator, "execute_decimate_qem") as m_qem_b,
+        patch.object(lg_mod.MaterialOptimizer, "consolidate_micro_materials"),
+        patch.object(lg_mod.NormalManager, "reproject_custom_split_normals"),
+    ):
+        ok, _ = generate_all_lods(ctx, props_b, [lod0_obj], base_name="Chair", blend_data=bdata)
+        assert ok is True
+        m_dis_b.assert_called_once()
+        m_qem_b.assert_called_once()
+        assert math.isclose(m_qem_b.call_args.args[1], 0.5, rel_tol=1e-4)
+
+
+def test_is_tier_in_sync_and_selective_out_of_sync_edit() -> None:
+    """Verify screen_size_pct invalidates sync and editing LOD1 leaves in-sync LOD2 untouched."""
+    tier_synced = _TierDouble(
+        screen_size_pct=50.0,
+        target_tris_pct=40.0,
+        last_baked_target_pct=40.0,
+        last_baked_screen_pct=50.0,
+    )
+    coll_nonempty = MagicMock()
+    coll_nonempty.objects = [MagicMock(type="MESH")]
+    assert lod_setup_mod.is_tier_in_sync(tier_synced, coll_nonempty) is True
+
+    tier_synced.screen_size_pct = 35.0
+    assert lod_setup_mod.is_tier_in_sync(tier_synced, coll_nonempty) is False
+
+    bdata = MagicMock()
+    ctx = _make_scene_ctx()
+    lod0_obj = _make_mesh_obj_mock("Crate", 80)
+    lod1_obj = _make_mesh_obj_mock("Crate_LOD1", 40)
+    lod0_obj.copy.return_value = lod1_obj
+    lod0_obj.data.copy.return_value = lod1_obj.data
+
+    t1 = _TierDouble(50.0, 45.0, last_baked_target_pct=50.0, last_baked_screen_pct=50.0, state="BAKED")
+    t2 = _TierDouble(25.0, 25.0, last_baked_target_pct=25.0, last_baked_screen_pct=25.0, state="BAKED")
+    props = _LODPropsDouble(lods=[_TierDouble(100.0, 100.0), t1, t2])
+
+    class _CollObjs(list[Any]):
+        def link(self, obj: Any) -> None:
+            self.append(obj)
+
+    coll1 = MagicMock()
+    coll1.objects = _CollObjs([lod1_obj])
+    coll2 = MagicMock()
+    coll2.objects = _CollObjs([MagicMock(type="MESH")])
+
+    fake_bmesh_mod = MagicMock()
+    fake_bmesh_mod.new.return_value = MagicMock()
+
+    with (
+        patch.object(lg_mod, "bpy", MagicMock()),
+        patch.object(lg_mod, "bmesh", fake_bmesh_mod),
+        patch.object(lod_setup_mod, "Vector", lambda b: _Vec3(b[0], b[1], b[2])),
+        patch.object(
+            lg_mod.CollectionCloneDAG,
+            "wrap_loose_objects_into_root_collection",
+            return_value=(MagicMock(), MagicMock()),
+        ),
+        patch.object(lg_mod.CollectionCloneDAG, "get_or_create_sibling_collection", side_effect=[coll1, coll2]),
+        patch.object(lg_mod.CollectionCloneDAG, "clone_collection_hierarchy", return_value={"pivot": MagicMock()}),
+        patch.object(lg_mod.MeshSanitizer, "sanitize_mesh_full"),
+        patch.object(lg_mod.SlenderFeatureCuller, "cull_slender_features", return_value={"culled_islands": 0}),
+        patch.object(lg_mod.HardenedOcclusionCuller, "cull_interior_faces"),
+        patch.object(lg_mod.MeshDecimator, "apply_planar_limited_dissolve"),
+        patch.object(lg_mod.MeshDecimator, "tag_boundaries_and_uv_seams", return_value={0}),
+        patch.object(lg_mod.MeshDecimator, "inject_curvature_weights"),
+        patch.object(lg_mod.MeshDecimator, "execute_decimate_qem"),
+        patch.object(lg_mod.MaterialOptimizer, "consolidate_micro_materials"),
+        patch.object(lg_mod.NormalManager, "reproject_custom_split_normals"),
+    ):
+        ok, msg = generate_all_lods(ctx, props, [lod0_obj], base_name="Crate", only_out_of_sync=True, blend_data=bdata)
+        assert ok is True
+        assert "1 out-of-sync" in msg

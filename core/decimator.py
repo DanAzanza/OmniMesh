@@ -81,45 +81,32 @@ class MeshDecimator:
             logger.error("Decimator lookup table initialization failed: %s", exc)
             raise DecimationError(f"Failed to initialize BMesh lookup tables for boundary tagging: {exc}") from exc
 
-        # 1. Tag Boundaries & Non-Manifold Junctions (Always protected for topological integrity)
-        for edge in bm.edges:
-            if not edge.is_valid:
-                continue
-            num_faces = len(edge.link_faces)
-            if edge.is_boundary or num_faces != 2:
-                for v in edge.verts:
-                    pinned_vert_indices.add(v.index)
-
-        # 2. Tag Sharp Marks & Seam Edges
-        if pin_sharp_edges:
-            for edge in bm.edges:
-                if not edge.is_valid:
-                    continue
-                if edge.seam or not edge.smooth:
-                    for v in edge.verts:
-                        pinned_vert_indices.add(v.index)
-
-        # 3. Tag Material Boundaries
-        if pin_material_borders:
-            for edge in bm.edges:
-                if not edge.is_valid or len(edge.link_faces) != 2:
-                    continue
-                f1, f2 = edge.link_faces[0], edge.link_faces[1]
-                if f1.material_index != f2.material_index:
-                    for v in edge.verts:
-                        pinned_vert_indices.add(v.index)
-
-        # 4. Tag UV Seams across Face Loops (Winding-Order Invariant)
         uv_layers = []
         if pin_uv_seams and bm.loops is not None and bm.loops.layers is not None and bm.loops.layers.uv is not None:
             uv_layers = list(bm.loops.layers.uv.values())
 
-        if uv_layers:
-            for edge in bm.edges:
-                if not edge.is_valid or len(edge.link_faces) != 2:
-                    continue
+        # Single-pass tagging over edges: Boundaries, Sharp/Seam, Material Borders, and UV Seams
+        for edge in bm.edges:
+            if not edge.is_valid:
+                continue
+            num_faces = len(edge.link_faces)
+            is_pinned = edge.is_boundary or num_faces != 2 or (pin_sharp_edges and (edge.seam or not edge.smooth))
+
+            if not is_pinned and pin_material_borders and num_faces == 2:
+                f1, f2 = edge.link_faces[0], edge.link_faces[1]
+                if f1.material_index != f2.material_index:
+                    is_pinned = True
+
+            if is_pinned:
+                for v in edge.verts:
+                    pinned_vert_indices.add(v.index)
+                continue
+
+            if uv_layers and num_faces == 2:
                 f1, f2 = edge.link_faces[0], edge.link_faces[1]
                 v0, v1 = edge.verts[0], edge.verts[1]
+                if v0.index in pinned_vert_indices and v1.index in pinned_vert_indices:
+                    continue
 
                 for uv_layer in uv_layers:
                     try:
@@ -131,9 +118,7 @@ class MeshDecimator:
                         if lp1_v0 and lp2_v0:
                             uv1 = lp1_v0[uv_layer].uv
                             uv2 = lp2_v0[uv_layer].uv
-                            du = float(uv1[0] - uv2[0])
-                            dv = float(uv1[1] - uv2[1])
-                            if math.hypot(du, dv) > UV_SEAM_EPSILON:
+                            if math.hypot(float(uv1[0] - uv2[0]), float(uv1[1] - uv2[1])) > UV_SEAM_EPSILON:
                                 pinned_vert_indices.add(v0.index)
                                 pinned_vert_indices.add(v1.index)
                                 break
@@ -141,9 +126,7 @@ class MeshDecimator:
                         if lp1_v1 and lp2_v1:
                             uv1 = lp1_v1[uv_layer].uv
                             uv2 = lp2_v1[uv_layer].uv
-                            du = float(uv1[0] - uv2[0])
-                            dv = float(uv1[1] - uv2[1])
-                            if math.hypot(du, dv) > UV_SEAM_EPSILON:
+                            if math.hypot(float(uv1[0] - uv2[0]), float(uv1[1] - uv2[1])) > UV_SEAM_EPSILON:
                                 pinned_vert_indices.add(v0.index)
                                 pinned_vert_indices.add(v1.index)
                                 break

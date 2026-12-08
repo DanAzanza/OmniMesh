@@ -270,6 +270,7 @@ class TestLODGenerationPipeline(unittest.TestCase):
                     occlusion_evaluate_alpha=False,
                     pin_uv_seams=True,
                     pin_material_borders=True,
+                    preserve_silhouette=True,
                     msfs_preserve_decals=False,
                     purge_shape_keys=True,
                     preserve_slot_indexing=True,
@@ -356,6 +357,72 @@ class TestLODGenerationPipeline(unittest.TestCase):
             lod1_meshes = [o for o in list(cast(Any, lod1_coll.objects)) if o.type == "MESH"]
             self.assertEqual(len(lod1_meshes), 1, f"Expected stale x1_Hull purged, got {[o.name for o in lod1_meshes]}")
             self.assertIsNone(bpy.data.objects.get("x1_Hull"))
+
+    def test_cascading_lods_with_unapplied_modifier_and_selective_sync(self) -> None:
+        """Verify LOD0 unapplied modifiers evaluate accurately, LOD0 stays untouched, and selective sync works."""
+        with in_blender_sandbox() as scene:
+            if scene is None or bpy is None:
+                return
+            import bmesh
+
+            mesh = bpy.data.meshes.new("SM_SubsurfCube_Mesh")
+            bm = bmesh.new()
+            bmesh.ops.create_cube(bm, size=2.0)
+            bm.to_mesh(mesh)
+            bm.free()
+            mesh.update()
+
+            obj = bpy.data.objects.new("SM_SubsurfCube", mesh)
+            sub_mod = cast(Any, obj.modifiers.new(name="Subsurf", type="SUBSURF"))
+            sub_mod.levels = 2
+            sub_mod.render_levels = 2
+            scene.collection.objects.link(obj)
+            obj.select_set(True)
+            bpy.context.view_layer.objects.active = obj
+
+            props: Any = getattr(scene, "lod_tool", None)
+            if props is None:
+                return
+            props.export_base_name = "SM_SubsurfCube"
+            props.lod_count = 3
+
+            ops: Any = cast(Any, bpy.ops).omnimesh
+            self.assertEqual(ops.analyze_and_configure(), {"FINISHED"})
+            self.assertEqual(ops.generate_all(), {"FINISHED"})
+
+            # Evaluated LOD0 subsurf level 2 cube = 96 quads = 192 triangles (raw mesh is only 12)
+            self.assertGreater(props.lods[0].actual_tris, 100)
+            self.assertGreater(props.last_generated_base_tris, 100)
+
+            # LOD0 must remain untouched with its SUBSURF modifier intact
+            self.assertEqual(len(obj.modifiers), 1)
+            self.assertEqual(obj.modifiers[0].type, "SUBSURF")
+
+            lod1_coll = bpy.data.collections.get("SM_SubsurfCube_LOD1")
+            lod2_coll = bpy.data.collections.get("SM_SubsurfCube_LOD2")
+            self.assertIsNotNone(lod1_coll)
+            self.assertIsNotNone(lod2_coll)
+            if lod1_coll is None or lod2_coll is None:
+                return
+
+            lod1_obj = next(o for o in list(cast(Any, lod1_coll.objects)) if o.type == "MESH")
+            lod2_obj = next(o for o in list(cast(Any, lod2_coll.objects)) if o.type == "MESH")
+            self.assertEqual(len(lod1_obj.modifiers), 0)
+            lod1_tris = sum(max(0, len(p.vertices) - 2) for p in cast(Any, lod1_obj.data).polygons)
+            lod2_tris = sum(max(0, len(p.vertices) - 2) for p in cast(Any, lod2_obj.data).polygons)
+            self.assertLess(lod1_tris, props.lods[0].actual_tris)
+            self.assertLessEqual(lod2_tris, lod1_tris)
+
+            # Edit only LOD1 and run only_out_of_sync=True: must succeed cleanly without touching LOD2
+            lod2_tris_before = lod2_tris
+            props.lods[1].target_tris_pct = max(5.0, float(props.lods[1].target_tris_pct) * 0.5)
+            self.assertEqual(ops.generate_all(only_out_of_sync=True), {"FINISHED"})
+            lod1_obj_after = next(o for o in list(cast(Any, lod1_coll.objects)) if o.type == "MESH")
+            lod2_obj_after = next(o for o in list(cast(Any, lod2_coll.objects)) if o.type == "MESH")
+            lod1_tris_after = sum(max(0, len(p.vertices) - 2) for p in cast(Any, lod1_obj_after.data).polygons)
+            lod2_tris_after = sum(max(0, len(p.vertices) - 2) for p in cast(Any, lod2_obj_after.data).polygons)
+            self.assertLess(lod1_tris_after, lod1_tris)
+            self.assertEqual(lod2_tris_after, lod2_tris_before)
 
 
 if __name__ == "__main__":

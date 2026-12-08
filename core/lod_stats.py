@@ -74,13 +74,16 @@ def _count_triangles(mesh_data: object) -> int:
     return 0
 
 
-def _compute_lod0_stats(mesh_objs: list[bpy.types.Object]) -> tuple[int, int]:
+def _compute_lod0_stats(
+    mesh_objs: list[bpy.types.Object],
+    context: bpy.types.Context | None = None,
+) -> tuple[int, int]:
     """Calculates initial triangle count and material slot count for LOD0."""
     tier_tris = 0
     tier_mats = sum(len(obj.material_slots) for obj in mesh_objs)
     for obj in mesh_objs:
         if ModifierManager.has_unapplied_modifiers(obj):
-            eval_mesh, eval_obj = ModifierManager.get_evaluated_mesh(obj, preserve_armature=True)
+            eval_mesh, eval_obj = ModifierManager.get_evaluated_mesh(obj, preserve_armature=True, context=context)
             if eval_mesh:
                 try:
                     tier_tris += _count_triangles(eval_mesh)

@@ -376,6 +376,7 @@ class FakeLODProps(_MockBase):
     occlusion_evaluate_alpha: bool = True
     pin_uv_seams: bool = True
     pin_material_borders: bool = True
+    preserve_silhouette: bool = True
     msfs_preserve_decals: bool = True
     purge_shape_keys: bool = True
     preserve_slot_indexing: bool = False
