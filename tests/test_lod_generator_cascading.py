@@ -141,9 +141,6 @@ def test_cascading_pipeline_occlusion_once_lod0_normals_and_count_reset() -> Non
         patch.object(lg_mod.MeshSanitizer, "sanitize_mesh_full"),
         patch.object(lg_mod.SlenderFeatureCuller, "cull_slender_features", return_value={"culled_islands": 2}) as m_sl,
         patch.object(lg_mod.HardenedOcclusionCuller, "cull_interior_faces") as m_occ,
-        patch.object(lg_mod.MeshDecimator, "apply_planar_limited_dissolve"),
-        patch.object(lg_mod.MeshDecimator, "tag_boundaries_and_uv_seams", return_value={0}),
-        patch.object(lg_mod.MeshDecimator, "inject_curvature_weights"),
         patch.object(lg_mod.MeshDecimator, "purge_all_shape_keys"),
         patch.object(lg_mod.MeshDecimator, "execute_decimate_qem"),
         patch.object(lg_mod.MaterialOptimizer, "consolidate_micro_materials"),
@@ -192,17 +189,15 @@ def test_conditional_qem_skips_within_budget_and_adjusts_ratio() -> None:
         patch.object(lg_mod.MeshSanitizer, "sanitize_mesh_full"),
         patch.object(lg_mod.SlenderFeatureCuller, "cull_slender_features", return_value={"culled_islands": 1}),
         patch.object(lg_mod.HardenedOcclusionCuller, "cull_interior_faces"),
-        patch.object(lg_mod.MeshDecimator, "apply_planar_limited_dissolve") as m_dis,
         patch.object(lg_mod.MeshDecimator, "execute_decimate_qem") as m_qem,
         patch.object(lg_mod.MaterialOptimizer, "consolidate_micro_materials"),
         patch.object(lg_mod.NormalManager, "reproject_custom_split_normals"),
     ):
         ok, _ = generate_all_lods(ctx, props_a, [lod0_obj], base_name="Chair", blend_data=bdata)
         assert ok is True
-        m_dis.assert_not_called()
         m_qem.assert_not_called()
 
-    # Case B: Mesh stays at 50 tris after culling, target is 25 tris (25%) -> QEM ratio = 25/50 = 0.5
+    # Case B: Mesh stays at 50 tris after culling, target is 25 tris (25%) -> QEM ratio = 25/50 = 0.5 with native delimit
     lod1_over = _make_mesh_obj_mock("Chair_LOD1", 50)
     lod0_obj.copy.return_value = lod1_over
     lod0_obj.data.copy.return_value = lod1_over.data
@@ -222,18 +217,16 @@ def test_conditional_qem_skips_within_budget_and_adjusts_ratio() -> None:
         patch.object(lg_mod.MeshSanitizer, "sanitize_mesh_full"),
         patch.object(lg_mod.SlenderFeatureCuller, "cull_slender_features", return_value={"culled_islands": 0}),
         patch.object(lg_mod.HardenedOcclusionCuller, "cull_interior_faces"),
-        patch.object(lg_mod.MeshDecimator, "apply_planar_limited_dissolve") as m_dis_b,
-        patch.object(lg_mod.MeshDecimator, "tag_boundaries_and_uv_seams", return_value={0}),
-        patch.object(lg_mod.MeshDecimator, "inject_curvature_weights"),
         patch.object(lg_mod.MeshDecimator, "execute_decimate_qem") as m_qem_b,
         patch.object(lg_mod.MaterialOptimizer, "consolidate_micro_materials"),
         patch.object(lg_mod.NormalManager, "reproject_custom_split_normals"),
     ):
         ok, _ = generate_all_lods(ctx, props_b, [lod0_obj], base_name="Chair", blend_data=bdata)
         assert ok is True
-        m_dis_b.assert_called_once()
         m_qem_b.assert_called_once()
         assert math.isclose(m_qem_b.call_args.args[1], 0.5, rel_tol=1e-4)
+        assert m_qem_b.call_args.kwargs["use_curvature_weight"] is False
+        assert m_qem_b.call_args.kwargs["delimit"] == {"UV", "MATERIAL"}
 
 
 def test_is_tier_in_sync_and_selective_out_of_sync_edit() -> None:
@@ -288,9 +281,6 @@ def test_is_tier_in_sync_and_selective_out_of_sync_edit() -> None:
         patch.object(lg_mod.MeshSanitizer, "sanitize_mesh_full"),
         patch.object(lg_mod.SlenderFeatureCuller, "cull_slender_features", return_value={"culled_islands": 0}),
         patch.object(lg_mod.HardenedOcclusionCuller, "cull_interior_faces"),
-        patch.object(lg_mod.MeshDecimator, "apply_planar_limited_dissolve"),
-        patch.object(lg_mod.MeshDecimator, "tag_boundaries_and_uv_seams", return_value={0}),
-        patch.object(lg_mod.MeshDecimator, "inject_curvature_weights"),
         patch.object(lg_mod.MeshDecimator, "execute_decimate_qem"),
         patch.object(lg_mod.MaterialOptimizer, "consolidate_micro_materials"),
         patch.object(lg_mod.NormalManager, "reproject_custom_split_normals"),
@@ -298,3 +288,33 @@ def test_is_tier_in_sync_and_selective_out_of_sync_edit() -> None:
         ok, msg = generate_all_lods(ctx, props, [lod0_obj], base_name="Crate", only_out_of_sync=True, blend_data=bdata)
         assert ok is True
         assert "1 out-of-sync" in msg
+
+
+def test_draw_lod_card_clean_header_and_no_duplicate_pct(monkeypatch: Any) -> None:
+    """Verify LOD1+ card omits conflicting header tris and avoids duplicate % in Tris/Screen slider labels."""
+    import ui.panel as panel_mod
+
+    monkeypatch.setattr(panel_mod, "bpy", MagicMock())
+    mock_box = MagicMock()
+    mock_card = MagicMock()
+    mock_row = MagicMock()
+    mock_box.box.return_value = mock_card
+    mock_card.row.return_value = mock_row
+
+    tier1 = MagicMock(
+        actual_tris=420,
+        mat_slots_count=2,
+        is_impostor=False,
+        show_details=True,
+        target_tris_pct=50.0,
+        screen_size_pct=40.0,
+        distance_m=12.5,
+        last_baked_target_pct=50.0,
+        last_baked_screen_pct=40.0,
+    )
+    tier1.name = "LOD1"
+    panel_mod._draw_lod_card(mock_box, tier1, 1, 1000, 3, 2)
+    assert any(c.kwargs.get("text", "") == "LOD1  •  2 mats" for c in mock_row.label.call_args_list)
+    prop_texts = [c.kwargs.get("text", "") for c in mock_row.prop.call_args_list]
+    assert "Tris (~500)" in prop_texts and "Screen  (12.5m)" in prop_texts
+    assert not any("%" in t for t in prop_texts)

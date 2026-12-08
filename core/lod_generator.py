@@ -8,10 +8,9 @@ from __future__ import annotations
 
 from collections.abc import Callable
 import logging
-import math
 from typing import TYPE_CHECKING, cast
 
-from .decimator import MeshDecimator
+from .decimator import DecimateDelimit, MeshDecimator
 from .exceptions import DecimationError, OmniMeshError
 from .hierarchy import CollectionCloneDAG, LayerCollectionGuard, MeshMergeEngine, safe_remove_collection_objects
 from .lod_protocols import LODSettingsProtocol, LODTierProtocol
@@ -136,41 +135,24 @@ def _sanitize_and_decimate_tier_mesh(
     needs_reduction = desired_lod0_ratio < 0.999 and (target_tris == 0 or current_tris > target_tris)
 
     if needs_reduction:
-        bm_dissolve = bmesh.new()
-        try:
-            bm_dissolve.from_mesh(target_mesh)
-            MeshDecimator.apply_planar_limited_dissolve(bm_dissolve, math.radians(tolerances.planar_angle_deg))
-            bm_dissolve.to_mesh(target_mesh)
-        finally:
-            bm_dissolve.free()
-        target_mesh.update()
+        effective_qem_ratio = (
+            target_tris / float(current_tris) if (target_tris > 0 and current_tris > 0) else desired_lod0_ratio
+        )
+        effective_qem_ratio = max(0.001, min(1.0, effective_qem_ratio))
 
-        tris_after_dissolve = _count_triangles(target_mesh)
-        if target_tris == 0 or tris_after_dissolve > target_tris:
-            effective_qem_ratio = (
-                target_tris / float(tris_after_dissolve)
-                if (target_tris > 0 and tris_after_dissolve > 0)
-                else desired_lod0_ratio
-            )
-            effective_qem_ratio = max(0.001, min(1.0, effective_qem_ratio))
+        delimit: set[DecimateDelimit] = set()
+        if bool(props.pin_uv_seams):
+            delimit.add("UV")
+        if bool(props.pin_material_borders):
+            delimit.add("MATERIAL")
 
-            bm_qem = bmesh.new()
-            try:
-                bm_qem.from_mesh(target_mesh)
-                pinned_verts = MeshDecimator.tag_boundaries_and_uv_seams(
-                    bm_qem,
-                    pin_uv_seams=bool(props.pin_uv_seams),
-                    pin_material_borders=bool(props.pin_material_borders),
-                )
-                MeshDecimator.inject_curvature_weights(target_obj, bm_qem, pinned_verts)
-                bm_qem.to_mesh(target_mesh)
-            finally:
-                bm_qem.free()
-            target_mesh.update()
-
-            MeshDecimator.execute_decimate_qem(
-                target_obj, effective_qem_ratio, use_curvature_weight=True, context=context
-            )
+        MeshDecimator.execute_decimate_qem(
+            target_obj,
+            effective_qem_ratio,
+            use_curvature_weight=False,
+            delimit=delimit,
+            context=context,
+        )
 
     return culled_slender_count
 

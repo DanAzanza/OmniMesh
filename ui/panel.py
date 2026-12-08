@@ -272,9 +272,17 @@ def _draw_lod_card(box_lod: Any, tier: Any, idx: int, base_tris: int, base_mats:
 
     is_out_of_sync = False
     last_target = getattr(tier, "last_baked_target_pct", -1.0)
+    raw_last_screen = getattr(tier, "last_baked_screen_pct", -1.0)
+    last_screen = (
+        float(raw_last_screen)
+        if isinstance(raw_last_screen, (int, float)) and not isinstance(raw_last_screen, bool)
+        else -1.0
+    )
     if idx == 0:
         state = "SOURCE"
-    elif last_target > 0.0 and abs(tier.target_tris_pct - last_target) > 0.01:
+    elif (last_target > 0.0 and abs(tier.target_tris_pct - last_target) > 0.01) or (
+        last_screen > 0.0 and abs(tier.screen_size_pct - last_screen) > 0.01
+    ):
         state = "OUT_OF_SYNC"
         is_out_of_sync = True
     elif actual_t > 0:
@@ -284,14 +292,12 @@ def _draw_lod_card(box_lod: Any, tier: Any, idx: int, base_tris: int, base_mats:
 
     if getattr(tier, "is_impostor", False):
         row_hdr.label(text=f"{tier_name} (Impostor){mat_suffix}", icon="IMAGE_DATA")
-    elif actual_t > 0:
+    elif idx == 0 and actual_t > 0:
         row_hdr.label(text=f"{tier_name}  •  {actual_t:,} tris{mat_suffix}", icon="MESH_DATA")
+    elif idx == 0 and base_tris > 0:
+        row_hdr.label(text=f"{tier_name}  •  ~{base_tris:,} tris{mat_suffix}", icon="MESH_DATA")
     else:
-        target_calc = (
-            int(base_tris * (tier.target_tris_pct / 100.0)) if base_tris > 0 else getattr(tier, "target_tris", 0)
-        )
-        target_str = f"  •  ~{target_calc:,} tris" if target_calc > 0 else f"  •  {tier.target_tris_pct:.0f}%"
-        row_hdr.label(text=f"{tier_name}{target_str}{mat_suffix}", icon="MESH_DATA")
+        row_hdr.label(text=f"{tier_name}{mat_suffix}", icon="MESH_DATA")
 
     state_labels = {"SOURCE": "Source", "BAKED": "Baked", "OUT_OF_SYNC": "Out of Sync"}
     row_hdr.label(text=state_labels.get(state, "Planned"))
@@ -304,11 +310,9 @@ def _draw_lod_card(box_lod: Any, tier: Any, idx: int, base_tris: int, base_mats:
         target_calc = (
             int(base_tris * (tier.target_tris_pct / 100.0)) if base_tris > 0 else getattr(tier, "target_tris", 0)
         )
-        card.row().prop(
-            tier, "target_tris_pct", text=f"Tris: {tier.target_tris_pct:.0f}%  (~{target_calc:,})", slider=True
-        )
+        card.row().prop(tier, "target_tris_pct", text=f"Tris (~{target_calc:,})", slider=True)
         dist_text = f"  ({tier.distance_m:.1f}m)" if tier.distance_m > 0 else ""
-        card.row().prop(tier, "screen_size_pct", text=f"Screen: {tier.screen_size_pct:.0f}%{dist_text}", slider=True)
+        card.row().prop(tier, "screen_size_pct", text=f"Screen{dist_text}", slider=True)
 
     return is_out_of_sync
 
@@ -347,8 +351,12 @@ def _draw_tab_lods(layout: Any, context: Any, props: Any) -> None:
 
     has_out_of_sync = False
     if props.lods:
+        lod0_actual = props.lods[0].actual_tris
+        effective_base_tris = (
+            int(lod0_actual) if isinstance(lod0_actual, (int, float)) and lod0_actual > 0 else base_tris
+        )
         for idx, tier in enumerate(props.lods):
-            if _draw_lod_card(box_lod, tier, idx, base_tris, base_mats, len(props.lods)):
+            if _draw_lod_card(box_lod, tier, idx, effective_base_tris, base_mats, len(props.lods)):
                 has_out_of_sync = True
 
         row_add = box_lod.row(align=True)

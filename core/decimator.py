@@ -7,10 +7,12 @@ from __future__ import annotations
 import contextlib
 import logging
 import math
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from .compat import ensure_unique_mesh_data, run_cleanup_step
 from .exceptions import DecimationError
+
+DecimateDelimit = Literal["NORMAL", "MATERIAL", "SEAM", "SHARP", "UV"]
 
 logger = logging.getLogger(__name__)
 
@@ -351,11 +353,12 @@ class MeshDecimator:
         group_name: str = "OmniMesh_Protection",
         vertex_group_factor: float = 0.5,
         cleanup_group: bool = True,
+        delimit: set[DecimateDelimit] | None = None,
         context: bpy.types.Context | None = None,
     ):
         """
         Applies quadric error metric (QEM) edge collapse decimation to the target mesh object.
-        Supports custom vertex group factor for strict boundary pinning.
+        Supports native modifier delimit flags and optional vertex group protection.
         Optionally cleans up temporary protection vertex groups upon completion.
         """
         if not obj or obj.type != "MESH":
@@ -382,6 +385,8 @@ class MeshDecimator:
             dec_mod.ratio = clamped_ratio
             dec_mod.use_symmetry = False
             dec_mod.use_collapse_triangulate = True
+            if delimit is not None:
+                dec_mod.delimit = delimit
 
             if use_curvature_weight and obj.vertex_groups.get(group_name):
                 dec_mod.vertex_group = group_name
