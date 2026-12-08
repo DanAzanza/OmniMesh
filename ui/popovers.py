@@ -27,7 +27,12 @@ else:
         bpy = None
         Panel = object
 
-from .utils import _get_popover_props
+from .utils import (
+    _get_popover_props,
+    get_asset_base_meshes,
+    get_available_asset_names,
+    resolve_effective_asset_name,
+)
 
 # Re-export preset popovers from ui.popover_presets
 from .popover_presets import (
@@ -129,6 +134,34 @@ class OMNIMESH_PT_popover_materials(Panel):
         layout.prop(props, "mat_cleanup_purge_orphans_blendfile", text="Purge Orphan Materials from .blend")
 
 
+def _draw_collision_scope_hint(layout: Any, context: Any, props: Any) -> None:
+    """Draws a read-only target mesh count hint inside the collision settings popover."""
+    try:
+        active_asset = str(props.active_asset or "")
+    except AttributeError:
+        active_asset = ""
+    target_name = ""
+    if active_asset == "ALL":
+        avail = get_available_asset_names(context)
+        if len(avail) > 1:
+            layout.label(text=f"Scope: {len(avail)} asset collections", icon="INFO")
+            return
+        if len(avail) == 1:
+            target_name = avail[0]
+    elif active_asset not in {"", "AUTO", "NONE"}:
+        target_name = active_asset
+    else:
+        target_name = resolve_effective_asset_name(context, props)
+
+    if not target_name:
+        return
+    meshes = get_asset_base_meshes(context, target_name)
+    if len(meshes) == 1:
+        layout.label(text="1 mesh in target (modes match)", icon="INFO")
+    elif len(meshes) > 1:
+        layout.label(text=f"Target '{target_name}': {len(meshes)} meshes", icon="INFO")
+
+
 class OMNIMESH_PT_popover_collision(Panel):
     """Popover for convex collision hull generation and physics decomposition settings."""
 
@@ -149,10 +182,9 @@ class OMNIMESH_PT_popover_collision(Panel):
 
         layout.label(text="Physics Decomposition", icon="MOD_PHYSICS")
         layout.prop(props, "collision_decomposition_mode", text="Mode")
-
-        if props.collision_decomposition_mode in {"PER_OBJECT", "CONSOLIDATED"}:
-            layout.prop(props, "collision_hull_count", text="Hull Count")
-            layout.prop(props, "collision_concavity_threshold", text="Concavity (m)")
+        layout.prop(props, "collision_hull_count", text="Hull Count")
+        layout.prop(props, "collision_concavity_threshold", text="Concavity (m)")
+        _draw_collision_scope_hint(layout, context, props)
 
         layout.separator()
         layout.label(text="Engine Constraints", icon="PREFERENCES")

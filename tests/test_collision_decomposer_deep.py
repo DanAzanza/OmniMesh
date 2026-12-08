@@ -52,6 +52,11 @@ class _BMSeq(list):
         if self._raise_lookup:
             raise RuntimeError("lookup failure")
 
+    def new(self, co: tuple[float, float, float] = (0.0, 0.0, 0.0)) -> _FakeBMVert:
+        v = _FakeBMVert(co)
+        self.append(v)
+        return v
+
 
 class _FakeBM:
     def __init__(
@@ -154,46 +159,45 @@ class TestCollisionDecomposerDeep:
         # 1. Fewer than 3 verts -> False
         assert CollisionDecomposer.harden_convex_hull(_FakeBM([_FakeBMVert((0, 0, 0))])) is False  # type: ignore[arg-type]
 
-        # 2. 1D needle (4 collinear verts, no faces) triggers both planar + needle extrusions,
-        # interior face+vert purge (including delete errors), dissolve error fallback, and collapse clamping
+        # 2. 1D needle (6 collinear verts, no faces) triggers both planar + needle vertex offsets,
+        # deduplicated unused-vert purge, and FPS vertex budget clamping
         needle_verts = [_FakeBMVert((float(i), 0.0, 0.0)) for i in range(6)]
-        unused_face = _FakeBMFace()
         unused_vert = _FakeBMVert((9.0, 9.0, 9.0))
         edges = [_FakeBMEdge(0.2), _FakeBMEdge(0.1)]
         bm_needle = _FakeBM(needle_verts, faces=[], edges=edges)
 
-        ext_calls: list[str] = []
+        ext_calls: list[tuple[str, int]] = []
 
         def _fake_delete(bm: Any, geom: Any, context: str = "VERTS") -> None:
-            ext_calls.append(context)
-            if context == "VERTS":
-                raise RuntimeError("locked vert")
-
-        def _fake_dissolve(*_a: Any, **_k: Any) -> None:
-            ext_calls.append("dissolve_limit")
-
-        def _fake_collapse(bm: Any, edges: Any) -> None:
-            bm.verts.pop()
+            # Ensure deduplication: no duplicate vertex objects in geom
+            assert len(geom) == len(set(id(g) for g in geom))
+            ext_calls.append((context, len(geom)))
+            if context == "EDGES_FACES":
+                bm.edges.clear()
+                bm.faces.clear()
+            elif context == "VERTS":
+                geom_ids = {id(g) for g in geom}
+                bm.verts[:] = [v for v in bm.verts if id(v) not in geom_ids]
 
         def _fake_hull(_bm: Any, input: Any, use_existing_faces: bool = False) -> dict[str, Any]:
-            ext_calls.append("hull")
-            return {"geom_unused": [unused_face], "geom_interior": [unused_vert]}
+            ext_calls.append(("hull", len(input)))
+            # Intentionally return duplicate unused_vert across both lists to verify deduplication
+            return {"geom_unused": [unused_vert], "geom_interior": [unused_vert]}
 
         fake_bmesh = _make_bmesh_module(
             convex_hull_fn=_fake_hull,
-            dissolve_fn=_fake_dissolve,
-            collapse_fn=_fake_collapse,
             delete_fn=_fake_delete,
         )
-        fake_bmesh.ops.extrude_vert_indiv = lambda bm, verts: ext_calls.append("extrude_vert_indiv")
 
         with patch.object(cd_mod, "bmesh", fake_bmesh), patch.object(cd_mod, "Vector", Vector):
             ok = CollisionDecomposer.harden_convex_hull(bm_needle, max_verts=4)  # type: ignore[arg-type]
             assert ok is True
-            assert ext_calls.count("extrude_vert_indiv") == 2
-            assert "FACES_ONLY" in ext_calls and "VERTS" in ext_calls
+            # Planar + needle offsets expand 6 verts -> 18 verts before first hull, then clamped to 4
+            assert len(bm_needle.verts) == 4
+            assert ("EDGES_FACES", 2) in ext_calls
+            assert any(ctx == "hull" for ctx, _ in ext_calls)
 
-        # 3. Planar sheet WITH faces + convex_hull RuntimeError returning False
+        # 3. Planar sheet WITH faces + convex_hull RuntimeError raises TopologyError
         sheet_bm = _FakeBM(
             [_FakeBMVert((0, 0, 0)), _FakeBMVert((1, 0, 0)), _FakeBMVert((1, 1, 0)), _FakeBMVert((0, 1, 0))],
             faces=[_FakeBMFace()],
@@ -205,15 +209,85 @@ class TestCollisionDecomposerDeep:
             with pytest.raises(TopologyError):
                 CollisionDecomposer.harden_convex_hull(sheet_bm)  # type: ignore[arg-type]
 
-        # 4. Dissolve failure during vertex budget clamping raises TopologyError
-        dissolve_err_bmesh = _make_bmesh_module(
+        # 4. Delete failure during FPS vertex budget clamping raises TopologyError
+        def _delete_fail_on_clamp(bm: Any, geom: Any, context: str = "VERTS") -> None:
+            if context == "VERTS" and len(geom) > 4:
+                raise RuntimeError("fps clamp delete fail")
+
+        clamp_err_bmesh = _make_bmesh_module(
             convex_hull_fn=_fake_hull,
-            dissolve_fn=lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("dissolve fail")),
+            delete_fn=_delete_fail_on_clamp,
         )
         big_bm = _FakeBM([_FakeBMVert((float(i), float(i % 2), float(i % 3))) for i in range(8)])
-        with patch.object(cd_mod, "bmesh", dissolve_err_bmesh), patch.object(cd_mod, "Vector", Vector):
+        with patch.object(cd_mod, "bmesh", clamp_err_bmesh), patch.object(cd_mod, "Vector", Vector):
             with pytest.raises(TopologyError):
                 CollisionDecomposer.harden_convex_hull(big_bm, max_verts=4)  # type: ignore[arg-type]
+
+    def test_farthest_point_sample_and_pca_stride(self) -> None:
+        # 1. FPS returns k distinct points including extremes
+        pts = np.array(
+            [
+                [0.0, 0.0, 0.0],
+                [10.0, 0.0, 0.0],
+                [0.0, 10.0, 0.0],
+                [0.0, 0.0, 10.0],
+                [1.0, 1.0, 1.0],
+                [2.0, 2.0, 2.0],
+            ],
+            dtype=np.float64,
+        )
+        sampled = CollisionDecomposer._farthest_point_sample(pts, 4)
+        assert sampled.shape == (4, 3)
+        # All selected rows must be distinct
+        assert len({tuple(row) for row in sampled}) == 4
+        # Empty / k <= 0 / k >= n boundary checks
+        assert CollisionDecomposer._farthest_point_sample(pts, 0).shape == (0, 3)
+        assert CollisionDecomposer._farthest_point_sample(pts, 10).shape == (6, 3)
+
+        # 2. Large point cloud (> 8192 verts) triggers stride sampling + full_matrices=False
+        big_pts = np.column_stack(
+            [
+                np.linspace(-20.0, 20.0, 12000),
+                np.sin(np.linspace(0.0, 10.0, 12000)),
+                np.cos(np.linspace(0.0, 10.0, 12000)),
+            ]
+        )
+        with patch.object(cd_mod, "Vector", Vector):
+            centroid, normal = CollisionDecomposer.compute_pca_splitting_plane(big_pts)
+            assert abs(centroid.x) < 0.1
+            assert abs(normal.x) > 0.9
+
+    def test_decompose_mesh_scale_normalized_concavity_threshold(self) -> None:
+        verts10 = [_FakeBMVert((float(i % 2), float((i // 2) % 2), float(i // 4))) for i in range(10)]
+        master_bm: Any = _FakeBM(verts10, faces=[_FakeBMFace()])
+        src_obj: Any = SimpleNamespace(scale=(2.0, 2.0, 2.0), data=SimpleNamespace(raise_on_load=False))
+        eval_obj = SimpleNamespace(to_mesh_clear=MagicMock())
+
+        # Local concavity = 0.04, world scale = 2.0 -> world concavity = 0.08.
+        # With world concavity_threshold = 0.05, effective local threshold = 0.025 < 0.04,
+        # so decomposition MUST split (while raw 0.04 <= 0.05 would NOT have split!).
+        split_calls = 0
+
+        def _split_ok(bm: Any, geom: Any, plane_co: Any, plane_no: Any, clear_outer: bool = True) -> None:
+            nonlocal split_calls
+            split_calls += 1
+            bm.verts[:] = bm.verts[:5]
+
+        bm_mod = _make_bmesh_module(new_bm=lambda: master_bm.copy(), bisect_fn=_split_ok)
+        with (
+            patch.object(cd_mod, "bmesh", bm_mod),
+            patch.object(cd_mod, "Vector", Vector),
+            patch("core.modifiers.ModifierManager.get_evaluated_mesh", return_value=(src_obj.data, eval_obj)),
+            patch.object(CollisionDecomposer, "measure_hull_concavity", return_value=0.04),
+            patch.object(CollisionDecomposer, "harden_convex_hull", return_value=True),
+        ):
+            hulls = CollisionDecomposer.decompose_mesh_to_hulls(
+                source_obj=src_obj,
+                k_target=2,
+                concavity_threshold=0.05,
+            )
+            assert split_calls >= 2
+            assert len(hulls) == 2
 
     def test_decompose_mesh_to_hulls_paths_and_rollback(self) -> None:
         with patch.object(cd_mod, "bmesh", None):

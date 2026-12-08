@@ -95,12 +95,12 @@ COLLISION_DECOMPOSITION_MODE_ITEMS: list[tuple[str, str, str]] = [
     (
         "PER_OBJECT",
         "Per-Object Area Weighted",
-        "Decomposes each selected object with budget weighted by surface area",
+        "Decomposes each LOD0 mesh in the target asset with hull budget weighted by surface area",
     ),
     (
         "CONSOLIDATED",
         "Consolidated Assembly",
-        "Decomposes entire selection assembly into a unified convex hull cluster",
+        "Merges and decomposes the entire target asset assembly into a unified convex hull cluster",
     ),
 ]
 

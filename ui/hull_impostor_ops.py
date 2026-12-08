@@ -40,6 +40,8 @@ try:
     from ..exporters.shaders import export_companion_shaders
     from .impostor_viewport_ops import start_impostor_viewport_timer
     from .utils import (
+        get_asset_base_meshes,
+        get_available_asset_names,
         get_lod0_mesh_objects,
         get_selected_mesh_objects,
         resolve_asset_base_name,
@@ -60,6 +62,8 @@ except (ImportError, ValueError):
     from exporters.shaders import export_companion_shaders
     from ui.impostor_viewport_ops import start_impostor_viewport_timer
     from ui.utils import (
+        get_asset_base_meshes,
+        get_available_asset_names,
         get_lod0_mesh_objects,
         get_selected_mesh_objects,
         resolve_asset_base_name,
@@ -273,17 +277,69 @@ def _attach_octahedral_viewport_billboard(
     start_impostor_viewport_timer(base_name)
 
 
+def _resolve_collision_targets(context: Any, props: Any) -> list[tuple[str, list[Any]]]:
+    """
+    Resolves (asset_name, lod0_meshes) pairs strictly following Collection-First & Target Scope.
+    Supports:
+    - ``ALL``: Every discovered asset collection with valid LOD0 meshes (falls back to loose scene meshes).
+    - Concrete asset name: Only that asset's LOD0 collection meshes.
+    - ``AUTO`` / unset: Effective asset resolved from Outliner collection / export_base_name / active object.
+    """
+    try:
+        active_asset = str(props.active_asset or "")
+    except AttributeError:
+        active_asset = ""
+
+    if active_asset == "ALL":
+        targets: list[tuple[str, list[Any]]] = []
+        for asset_name in get_available_asset_names(context):
+            meshes = get_asset_base_meshes(context, asset_name)
+            if meshes:
+                targets.append((asset_name, meshes))
+        if targets:
+            return targets
+
+        fallback_meshes = get_lod0_mesh_objects(context) or get_selected_mesh_objects(context)
+        if not fallback_meshes:
+            return []
+        base = resolve_effective_asset_name(context, props)
+        if not base or base in {"AUTO", "NONE", "ALL"}:
+            base = resolve_asset_base_name(context, fallback_meshes)
+        return [(base, fallback_meshes)]
+
+    if active_asset and active_asset not in {"AUTO", "NONE"}:
+        meshes = get_asset_base_meshes(context, active_asset)
+        return [(active_asset, meshes)] if meshes else []
+
+    base_name = resolve_effective_asset_name(context, props)
+    meshes = get_asset_base_meshes(context, base_name) if base_name and base_name not in {"AUTO", "NONE", "ALL"} else []
+    if not meshes:
+        meshes = get_lod0_mesh_objects(context) or get_selected_mesh_objects(context)
+    if not meshes:
+        return []
+    if not base_name or base_name in {"AUTO", "NONE", "ALL"}:
+        base_name = resolve_asset_base_name(context, meshes)
+    return [(base_name, meshes)]
+
+
 class LOD_OT_generate_collision_hulls(Operator):
     """Generate multi-convex collision decomposition hulls in sibling collection {BaseName}_Colliders."""
 
     bl_idname = "omnimesh.generate_collision_hulls"
     bl_label = "Generate Collision Hulls"
-    bl_description = "Decompose LOD0 meshes into convex collision hulls in {BaseName}_Colliders"
+    bl_description = "Decompose target asset LOD0 meshes into convex collision hulls in {BaseName}_Colliders"
     bl_options = {"REGISTER", "UNDO"}
 
     @classmethod
     def poll(cls, context: Any) -> bool:
-        return bool(context and (get_selected_mesh_objects(context) or get_lod0_mesh_objects(context)))
+        return bool(
+            context
+            and (
+                get_available_asset_names(context)
+                or get_lod0_mesh_objects(context)
+                or get_selected_mesh_objects(context)
+            )
+        )
 
     def execute(self, context: Any) -> set[Any]:
         if not bpy or not context:
@@ -292,42 +348,49 @@ class LOD_OT_generate_collision_hulls(Operator):
         if not props:
             props = context.scene.lod_tool
 
-        # Always resolve all true LOD0 source meshes for the asset/collection
-        mesh_objs = get_lod0_mesh_objects(context)
-        if not mesh_objs:
-            mesh_objs = get_selected_mesh_objects(context)
-
-        if not mesh_objs:
+        targets = _resolve_collision_targets(context, props)
+        if not targets:
             safe_report(self, {"WARNING"}, "No valid LOD0 mesh objects found for collision generation.")
             return {"CANCELLED"}
-
-        base_name = resolve_effective_asset_name(context, props)
-        if not base_name or base_name in {"AUTO", "NONE"}:
-            base_name = resolve_asset_base_name(context, mesh_objs)
 
         bdata = getattr(context, "blend_data", None)
         if bdata is None:
             safe_report(self, {"ERROR"}, "Missing BlendData context for collision generation.")
             return {"CANCELLED"}
+
+        total_created = 0
         try:
-            created_hulls = CollisionManager.generate_colliders_for_objects(
-                mesh_objs,
-                base_name,
-                mode=props.collision_decomposition_mode,
-                hull_count=props.collision_hull_count,
-                max_verts_per_hull=props.collision_max_verts_per_hull,
-                concavity_threshold=props.collision_concavity_threshold,
-                target_collection_name=f"{base_name}_Colliders",
-                target_engine=getattr(props, "target_engine", "GENERIC"),
-                scene=context.scene,
-                blend_data=bdata,
-            )
+            for asset_name, mesh_objs in targets:
+                created_hulls = CollisionManager.generate_colliders_for_objects(
+                    mesh_objs,
+                    asset_name,
+                    mode=props.collision_decomposition_mode,
+                    hull_count=props.collision_hull_count,
+                    max_verts_per_hull=props.collision_max_verts_per_hull,
+                    concavity_threshold=props.collision_concavity_threshold,
+                    target_collection_name=f"{asset_name}_Colliders",
+                    target_engine=getattr(props, "target_engine", "GENERIC"),
+                    scene=context.scene,
+                    blend_data=bdata,
+                )
+                total_created += len(created_hulls)
         except OmniMeshError as exc:
             safe_report(self, {"ERROR"}, f"Collision hull generation failed: {exc}")
             return {"CANCELLED"}
 
-        props.last_generated_collider_count = len(created_hulls)
-        safe_report(self, {"INFO"}, f"Generated {len(created_hulls)} collision hulls in '{base_name}_Colliders'")
+        props.last_generated_collider_count = total_created
+        if len(targets) == 1:
+            safe_report(
+                self,
+                {"INFO"},
+                f"Generated {total_created} collision hulls in '{targets[0][0]}_Colliders'",
+            )
+        else:
+            safe_report(
+                self,
+                {"INFO"},
+                f"Generated {total_created} collision hulls across {len(targets)} assets",
+            )
         return {"FINISHED"}
 
 

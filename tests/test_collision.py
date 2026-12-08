@@ -414,3 +414,177 @@ def test_collision_manager_pure_di_lifecycle_with_mock_blend_data(monkeypatch):
     assert removed == 2
     assert "SM_Hero_Collider_01" not in mock_bdata.objects
     assert "SM_Hero_Collider_02" not in mock_bdata.objects
+
+
+def test_allocate_hull_budgets_and_world_area():
+    """Verify largest-remainder budget allocation sums exactly to hull_count and scales by world area."""
+    # Exact sum when hull_count >= len(areas)
+    budgets = CollisionManager._allocate_hull_budgets([10.0, 2.0, 1.0], hull_count=6)
+    assert budgets == [3, 2, 1]
+    assert sum(budgets) == 6
+    assert CollisionManager._allocate_hull_budgets([100.0, 1.0, 1.0], hull_count=6) == [4, 1, 1]
+
+    # Equal zero areas distribute evenly
+    even_budgets = CollisionManager._allocate_hull_budgets([0.0, 0.0, 0.0], hull_count=5)
+    assert sum(even_budgets) == 5
+    assert all(b >= 1 for b in even_budgets)
+
+    # Fewer hulls than objects -> minimum 1 per object
+    min_budgets = CollisionManager._allocate_hull_budgets([10.0, 5.0, 1.0], hull_count=2)
+    assert min_budgets == [1, 1, 1]
+
+    # Empty list
+    assert CollisionManager._allocate_hull_budgets([], hull_count=4) == []
+
+    # World-scale area multiplies local polygon area by (sx*sy*sz)^(2/3)
+    obj = MagicMock()
+    poly = MagicMock()
+    poly.area = 2.0
+    obj.data.polygons = [poly]
+    obj.matrix_world.to_scale.return_value = (2.0, 2.0, 2.0)
+    assert math.isclose(CollisionManager._get_world_area(obj), 8.0, rel_tol=1e-6)
+
+
+def test_consolidated_mode_skips_none_data_and_evaluates_modifiers(monkeypatch):
+    """Verify CONSOLIDATED mode skips obj.data is None and uses ModifierManager.get_evaluated_mesh."""
+    import core.collision as col_mod
+    import core.modifiers as mod_mod
+    from tests.conftest import MockBlendData, MockMeshObject
+
+    mock_bdata = MockBlendData()
+    mock_bpy = MagicMock()
+    monkeypatch.setattr(col_mod, "bpy", mock_bpy)
+    monkeypatch.setattr(col_mod, "bmesh", MagicMock())
+
+    obj1 = MockMeshObject(name="SM_PartA", poly_count=6)
+    obj1.matrix_world = MagicMock()
+    obj2 = MockMeshObject(name="SM_PartB", poly_count=6)
+    obj2.matrix_world = MagicMock()
+    obj_none = MagicMock()
+    obj_none.name = "SM_Empty"
+    obj_none.data = None
+
+    eval_obj = MagicMock()
+    eval_calls: list[str] = []
+
+    def _fake_eval(obj, preserve_armature=True):
+        eval_calls.append(obj.name)
+        return obj.data, eval_obj
+
+    monkeypatch.setattr(mod_mod.ModifierManager, "get_evaluated_mesh", _fake_eval)
+
+    hull = MagicMock()
+    monkeypatch.setattr(
+        col_mod.CollisionDecomposer,
+        "decompose_mesh_to_hulls",
+        lambda *args, **kwargs: [hull],
+    )
+
+    created = CollisionManager.generate_colliders_for_objects(
+        [obj1, obj_none, obj2],
+        "SM_Assem",
+        mode="CONSOLIDATED",
+        hull_count=4,
+        blend_data=mock_bdata,
+    )
+    assert len(created) == 1
+    assert eval_calls == ["SM_PartA", "SM_PartB"]
+    assert eval_obj.to_mesh_clear.call_count == 2
+
+
+def test_per_object_tags_asset_base_and_removes_custom_collection(monkeypatch):
+    """Verify PER_OBJECT tags _om_asset_base=base_name and remove_colliders respects target_collection_name."""
+    import core.collision as col_mod
+    from tests.conftest import MockBlendData, MockMeshObject
+
+    mock_bdata = MockBlendData()
+    monkeypatch.setattr(col_mod, "bpy", MagicMock())
+
+    part = MockMeshObject(name="Wheel_FL_LOD0", poly_count=6)
+    part.matrix_world = MagicMock()
+
+    hull = MagicMock()
+    monkeypatch.setattr(col_mod.CollisionDecomposer, "decompose_mesh_to_hulls", lambda *a, **kw: [hull])
+
+    created = CollisionManager.generate_colliders_for_objects(
+        [part],
+        "SM_Car",
+        mode="PER_OBJECT",
+        hull_count=1,
+        target_collection_name="Custom_Collision_Pool",
+        blend_data=mock_bdata,
+    )
+    assert len(created) == 1
+    assert created[0]["_om_asset_base"] == "SM_Car"
+    assert "Custom_Collision_Pool" in mock_bdata.collections
+
+    removed = CollisionManager.remove_colliders_for_objects(
+        [part],
+        "SM_Car",
+        target_collection_name="Custom_Collision_Pool",
+        blend_data=mock_bdata,
+    )
+    assert removed == 1
+    assert created[0].name not in mock_bdata.objects
+
+
+def test_operator_collection_first_and_target_scope(monkeypatch):
+    """Verify LOD_OT_generate_collision_hulls works with no viewport selection and honors active_asset='ALL'."""
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    import ui.hull_impostor_ops as ops_mod
+
+    props = SimpleNamespace(
+        active_asset="ALL",
+        export_base_name="",
+        collision_decomposition_mode="PER_OBJECT",
+        collision_hull_count=4,
+        collision_max_verts_per_hull=32,
+        collision_concavity_threshold=0.05,
+        target_engine="GENERIC",
+        last_generated_collider_count=0,
+    )
+    ctx = SimpleNamespace(
+        scene=SimpleNamespace(lod_tool=props),
+        blend_data=MagicMock(),
+        selected_objects=[],
+        active_object=None,
+    )
+
+    m_a = SimpleNamespace(name="AssetA_Body", type="MESH")
+    m_b = SimpleNamespace(name="AssetB_Body", type="MESH")
+
+    with (
+        patch.object(ops_mod, "bpy", MagicMock()),
+        patch.object(ops_mod, "resolve_lod_context", return_value=(props, None, False)),
+        patch.object(ops_mod, "get_available_asset_names", return_value=["AssetA", "AssetB"]),
+        patch.object(
+            ops_mod,
+            "get_asset_base_meshes",
+            side_effect=lambda _c, name: [m_a] if name == "AssetA" else [m_b],
+        ),
+        patch.object(ops_mod, "get_lod0_mesh_objects", return_value=[]),
+        patch.object(ops_mod, "get_selected_mesh_objects", return_value=[]),
+        patch.object(
+            ops_mod.CollisionManager,
+            "generate_colliders_for_objects",
+            side_effect=lambda objs, base, **_kw: [MagicMock(name=f"{base}_Col")],
+        ) as gen_mock,
+    ):
+        assert ops_mod.LOD_OT_generate_collision_hulls.poll(ctx) is True
+        op = ops_mod.LOD_OT_generate_collision_hulls()
+        res = op.execute(ctx)
+        assert res == {"FINISHED"}
+        assert gen_mock.call_count == 2
+        assert props.last_generated_collider_count == 2
+        called_bases = [c.args[1] for c in gen_mock.call_args_list]
+        assert called_bases == ["AssetA", "AssetB"]
+
+        # Specific target asset ignores other collections
+        props.active_asset = "AssetB"
+        gen_mock.reset_mock()
+        res_single = op.execute(ctx)
+        assert res_single == {"FINISHED"}
+        assert gen_mock.call_count == 1
+        assert gen_mock.call_args.args[1] == "AssetB"
+        assert props.last_generated_collider_count == 1

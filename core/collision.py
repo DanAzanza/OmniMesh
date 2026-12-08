@@ -12,6 +12,8 @@ from typing import TYPE_CHECKING, List, cast
 
 from .collision_decomposer import CollisionDecomposer
 from .compat import get_lod_tool, remove_datablock_safe, safe_free_bmesh
+from .exceptions import DependencyInjectionError
+from .units import get_scene_unit_scale, meters_to_bu
 
 if TYPE_CHECKING:
     import bmesh
@@ -40,8 +42,6 @@ def _cleanup_temp_meshes(blend_data: BlendData, temp_meshes: list[bpy.types.Mesh
     return removed
 
 
-from .exceptions import DependencyInjectionError
-
 # Re-export for backward compatibility
 __all__ = ["CollisionDecomposer", "CollisionManager"]
 
@@ -51,6 +51,46 @@ class CollisionManager:
     Manages creation, removal, hierarchy synchronization, and engine name mapping
     for collision hull objects in Blender.
     """
+
+    @staticmethod
+    def _allocate_hull_budgets(areas: list[float], hull_count: int) -> list[int]:
+        """Distributes ``hull_count`` across objects by area using largest-remainder allocation."""
+        n = len(areas)
+        if n == 0:
+            return []
+        if hull_count <= n:
+            return [1] * n
+
+        safe_areas = [max(0.0, float(a)) for a in areas]
+        total = sum(safe_areas)
+        extra = hull_count - n
+
+        if total <= 0.0:
+            base, rem = divmod(extra, n)
+            return [1 + base + (1 if i < rem else 0) for i in range(n)]
+
+        exact = [extra * (a / total) for a in safe_areas]
+        floors = [int(x) for x in exact]
+        rem = extra - sum(floors)
+        if rem > 0:
+            ranked = sorted(range(n), key=lambda i: -(exact[i] - floors[i]))
+            for i in ranked[:rem]:
+                floors[i] += 1
+        return [1 + f for f in floors]
+
+    @staticmethod
+    def _get_world_area(obj: bpy.types.Object) -> float:
+        """Computes approximate world-space surface area of ``obj``."""
+        obj_data = cast("bpy.types.Mesh | None", obj.data)
+        if not obj_data:
+            return 0.0
+        local_area = float(sum(p.area for p in obj_data.polygons))
+        try:
+            sx, sy, sz = obj.matrix_world.to_scale()
+            scale_factor = (abs(float(sx)) * abs(float(sy)) * abs(float(sz))) ** (2.0 / 3.0)
+            return local_area * scale_factor
+        except (AttributeError, TypeError, ValueError):
+            return local_area
 
     @classmethod
     def generate_colliders_for_objects(
@@ -75,10 +115,10 @@ class CollisionManager:
 
         sc = scene or (blend_data.scenes[0] if len(blend_data.scenes) > 0 else None)
 
-        # Remove pre-existing colliders for clean regeneration first
-        cls.remove_colliders_for_objects(mesh_objs, base_name, blend_data=blend_data)
-
         coll_name = target_collection_name or f"{base_name}_Colliders"
+
+        # Remove pre-existing colliders for clean regeneration first
+        cls.remove_colliders_for_objects(mesh_objs, base_name, target_collection_name=coll_name, blend_data=blend_data)
         target_coll = blend_data.collections.get(coll_name)
         if not target_coll:
             target_coll = blend_data.collections.new(coll_name)
@@ -112,19 +152,33 @@ class CollisionManager:
             if props:
                 resolved_engine = props.target_engine
 
+        # Convert meter concavity tolerance into scene Blender Units
+        threshold_bu = meters_to_bu(concavity_threshold, get_scene_unit_scale(sc))
+
         created_collider_objs: List[bpy.types.Object] = []
         hull_index = 1
 
         if mode == "CONSOLIDATED" and len(mesh_objs) > 1:
-            # Combine all objects into single temporary BMesh in world coordinates
+            # Combine all evaluated objects into single temporary BMesh in world coordinates
+            from .modifiers import ModifierManager
+
             bm_unified = bmesh.new()
             temp_meshes_to_clean: list[bpy.types.Mesh] = []
             try:
                 for idx, obj in enumerate(mesh_objs):
+                    if not obj.data:
+                        continue
                     bm_temp = bmesh.new()
+                    eval_obj = None
                     try:
-                        obj_mesh = cast("bpy.types.Mesh", obj.data)
-                        bm_temp.from_mesh(obj_mesh)
+                        eval_mesh = None
+                        try:
+                            eval_mesh, eval_obj = ModifierManager.get_evaluated_mesh(obj, preserve_armature=True)
+                        except (RuntimeError, ValueError, AttributeError) as exc:
+                            eval_mesh = None
+                            logger.debug("Failed evaluating modifier mesh for consolidated collision: %s", exc)
+                        src_mesh = eval_mesh or cast("bpy.types.Mesh", obj.data)
+                        bm_temp.from_mesh(src_mesh)
                         bmesh.ops.transform(bm_temp, matrix=obj.matrix_world, verts=bm_temp.verts[:])
                         temp_m = blend_data.meshes.new(f"_om_temp_sub_{idx}")
                         bm_temp.to_mesh(temp_m)
@@ -132,6 +186,8 @@ class CollisionManager:
                         bm_unified.from_mesh(temp_m)
                     finally:
                         bm_temp.free()
+                        if eval_obj:
+                            eval_obj.to_mesh_clear()
 
                 _cleanup_temp_meshes(blend_data, temp_meshes_to_clean)
 
@@ -139,7 +195,7 @@ class CollisionManager:
                 hulls = CollisionDecomposer.decompose_mesh_to_hulls(
                     k_target=hull_count,
                     max_verts_per_hull=max_verts_per_hull,
-                    concavity_threshold=concavity_threshold,
+                    concavity_threshold=threshold_bu,
                     bm_source=bm_unified,
                 )
             finally:
@@ -166,25 +222,18 @@ class CollisionManager:
                     safe_free_bmesh(bm_hull)
         else:
             # PER_OBJECT Area-Weighted Decomposition
-            total_area = (
-                sum(sum(p.area for p in cast("bpy.types.Mesh", obj.data).polygons) for obj in mesh_objs if obj.data)
-                or 1.0
-            )
+            valid_objs = [obj for obj in mesh_objs if obj.data]
+            areas = [cls._get_world_area(obj) for obj in valid_objs]
+            budgets = cls._allocate_hull_budgets(areas, hull_count)
 
-            for obj in mesh_objs:
-                obj_data = cast("bpy.types.Mesh | None", obj.data)
-                if not obj_data:
-                    continue
-                obj_area = sum(p.area for p in obj_data.polygons)
-                # Area-weighted hull budget
-                obj_hull_budget = max(1, int(round(hull_count * (obj_area / total_area))))
+            for obj, obj_hull_budget in zip(valid_objs, budgets, strict=True):
                 sub_base = obj.name.split("_LOD")[0]
 
                 hulls = CollisionDecomposer.decompose_mesh_to_hulls(
                     obj,
                     k_target=obj_hull_budget,
                     max_verts_per_hull=max_verts_per_hull,
-                    concavity_threshold=concavity_threshold,
+                    concavity_threshold=threshold_bu,
                 )
 
                 try:
@@ -207,7 +256,7 @@ class CollisionManager:
                         c_obj.show_wire = True
                         c_obj.hide_render = True
                         c_obj["_is_collider"] = True
-                        c_obj["_om_asset_base"] = sub_base
+                        c_obj["_om_asset_base"] = base_name
                         target_coll.objects.link(c_obj)
                         created_collider_objs.append(c_obj)
                         hull_index += 1
@@ -224,6 +273,7 @@ class CollisionManager:
         mesh_objs: List[bpy.types.Object],
         base_name: str,
         *,
+        target_collection_name: str = "",
         blend_data: BlendData,
     ) -> int:
         """
@@ -237,7 +287,7 @@ class CollisionManager:
         if not bpy:
             return 0
 
-        coll_name = f"{base_name}_Colliders"
+        coll_name = target_collection_name or f"{base_name}_Colliders"
         removed_count = 0
 
         target_coll = blend_data.collections.get(coll_name)

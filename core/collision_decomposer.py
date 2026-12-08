@@ -5,8 +5,6 @@ Pure geometric decomposition solver for multi-convex collision generation in Omn
 from __future__ import annotations
 
 import logging
-import math
-from collections.abc import Sequence
 from typing import TYPE_CHECKING, List, Tuple, cast
 
 import numpy as np
@@ -41,9 +39,14 @@ class CollisionDecomposer:
     def compute_pca_splitting_plane(coords: np.ndarray) -> Tuple[Vector, Vector]:
         """
         Calculates geometric centroid and primary principal axis (normal) via SVD.
+        Stride-samples large point clouds (> 8192 vertices) for sub-millisecond PCA.
         """
         if len(coords) == 0:
             return Vector((0.0, 0.0, 0.0)), Vector((0.0, 0.0, 1.0))
+
+        if len(coords) > 8192:
+            step = max(1, len(coords) // 8192)
+            coords = coords[::step]
 
         centroid_np = np.mean(coords, axis=0)
         centered = coords - centroid_np
@@ -53,7 +56,7 @@ class CollisionDecomposer:
             return centroid_vec, Vector((0.0, 0.0, 1.0))
 
         try:
-            _, _, vh = np.linalg.svd(centered)
+            _, _, vh = np.linalg.svd(centered, full_matrices=False)
             normal_vec = Vector((float(vh[0][0]), float(vh[0][1]), float(vh[0][2]))).normalized()
             if normal_vec.length < 1e-8:
                 normal_vec = Vector((0.0, 0.0, 1.0))
@@ -103,6 +106,62 @@ class CollisionDecomposer:
                 f"BVH concavity measurement failed: {exc}. Verify source and hull BMesh state."
             ) from exc
 
+    @staticmethod
+    def _farthest_point_sample(pts: np.ndarray, k: int) -> np.ndarray:
+        """
+        Selects ``k`` spatially extreme vertices via vectorized greedy Farthest-Point Sampling.
+        Preserves the outer silhouette of convex hulls while bounding vertex count.
+        """
+        n_pts = len(pts)
+        if k <= 0:
+            return pts[:0]
+        if n_pts <= k:
+            return pts
+
+        centroid = np.mean(pts, axis=0)
+        first = int(np.argmax(np.sum((pts - centroid) ** 2, axis=1)))
+        selected: list[int] = [first]
+        min_dist2 = np.sum((pts - pts[first]) ** 2, axis=1)
+
+        for _ in range(k - 1):
+            nxt = int(np.argmax(min_dist2))
+            if nxt in selected:
+                break
+            selected.append(nxt)
+            dist2 = np.sum((pts - pts[nxt]) ** 2, axis=1)
+            np.minimum(min_dist2, dist2, out=min_dist2)
+
+        return pts[selected]
+
+    @staticmethod
+    def _compute_clean_convex_hull(bm: bmesh.types.BMesh) -> None:
+        """
+        Replaces any existing faces/edges with a closed, manifold 3D convex hull over ``bm.verts``.
+        Pre-purging existing edges/faces prevents original concave faces from surviving inside the hull,
+        and deduplicating unused/interior vertices prevents BMesh duplicate-element delete errors.
+        """
+        if not bmesh:
+            return
+
+        existing_ef: list[bmesh.types.BMVert | bmesh.types.BMEdge | bmesh.types.BMFace] = []
+        existing_ef.extend(bm.edges)
+        existing_ef.extend(bm.faces)
+        if existing_ef:
+            bmesh.ops.delete(bm, geom=existing_ef, context="EDGES_FACES")
+
+        hull_input: list[bmesh.types.BMVert | bmesh.types.BMEdge | bmesh.types.BMFace] = list(bm.verts)
+        res_hull = bmesh.ops.convex_hull(bm, input=hull_input, use_existing_faces=False)
+        raw_unused = res_hull.get("geom_unused", []) + res_hull.get("geom_interior", [])
+        verts_to_del: list[bmesh.types.BMVert | bmesh.types.BMEdge | bmesh.types.BMFace] = list(
+            dict.fromkeys(v for v in raw_unused if isinstance(v, bmesh.types.BMVert) and v.is_valid)
+        )
+        if verts_to_del:
+            bmesh.ops.delete(bm, geom=verts_to_del, context="VERTS")
+
+        bm.verts.ensure_lookup_table()
+        bm.faces.ensure_lookup_table()
+        bm.edges.ensure_lookup_table()
+
     @classmethod
     def harden_convex_hull(
         cls,
@@ -112,10 +171,10 @@ class CollisionDecomposer:
         scale_factor: float = 1.0,
     ) -> bool:
         """
-        Hardens BMesh into a valid 3D convex hull:
-        1. SVD Relative Eccentricity Check: If thin 2D sheet or 1D needle, extrudes along normal axes.
-        2. Computes convex hull and purges internal/unused face and vertex geometry via two-pass deletion.
-        3. Clamps vertex budget to max_verts while strictly preserving convexity.
+        Hardens BMesh into a closed, manifold 3D convex hull:
+        1. SVD Relative Eccentricity Check: If thin 2D sheet or 1D needle, adds thickness vertices.
+        2. Computes a clean convex hull over vertices without retaining original concave faces.
+        3. Clamps vertex budget to ``max_verts`` via Farthest-Point Sampling + clean re-hull.
         """
         if not bmesh or not bm or len(bm.verts) < 3:
             return False
@@ -129,141 +188,78 @@ class CollisionDecomposer:
             return False
 
         # 1. Check for 2D Planar / 1D Collinear Degeneracy via SVD with relative eccentricity
-        if len(coords) >= 4:
-            try:
-                centered = coords - np.mean(coords, axis=0)
-                _, s, vh = np.linalg.svd(centered)
-                s_max = max(1e-12, float(s[0]))
-                rel_s1 = float(s[1]) / s_max
-                rel_s2 = float(s[2]) / s_max
-
-                effective_thickness = max(1e-4, float(min_thickness) / max(1e-4, scale_factor))
-
-                if rel_s2 < 1e-3:
-                    # Planar 2D sheet detected: extrude along tertiary normal axis vh[2]
-                    normal = Vector((float(vh[2][0]), float(vh[2][1]), float(vh[2][2]))).normalized()
-                    offset = normal * effective_thickness
-                    offset_vec = (offset.x, offset.y, offset.z)
-                    if bm.faces:
-                        faces_geom: list[bmesh.types.BMVert | bmesh.types.BMEdge | bmesh.types.BMFace] = list(bm.faces)
-                        res_ext = bmesh.ops.extrude_face_region(bm, geom=faces_geom)
-                        verts_to_move = [v for v in res_ext["geom"] if isinstance(v, bmesh.types.BMVert)]
-                        bmesh.ops.translate(bm, vec=offset_vec, verts=verts_to_move)
-                    else:
-                        bmesh.ops.extrude_vert_indiv(bm, verts=bm.verts[:])
-                        bmesh.ops.translate(bm, vec=offset_vec, verts=bm.verts[:])
-
-                    # If also 1D collinear needle: extrude along secondary axis vh[1]
-                    if rel_s1 < 1e-3:
-                        normal_sec = Vector((float(vh[1][0]), float(vh[1][1]), float(vh[1][2]))).normalized()
-                        offset_sec = normal_sec * effective_thickness
-                        offset_sec_vec = (offset_sec.x, offset_sec.y, offset_sec.z)
-                        if bm.faces:
-                            faces_geom2: list[bmesh.types.BMVert | bmesh.types.BMEdge | bmesh.types.BMFace] = list(
-                                bm.faces
-                            )
-                            res_ext2 = bmesh.ops.extrude_face_region(bm, geom=faces_geom2)
-                            verts_to_move2 = [v for v in res_ext2["geom"] if isinstance(v, bmesh.types.BMVert)]
-                            bmesh.ops.translate(bm, vec=offset_sec_vec, verts=verts_to_move2)
-                        else:
-                            bmesh.ops.extrude_vert_indiv(bm, verts=bm.verts[:])
-                            bmesh.ops.translate(bm, vec=offset_sec_vec, verts=bm.verts[:])
-            except (np.linalg.LinAlgError, RuntimeError, ValueError) as exc:
-                raise TopologyError(f"Planar hull extrusion failed: {exc}. Verify mesh geometry is valid.") from exc
-
-        # 2. Compute 3D Convex Hull with two-pass internal geometry purge
         try:
-            hull_input: list[bmesh.types.BMVert | bmesh.types.BMEdge | bmesh.types.BMFace] = list(bm.verts)
-            res_hull = bmesh.ops.convex_hull(bm, input=hull_input, use_existing_faces=False)
-            to_delete = res_hull.get("geom_unused", []) + res_hull.get("geom_interior", [])
-            if to_delete:
-                cls._purge_hull_interior_geom(bm, to_delete)
+            svd_coords = coords[:: max(1, len(coords) // 8192)] if len(coords) > 8192 else coords
+            centered = svd_coords - np.mean(svd_coords, axis=0)
+            _, s, vh = np.linalg.svd(centered, full_matrices=False)
+            s_max = max(1e-12, float(s[0]))
+            rel_s1 = float(s[1]) / s_max
+            rel_s2 = float(s[2]) / s_max
+
+            effective_thickness = max(1e-4, float(min_thickness) / max(1e-4, scale_factor))
+
+            if rel_s2 < 1e-3:
+                # Planar 2D sheet detected: append offset vertices along tertiary normal axis vh[2]
+                normal = Vector((float(vh[2][0]), float(vh[2][1]), float(vh[2][2]))).normalized()
+                if normal.length < 1e-8:
+                    normal = Vector((0.0, 0.0, 1.0))
+                ox, oy, oz = (
+                    normal.x * effective_thickness,
+                    normal.y * effective_thickness,
+                    normal.z * effective_thickness,
+                )
+                for co in coords:
+                    bm.verts.new((float(co[0] + ox), float(co[1] + oy), float(co[2] + oz)))
+
+                # If also 1D collinear needle: append offset vertices along secondary axis vh[1]
+                if rel_s1 < 1e-3:
+                    normal_sec = Vector((float(vh[1][0]), float(vh[1][1]), float(vh[1][2]))).normalized()
+                    if normal_sec.length < 1e-8:
+                        normal_sec = Vector((0.0, 1.0, 0.0))
+                    sx, sy, sz = (
+                        normal_sec.x * effective_thickness,
+                        normal_sec.y * effective_thickness,
+                        normal_sec.z * effective_thickness,
+                    )
+                    for co in coords:
+                        bm.verts.new((float(co[0] + sx), float(co[1] + sy), float(co[2] + sz)))
+        except (np.linalg.LinAlgError, RuntimeError, ValueError) as exc:
+            raise TopologyError(f"Planar hull extrusion failed: {exc}. Verify mesh geometry is valid.") from exc
+
+        # 2. Compute clean 3D Convex Hull
+        try:
+            cls._compute_clean_convex_hull(bm)
         except BMESH_OP_ERRORS as exc:
             raise TopologyError(
                 f"BMesh convex hull operation failed: {exc}. Verify mesh has >= 3 non-degenerate vertices."
             ) from exc
 
-        bm.verts.ensure_lookup_table()
-        bm.faces.ensure_lookup_table()
-        bm.edges.ensure_lookup_table()
-
         # 3. Vertex Budget Clamping
         cls._clamp_hull_vertex_budget(bm, max_verts=max_verts)
         return len(bm.verts) >= 4
 
-    @staticmethod
-    def _purge_hull_interior_geom(bm: bmesh.types.BMesh, to_delete: Sequence[object]) -> None:
-        """Two-pass deletion of interior faces and unused vertices to ensure clean BVH indexing."""
-        faces_to_del: list[bmesh.types.BMVert | bmesh.types.BMEdge | bmesh.types.BMFace] = [
-            f for f in to_delete if bmesh and isinstance(f, bmesh.types.BMFace) and f.is_valid
-        ]
-        if faces_to_del:
-            try:
-                bmesh.ops.delete(bm, geom=faces_to_del, context="FACES_ONLY")
-            except BMESH_OP_ERRORS as exc:
-                faces_to_del.clear()
-                logger.debug("Interior face purge bypassed: %s", exc)
-
-        verts_to_del: list[bmesh.types.BMVert | bmesh.types.BMEdge | bmesh.types.BMFace] = [
-            v for v in to_delete if bmesh and isinstance(v, bmesh.types.BMVert) and v.is_valid
-        ]
-        if verts_to_del:
-            try:
-                bmesh.ops.delete(bm, geom=verts_to_del, context="VERTS")
-            except BMESH_OP_ERRORS as exc:
-                verts_to_del.clear()
-                logger.debug("Interior vert purge bypassed: %s", exc)
-
     @classmethod
     def _clamp_hull_vertex_budget(cls, bm: bmesh.types.BMesh | None, max_verts: int = 32) -> None:
         """
-        Iteratively simplifies convex hull geometry to satisfy physics engine vertex limits.
+        Clamps convex hull vertices to ``max_verts`` using Farthest-Point Sampling and a single
+        clean convex hull rebuild so the result remains strictly convex, closed, and triangulated.
         """
-        if not bmesh or not bm or len(bm.verts) <= max_verts:
+        if not bmesh or not bm or max_verts < 4 or len(bm.verts) <= max_verts:
             return
 
-        # Stage 1: Planar limited dissolve for flat facet groups
         try:
-            bmesh.ops.dissolve_limit(
-                bm,
-                angle_limit=math.radians(10.0),
-                edges=bm.edges[:],
-                verts=bm.verts[:],
-            )
-            bm.verts.ensure_lookup_table()
-            bm.faces.ensure_lookup_table()
-            bm.edges.ensure_lookup_table()
+            pts = np.array([v.co for v in bm.verts], dtype=np.float64)
+            sampled = cls._farthest_point_sample(pts, max_verts)
+            existing_verts: list[bmesh.types.BMVert | bmesh.types.BMEdge | bmesh.types.BMFace] = list(bm.verts)
+            if existing_verts:
+                bmesh.ops.delete(bm, geom=existing_verts, context="VERTS")
+            for p in sampled:
+                bm.verts.new((float(p[0]), float(p[1]), float(p[2])))
+            cls._compute_clean_convex_hull(bm)
         except BMESH_OP_ERRORS as exc:
             raise TopologyError(
-                f"Hull planar dissolve failed during vertex budget clamping: {exc}. Verify BMesh topology."
+                f"Convex hull FPS vertex budget clamping failed: {exc}. Verify BMesh topology."
             ) from exc
-
-        if len(bm.verts) <= max_verts:
-            return
-
-        # Stage 2: Convex-preserving edge collapse
-        max_iterations = len(bm.verts) - max_verts
-        for _ in range(max_iterations):
-            if len(bm.verts) <= max_verts or len(bm.edges) == 0:
-                break
-
-            # Pick shortest edge to minimize bounding volume alteration
-            shortest_edge = min(bm.edges, key=lambda e: e.calc_length())
-            try:
-                bmesh.ops.collapse(bm, edges=[shortest_edge])
-                # Re-compute convex hull to preserve strict outward curvature
-                hull_in: list[bmesh.types.BMVert | bmesh.types.BMEdge | bmesh.types.BMFace] = list(bm.verts)
-                res = bmesh.ops.convex_hull(bm, input=hull_in, use_existing_faces=False)
-                to_delete = res.get("geom_unused", []) + res.get("geom_interior", [])
-                if to_delete:
-                    cls._purge_hull_interior_geom(bm, to_delete)
-                bm.verts.ensure_lookup_table()
-                bm.faces.ensure_lookup_table()
-                bm.edges.ensure_lookup_table()
-            except BMESH_OP_ERRORS as exc:
-                raise TopologyError(
-                    f"Convex hull collapse failed during vertex budget clamping: {exc}. Verify BMesh topology."
-                ) from exc
 
     @classmethod
     def decompose_mesh_to_hulls(
@@ -283,9 +279,10 @@ class CollisionDecomposer:
             return []
 
         scale_factor = 1.0
-        if source_obj:
+        if source_obj is not None and bm_source is None:
             s = source_obj.scale
             scale_factor = max(1e-4, (abs(s[0]) + abs(s[1]) + abs(s[2])) / 3.0)
+        effective_threshold = float(concavity_threshold) / scale_factor
 
         eval_obj = None
         if bm_source is not None:
@@ -334,14 +331,15 @@ class CollisionDecomposer:
             if len(cl.verts) < 8:
                 concavity_cache[c_key] = 0.0
                 return 0.0
-            bm_test = cl.copy()
+            bm_test = bmesh.new()
             try:
-                hull_input: list[bmesh.types.BMVert | bmesh.types.BMEdge | bmesh.types.BMFace] = list(bm_test.verts)
-                res_hull = bmesh.ops.convex_hull(bm_test, input=hull_input, use_existing_faces=False)
-                to_del = res_hull.get("geom_unused", []) + res_hull.get("geom_interior", [])
-                if to_del:
-                    cls._purge_hull_interior_geom(bm_test, to_del)
-                bm_test.faces.ensure_lookup_table()
+                cl.verts.ensure_lookup_table()
+                n_v = len(cl.verts)
+                step = max(1, n_v // 4096) if n_v > 4096 else 1
+                for i in range(0, n_v, step):
+                    co = cl.verts[i].co
+                    bm_test.verts.new((float(co[0]), float(co[1]), float(co[2])))
+                cls._compute_clean_convex_hull(bm_test)
                 c_err = cls.measure_hull_concavity(cl, bm_test)
                 concavity_cache[c_key] = c_err
                 return c_err
@@ -360,12 +358,20 @@ class CollisionDecomposer:
                         worst_concavity = c_err
                         worst_idx = idx
 
-                if worst_idx == -1 or worst_concavity <= concavity_threshold:
+                if worst_idx == -1 or worst_concavity <= effective_threshold:
                     break  # Sufficiently convex or no more splittable clusters
 
                 target_cluster = clusters.pop(worst_idx)
                 concavity_cache.pop(id(target_cluster), None)
-                coords = np.array([v.co for v in target_cluster.verts], dtype=np.float64)
+                target_cluster.verts.ensure_lookup_table()
+                n_target = len(target_cluster.verts)
+                if n_target > 8192:
+                    pca_step = max(1, n_target // 8192)
+                    coords = np.array(
+                        [target_cluster.verts[i].co for i in range(0, n_target, pca_step)], dtype=np.float64
+                    )
+                else:
+                    coords = np.array([v.co for v in target_cluster.verts], dtype=np.float64)
                 split_origin, split_normal = cls.compute_pca_splitting_plane(coords)
                 origin_co = (split_origin.x, split_origin.y, split_origin.z)
                 normal_pos = (split_normal.x, split_normal.y, split_normal.z)
