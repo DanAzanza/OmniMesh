@@ -150,6 +150,12 @@ class LODToolSettings(LODToolCleanupSettingsMixin, LODToolEngineSettingsMixin, P
         description="Minimum screen-size percentage below which the final LOD tier is culled",
         update=on_lod_preset_property_modified,
     )
+    auto_lod_tier_count: BoolProperty(
+        name="Auto Tier Count",
+        default=False,
+        description="Automatically determine the number of LOD tiers from base triangle count for non-MSFS percentage presets",
+        update=callbacks.on_auto_lod_tier_count_updated,
+    )
     preserve_slot_indexing: BoolProperty(
         name="Preserve Slot Indices",
         default=True,

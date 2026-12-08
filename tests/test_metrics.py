@@ -11,6 +11,7 @@ from core.metrics import (
     compute_coupled_tolerances,
     compute_distance_from_screen_size,
     compute_distance_hysteresis_interval,
+    compute_recommended_lod_tiers,
     compute_screen_size_from_distance,
     compute_screen_space_error_bound,
     compute_vertical_fov,
@@ -196,3 +197,29 @@ def test_sse_rejects_non_positive_or_non_finite_tau(bad_tau):
         compute_screen_space_error_bound(1.0, 0.5, tau_sse_pct=bad_tau)
     with pytest.raises(ValueError, match="tau_sse_pct"):
         compute_coupled_tolerances(1.0, 0.5, tau_sse_pct=bad_tau)
+
+
+def test_compute_recommended_lod_tiers_adaptive_sizing_and_bounds():
+    """Verify dynamic tier count scales from base_triangles, respects caps, and stays monotonic."""
+    # Tiny 300-tri prop -> 2 tiers (LOD0=300, LOD1=150 <= 200)
+    tiny = compute_recommended_lod_tiers(300, cull_screen_size_pct=1.0)
+    assert len(tiny) == 2
+    assert [t["name"] for t in tiny] == ["LOD0", "LOD1"]
+    assert tiny[0]["target_tris_pct"] == 100.0
+    assert tiny[1]["target_tris_pct"] == 50.0
+
+    # Medium 3,000-tri prop -> ceil(log2(15)) = 4 -> 5 tiers
+    med = compute_recommended_lod_tiers(3000, cull_screen_size_pct=0.5)
+    assert len(med) == 5
+    for i in range(len(med) - 1):
+        assert float(med[i]["screen_size_pct"]) > float(med[i + 1]["screen_size_pct"])
+        assert float(med[i]["target_tris_pct"]) > float(med[i + 1]["target_tris_pct"])
+
+    # High-poly 500k hero -> capped at max_tiers=6
+    hero = compute_recommended_lod_tiers(500_000, cull_screen_size_pct=0.5)
+    assert len(hero) == 6
+    assert hero[-1]["screen_size_pct"] == 0.5
+
+    # Zero/negative boundary falls back safely to min_tiers=2
+    empty = compute_recommended_lod_tiers(0)
+    assert len(empty) == 2

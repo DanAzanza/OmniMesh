@@ -221,3 +221,40 @@ def compute_distance_hysteresis_interval(distance: float, hysteresis_ratio: floa
     dist_in = max(0.0, d * (1.0 - h))
     dist_out = d * (1.0 + h)
     return dist_in, dist_out
+
+
+def compute_recommended_lod_tiers(
+    base_triangles: int,
+    cull_screen_size_pct: float = 0.5,
+    min_final_tris: int = 200,
+    min_tiers: int = 2,
+    max_tiers: int = 6,
+) -> list[dict[str, float | int | str]]:
+    """
+    Computes an asset-adaptive list of LOD tier dicts based on base_triangles.
+    Halves triangle budgets logarithmically down toward min_final_tris within [min_tiers, max_tiers].
+    """
+    safe_min_tiers = max(2, int(min_tiers))
+    safe_max_tiers = max(safe_min_tiers, int(max_tiers))
+    if base_triangles <= 0:
+        num_tiers = safe_min_tiers
+    else:
+        ratio_to_floor = max(1.0, float(base_triangles) / float(max(1, int(min_final_tris))))
+        raw_steps = math.ceil(math.log2(ratio_to_floor))
+        num_tiers = max(safe_min_tiers, min(safe_max_tiers, 1 + raw_steps))
+
+    screen_tiers = generate_logarithmic_screen_tiers(num_tiers, cull_screen_size_pct)
+    tiers: list[dict[str, float | int | str]] = []
+    ref_tris = base_triangles if base_triangles > 0 else 10000
+    for k in range(num_tiers):
+        t_pct = 100.0 if k == 0 else max(0.5, round(100.0 * (0.5**k), 2))
+        t_tris = max(12, int(round(ref_tris * (t_pct / 100.0))))
+        tiers.append(
+            {
+                "name": f"LOD{k}",
+                "screen_size_pct": screen_tiers[k],
+                "target_tris_pct": t_pct,
+                "target_tris": t_tris,
+            }
+        )
+    return tiers

@@ -14,7 +14,12 @@ from .pbr_properties import sync_export_maps_from_preset, sync_maps_from_preset
 try:
     from ...core.engine_import_presets import DEFAULT_ENGINE_IMPORT_PRESET_ID, EngineImportPresetManager
     from ...core.lod_presets import DEFAULT_LOD_PRESET_ID, LODPresetManager
-    from ...core.metrics import compute_bounding_sphere, compute_distance_from_screen_size, compute_vertical_fov
+    from ...core.metrics import (
+        compute_bounding_sphere,
+        compute_distance_from_screen_size,
+        compute_recommended_lod_tiers,
+        compute_vertical_fov,
+    )
     from ...core.pbr_presets import (
         PBRExportPresetManager,
         PBRImportPresetManager,
@@ -25,7 +30,12 @@ try:
 except (ImportError, ValueError):
     from core.engine_import_presets import DEFAULT_ENGINE_IMPORT_PRESET_ID, EngineImportPresetManager
     from core.lod_presets import DEFAULT_LOD_PRESET_ID, LODPresetManager
-    from core.metrics import compute_bounding_sphere, compute_distance_from_screen_size, compute_vertical_fov
+    from core.metrics import (
+        compute_bounding_sphere,
+        compute_distance_from_screen_size,
+        compute_recommended_lod_tiers,
+        compute_vertical_fov,
+    )
     from core.pbr_presets import (
         PBRExportPresetManager,
         PBRImportPresetManager,
@@ -369,6 +379,16 @@ def project_preset_tiers(props: Any, context: Any = None, asset_name: str = "", 
         del _ASSET_LOD_STATE_CACHE[asset_name]
     cached_tiers = None if ignore_cache else _ASSET_LOD_STATE_CACHE.get(asset_name)
     preset_tiers = cached_tiers if cached_tiers else preset_data.get("tiers", [])
+    if (
+        not cached_tiers
+        and getattr(props, "auto_lod_tier_count", False) is True
+        and preset_data.get("budget_mode", "PERCENTAGE") != "ABSOLUTE"
+        and not preset_id.startswith("msfs_")
+        and base_tris > 0
+    ):
+        raw_cull = getattr(props, "cull_screen_size_pct", 0.5)
+        cull_pct = float(raw_cull) if isinstance(raw_cull, (int, float)) and not isinstance(raw_cull, bool) else 0.5
+        preset_tiers = compute_recommended_lod_tiers(base_tris, cull_screen_size_pct=cull_pct)
 
     props.lods.clear()
     for i, t_def in enumerate(preset_tiers):
@@ -444,6 +464,16 @@ def on_lod_preset_updated(self: Any, context: Any) -> None:
         project_preset_tiers(self, context, ignore_cache=True)
     except Exception as exc:
         logger.debug("Automatic tier projection skipped: %s", exc)
+
+
+def on_auto_lod_tier_count_updated(self: Any, context: Any) -> None:
+    """Re-projects LOD tiers when auto_lod_tier_count is toggled."""
+    if StateRestorationGuard.is_active() or PresetSyncGuard.is_locked():
+        return
+    try:
+        project_preset_tiers(self, context, ignore_cache=True)
+    except Exception as exc:
+        logger.debug("Auto tier count re-projection skipped: %s", exc)
 
 
 def on_lod_budget_mode_updated(self: Any, context: Any) -> None:

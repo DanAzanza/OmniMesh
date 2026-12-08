@@ -336,6 +336,9 @@ class OMNIMESH_PT_popover_lod_preset(Panel):
         row_cull.enabled = not is_builtin
         row_cull.prop(props, "cull_screen_size_pct", slider=True, text="Cull at Screen Size")
 
+        row_auto = layout.row(align=True)
+        row_auto.prop(props, "auto_lod_tier_count", text="Auto Tier Count (from Tris)")
+
         layout.separator()
 
         # 3. Hierarchy & Draw-Calls

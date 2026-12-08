@@ -336,3 +336,45 @@ def test_compute_local_merge_dist_scales_with_object_matrix() -> None:
     scaled_obj.matrix_world.to_scale.return_value = (0.01, 0.01, 0.01)
     assert math.isclose(_compute_local_merge_dist(scaled_obj, 0.005), 0.5, rel_tol=1e-6)
     assert _compute_local_merge_dist(scaled_obj, 0.0) == 0.0
+
+
+def test_project_preset_tiers_auto_tier_count_respects_msfs_presets(monkeypatch: Any) -> None:
+    """Verify auto_lod_tier_count adapts generic percentage presets but preserves exact MSFS/ABSOLUTE tiers."""
+    import ui.properties.callbacks as cb_mod
+
+    class _TierColl(list[Any]):
+        def add(self) -> MagicMock:
+            t = MagicMock()
+            self.append(t)
+            return t
+
+    mock_mesh_obj = MagicMock()
+    mock_mesh_obj.data.polygons = [MagicMock(vertices=[0, 1, 2]) for _ in range(300)]
+    mock_mesh_obj.data.vertices = []
+    mock_mesh_obj.bound_box = None
+    mock_mesh_obj.matrix_world = None
+    mock_mesh_obj.material_slots = []
+
+    monkeypatch.setattr(cb_mod, "resolve_effective_asset_name", lambda ctx, props: "SmallProp")
+    monkeypatch.setattr(cb_mod, "get_asset_base_meshes", lambda ctx, name: [mock_mesh_obj])
+    monkeypatch.setattr(cb_mod, "get_asset_existing_lods", lambda ctx, name: {})
+
+    ctx = MagicMock()
+    ctx.scene.camera = None
+    ctx.scene.render.resolution_x = 1920
+    ctx.scene.render.resolution_y = 1080
+
+    props = MagicMock()
+    props.lods = _TierColl()
+    props.auto_lod_tier_count = True
+    props.cull_screen_size_pct = 0.5
+
+    # 1. Generic percentage preset ('standard_4tier') adapts down to 2 tiers for a 300-tri prop
+    props.lod_preset = "standard_4tier"
+    cb_mod.project_preset_tiers(props, ctx, asset_name="SmallProp", ignore_cache=True)
+    assert len(props.lods) == 2
+
+    # 2. MSFS preset ('msfs_2024') keeps its exact 5 SDK-aligned preset tiers even when auto_lod_tier_count=True
+    props.lod_preset = "msfs_2024"
+    cb_mod.project_preset_tiers(props, ctx, asset_name="SmallProp", ignore_cache=True)
+    assert len(props.lods) == 5
