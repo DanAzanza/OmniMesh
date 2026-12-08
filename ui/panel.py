@@ -395,16 +395,7 @@ def _draw_lods_testing_content(layout: Any, context: Any, props: Any) -> None:
     else:
         row_test.operator("omnimesh.toggle_side_by_side", text="Side-by-Side", icon="ALIGN_JUSTIFY")
 
-    row_sweep = box_test.row(align=True)
-    row_sweep.use_property_split = False
-    row_sweep.prop(props, "virtual_distance_override", text="Distance (m)", slider=True)
-    v_dist = getattr(props, "virtual_distance_override", 0.0)
-    if isinstance(v_dist, (int, float)) and v_dist > 0.0:
-        row_sweep.operator("omnimesh.reset_virtual_distance", text="", icon="LOOP_BACK")
-
-    if getattr(props, "last_scrub_status", "") and (
-        (isinstance(v_dist, (int, float)) and v_dist > 0.0) or getattr(props, "is_simulator_running", False)
-    ):
+    if getattr(props, "last_scrub_status", "") and getattr(props, "is_simulator_running", False):
         box_status = box_test.box()
         box_status.scale_y = 0.85
         row_status = box_status.row(align=True)

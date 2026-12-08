@@ -238,3 +238,180 @@ def test_rigging_weights_rest_pose_and_transfer_guards() -> None:
         )
         with pytest.raises(RiggingError):
             rigging.KinematicBonePruner._transfer_weights(mesh_obj, "Bone_Tip", "Bone_Parent")  # type: ignore[arg-type]
+
+
+def test_simulator_engine_stale_recovery_and_sparse_tier_clamping():
+    """Verify stale ReferenceError guards, scrub re-indexing, and sparse tier evaluation."""
+    from core import simulator as sim_mod
+
+    rec = sim_mod.LODAssetRecord("Hero_LOD0", "Hero")
+    rec.tier_screen_pcts = [100.0, 50.0, 25.0]
+    rec.tier_objects = {0: [MagicMock()], 2: [MagicMock()], 99: [MagicMock()]}
+
+    # Sparse tier evaluation: very small screen% must map cleanly to existing key 99, never vanish
+    assert sim_mod._evaluate_record_target_tier(rec, 0.2) == 99
+    assert sim_mod._evaluate_record_target_tier(rec, 20.0) == 2
+    assert sim_mod._evaluate_record_target_tier(rec, 80.0) == 0
+
+    # Stale RNA object detection via ReferenceError
+    class _StaleObj:
+        @property
+        def name(self):
+            raise ReferenceError("StructRNA removed")
+
+        @property
+        def type(self):
+            raise ReferenceError("StructRNA removed")
+
+        def hide_get(self, **kwargs):
+            raise ReferenceError("StructRNA removed")
+
+        def hide_set(self, *args, **kwargs):
+            raise ReferenceError("StructRNA removed")
+
+    stale_rec = sim_mod.LODAssetRecord("Stale_LOD0", "Stale")
+    stale_rec.is_valid = True
+    stale_rec.tier_objects = {0: [_StaleObj()]}  # type: ignore[dict-item]
+    assert sim_mod._is_record_stale(stale_rec) is True
+
+    sim_mod.LODSimulatorEngine._tracked_assets = {"Stale": stale_rec}
+    try:
+        ctx = MagicMock()
+        # Stale record skipped cleanly in update_simulation_tick & restore_lod0_only_visibility
+        assert sim_mod.LODSimulatorEngine.update_simulation_tick(ctx, (0.0, -10.0, 0.0), 1.0, True) == []
+        sim_mod.LODSimulatorEngine.restore_lod0_only_visibility(ctx)
+        assert sim_mod._snapshot_tracked_visibility([stale_rec], ctx.view_layer) == {}
+
+        # Scrub triggers re-indexing when tracked records are stale
+        sim_mod.LODSimulatorEngine._visibility_snapshot.clear()
+        with (
+            patch.object(sim_mod, "bpy", MagicMock()),
+            patch.object(
+                sim_mod.LODSimulatorEngine,
+                "index_scene_assets",
+                side_effect=lambda *a, **kw: sim_mod.LODSimulatorEngine._tracked_assets.clear() or 0,
+            ) as m_reindex,
+        ):
+            assert sim_mod.LODSimulatorEngine.evaluate_distance_scrub(ctx, 10.0, blend_data=MagicMock()) == {}
+            m_reindex.assert_called_once()
+    finally:
+        sim_mod.LODSimulatorEngine._tracked_assets.clear()
+        sim_mod.LODSimulatorEngine._visibility_snapshot.clear()
+
+
+def test_simulator_and_side_by_side_mutual_exclusion_and_teardown(monkeypatch):
+    """Verify external cancel/unregister cleanup, initial tick rollback, and mutual exclusion."""
+    import ui.lod_ops as lod_ops_mod
+    from ui import simulator_ops
+
+    simulator_ops.LOD_OT_toggle_simulator._running = False
+    simulator_ops.LOD_OT_toggle_simulator._active_timer = None
+    simulator_ops.LOD_OT_toggle_simulator._last_cam_sig = None
+
+    ctx = MagicMock()
+    ctx.scene.lod_tool.is_simulator_active = False
+    ctx.scene.lod_tool.is_simulator_running = False
+    ctx.scene.lod_tool.is_side_by_side_active = True
+
+    # Idle stop_if_running returns False safely
+    assert simulator_ops.LOD_OT_toggle_simulator.stop_if_running(ctx) is False
+
+    # Start simulator when side-by-side is active -> resets side-by-side; rollback on initial tick failure
+    mock_bpy = MagicMock()
+    monkeypatch.setattr(simulator_ops, "bpy", mock_bpy)
+    sim_op = simulator_ops.LOD_OT_toggle_simulator()
+    with (
+        patch.object(simulator_ops.LODSimulatorEngine, "index_scene_assets", return_value=1),
+        patch.object(simulator_ops.LODSimulatorEngine, "restore_lod0_only_visibility") as m_restore,
+        patch.object(sim_op, "tick_simulation", side_effect=RuntimeError("viewport gone")),
+    ):
+        assert sim_op.execute(ctx) == {"CANCELLED"}
+        mock_bpy.ops.omnimesh.toggle_side_by_side.assert_called_once()
+        ctx.window_manager.event_timer_remove.assert_called_once()
+        assert simulator_ops.LOD_OT_toggle_simulator._running is False
+        assert simulator_ops.LOD_OT_toggle_simulator._active_timer is None
+        m_restore.assert_called()
+
+    # cancel() and unregister_simulator_ops() tear down running state
+    simulator_ops.LOD_OT_toggle_simulator._running = True
+    simulator_ops.LOD_OT_toggle_simulator._active_timer = object()
+    with patch.object(simulator_ops.LODSimulatorEngine, "restore_lod0_only_visibility"):
+        sim_op.cancel(ctx)
+    assert simulator_ops.LOD_OT_toggle_simulator._running is False
+    assert simulator_ops.LOD_OT_toggle_simulator._active_timer is None
+
+    simulator_ops.LOD_OT_toggle_simulator._running = True
+    simulator_ops.LOD_OT_toggle_simulator._active_timer = object()
+    with (
+        patch.object(simulator_ops, "unregister_classes"),
+        patch.object(simulator_ops.LODSimulatorEngine, "restore_lod0_only_visibility"),
+    ):
+        simulator_ops.unregister_simulator_ops()
+    assert simulator_ops.LOD_OT_toggle_simulator._running is False
+    assert simulator_ops.LOD_OT_toggle_simulator._active_timer is None
+
+    # Side-by-Side activation calls stop_if_running(context) for mutual exclusion
+    sbs_bpy = MagicMock()
+    monkeypatch.setattr(lod_ops_mod, "bpy", sbs_bpy)
+    ctx.scene.lod_tool.is_side_by_side_active = False
+    ctx.scene.lod_tool.active_asset = "Hero"
+    monkeypatch.setattr(lod_ops_mod, "get_asset_existing_lods", lambda c, name: {})
+    with patch.object(simulator_ops.LOD_OT_toggle_simulator, "stop_if_running", return_value=True) as m_stop:
+        assert lod_ops_mod.LOD_OT_toggle_side_by_side().execute(ctx) == {"CANCELLED"}
+        m_stop.assert_called_once_with(ctx)
+
+
+def test_side_by_side_pivot_empty_and_multimesh_dedup(monkeypatch):
+    """Verify Pivot Empty transform target resolution, non-pivot fallback, and multi-mesh dedup."""
+    import ui.lod_ops as lod_ops_mod
+
+    def _make_prop_mock(**kwargs):
+        store = {}
+        m = MagicMock(**kwargs)
+        m.__contains__ = lambda self, k: k in store
+        m.__getitem__ = lambda self, k: store[k]
+        m.__setitem__ = lambda self, k, v: store.__setitem__(k, v)
+        m.__delitem__ = lambda self, k: store.__delitem__(k)
+        return m, store
+
+    pivot_empty, pivot_store = _make_prop_mock(type="EMPTY", location=MagicMock(x=0.0, y=0.0))
+    pivot_empty.name = "Hero_Pivot"
+    non_pivot_empty = MagicMock(type="EMPTY")
+    non_pivot_empty.name = "Hero_Group"
+
+    mesh_a = MagicMock(dimensions=MagicMock(x=2.0, y=2.0))
+    mesh_a.parent = pivot_empty
+    mesh_b = MagicMock(dimensions=MagicMock(x=2.0, y=2.0))
+    mesh_b.parent = pivot_empty
+    mesh_c = MagicMock(dimensions=MagicMock(x=2.0, y=2.0))
+    mesh_c.parent = non_pivot_empty
+    lod0_mesh = MagicMock(dimensions=MagicMock(x=2.0, y=2.0))
+    lod0_mesh.parent = None
+
+    assert lod_ops_mod._resolve_sbs_transform_target(mesh_a) is pivot_empty
+    assert lod_ops_mod._resolve_sbs_transform_target(mesh_c) is mesh_c
+    # require_stored_orig=True skips parent if _om_sbs_orig_x is not stored on it
+    assert lod_ops_mod._resolve_sbs_transform_target(mesh_a, require_stored_orig=True) is mesh_a
+
+    mock_bpy = MagicMock()
+    monkeypatch.setattr(lod_ops_mod, "bpy", mock_bpy)
+    monkeypatch.setattr(lod_ops_mod, "is_object_valid", lambda o: True)
+    ctx = MagicMock()
+    ctx.scene.lod_tool.is_side_by_side_active = False
+    ctx.scene.lod_tool.active_asset = "Hero"
+
+    existing = {
+        0: {"collection_name": "Hero_LOD0", "meshes": [lod0_mesh]},
+        1: {"collection_name": "Hero_LOD1", "meshes": [mesh_a, mesh_b]},
+    }
+    monkeypatch.setattr(lod_ops_mod, "get_asset_existing_lods", lambda c, name: existing)
+
+    op = lod_ops_mod.LOD_OT_toggle_side_by_side()
+    assert op.execute(ctx) == {"FINISHED"}
+    assert "_om_sbs_orig_x" in pivot_store
+    first_x = pivot_empty.location.x
+    assert first_x > 0.0
+    # Restore cleans up pivot_empty exactly once
+    assert op.execute(ctx) == {"FINISHED"}
+    assert pivot_empty.location.x == 0.0
+    assert "_om_sbs_orig_x" not in pivot_store

@@ -11,6 +11,8 @@ from .compat import count_mesh_triangles, get_lod_tool
 from .metrics import compute_bounding_sphere
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     import bpy
     from bpy.types import BlendData, Collection, Context, Mesh, Object, Scene
     from mathutils import Matrix, Vector
@@ -215,6 +217,7 @@ class LODAssetRecord:
         self.collection_name = collection_name
         self.root_name = root_name
         self.tier_objects: dict[int, list[bpy.types.Object]] = {}
+        self.tier_collections: dict[int, bpy.types.Collection] = {}
         self.center: Vector | tuple[float, float, float] = Vector((0, 0, 0)) if Vector else (0.0, 0.0, 0.0)
         self.radius: float = 1.0
         self.tier_screen_pcts: list[float] = []
@@ -239,6 +242,7 @@ class LODAssetRecord:
             return
 
         self.tier_objects.clear()
+        self.tier_collections.clear()
         all_coords = []
 
         for obj in coll_objs:
@@ -253,6 +257,7 @@ class LODAssetRecord:
             if tier_idx not in self.tier_objects:
                 self.tier_objects[tier_idx] = []
             self.tier_objects[tier_idx].append(obj)
+            self.tier_collections[tier_idx] = coll
 
             m_w = obj.matrix_world
             all_coords.extend([m_w @ v.co for v in obj.data.vertices])
@@ -267,8 +272,145 @@ class LODAssetRecord:
         self.is_valid = True
 
 
+def _ensure_collection_visible(
+    coll: bpy.types.Collection | None,
+    view_layer: bpy.types.ViewLayer | None,
+) -> None:
+    """Ensures collection and its ViewLayer LayerCollection are visible in the viewport."""
+    if coll is not None:
+        try:
+            if coll.hide_viewport:
+                coll.hide_viewport = False
+        except (ReferenceError, AttributeError):
+            return
+    if view_layer is None or coll is None:
+        return
+    try:
+        root_lc = view_layer.layer_collection
+    except (ReferenceError, AttributeError):
+        return
+    if root_lc is None:
+        return
+    stack: list[bpy.types.LayerCollection] = [root_lc]
+    while stack:
+        lc = stack.pop()
+        try:
+            if lc.collection == coll:
+                if lc.exclude:
+                    lc.exclude = False
+                if lc.hide_viewport:
+                    lc.hide_viewport = False
+            children = lc.children
+            if children:
+                stack.extend(list(children))
+        except (ReferenceError, AttributeError, TypeError):
+            continue
+
+
+def _evaluate_record_target_tier(record: LODAssetRecord, screen_pct: float) -> int:
+    """Evaluates target tier restricted to tiers actually present on the asset record."""
+    if not record.tier_objects:
+        return evaluate_lod_tier_index_pure(screen_pct, record.tier_screen_pcts, current_tier=record.current_tier)
+    sorted_tiers = sorted(record.tier_objects.keys())
+    active_pcts: list[float] = []
+    for pos, tier_idx in enumerate(sorted_tiers):
+        if 0 <= tier_idx < len(record.tier_screen_pcts):
+            active_pcts.append(float(record.tier_screen_pcts[tier_idx]))
+        else:
+            fallback = active_pcts[-1] * 0.5 if active_pcts else 100.0 / (2.0**pos)
+            active_pcts.append(max(0.1, fallback))
+    cur_pos = sorted_tiers.index(record.current_tier) if record.current_tier in sorted_tiers else 0
+    chosen_pos = evaluate_lod_tier_index_pure(screen_pct, active_pcts, current_tier=cur_pos)
+    return sorted_tiers[chosen_pos]
+
+
+def _sync_record_thresholds(record: LODAssetRecord, scene: bpy.types.Scene | None) -> None:
+    """Refreshes tier screen_size_pct thresholds from scene.lod_tool.lods when configured."""
+    sc_lod_tool = get_lod_tool(scene)
+    sc_lods = sc_lod_tool.lods if sc_lod_tool is not None else ()
+    if len(sc_lods) > 0:
+        record.tier_screen_pcts = [float(t.screen_size_pct) for t in sc_lods]
+
+
+def _snapshot_tracked_visibility(
+    records: Iterable[LODAssetRecord],
+    view_layer: bpy.types.ViewLayer | None,
+) -> dict[str, bool]:
+    """Captures initial object visibility flags safely while skipping stale RNA references."""
+    snapshot: dict[str, bool] = {}
+    for obj in (o for rec in records for objs in rec.tier_objects.values() for o in objs):
+        try:
+            snapshot[obj.name] = obj.hide_get(view_layer=view_layer)
+        except (ReferenceError, AttributeError):
+            continue
+    return snapshot
+
+
+def _is_record_stale(record: LODAssetRecord) -> bool:
+    """Returns True if any cached mesh object on the record has been removed from Blender RNA."""
+    for objs in record.tier_objects.values():
+        for obj in objs:
+            try:
+                _ = obj.name
+                _ = obj.type
+            except (ReferenceError, AttributeError):
+                return True
+    return False
+
+
 class LODSimulatorEngine:
     _tracked_assets: dict[str, LODAssetRecord] = {}
+
+    @classmethod
+    def _index_sibling_group(
+        cls,
+        root_name: str,
+        lod0_coll: bpy.types.Collection,
+        bdata_cols: bpy.types.bpy_prop_collection[bpy.types.Collection] | None,
+        default_tiers_pct: list[float],
+    ) -> None:
+        """Indexes a {Root} / {Root}_LOD0 + {Root}_LOD1..7 (+ optional _LOD_Impostor) group."""
+        record = LODAssetRecord(lod0_coll.name, root_name)
+        all_coords = []
+
+        l0_objs = [o for o in list(lod0_coll.objects) if o.type == "MESH" and not o.get("_is_collider", False)]
+        if not l0_objs and lod0_coll.name != f"{root_name}_LOD0" and bdata_cols is not None:
+            alt_c0 = bdata_cols.get(f"{root_name}_LOD0")
+            if alt_c0 is not None:
+                l0_objs = [o for o in list(alt_c0.objects) if o.type == "MESH" and not o.get("_is_collider", False)]
+                if l0_objs:
+                    record.tier_collections[0] = alt_c0
+        if l0_objs:
+            record.tier_objects[0] = l0_objs
+            record.tier_collections.setdefault(0, lod0_coll)
+            for o in l0_objs:
+                m_d = cast("bpy.types.Mesh | None", o.data)
+                if m_d is not None:
+                    all_coords.extend([o.matrix_world @ v.co for v in m_d.vertices])
+
+        for i in range(1, 8):
+            s_c = bdata_cols.get(f"{root_name}_LOD{i}") if bdata_cols is not None else None
+            if s_c is not None:
+                s_objs = [o for o in list(s_c.objects) if o.type == "MESH" and not o.get("_is_collider", False)]
+                if s_objs:
+                    record.tier_objects[i] = s_objs
+                    record.tier_collections[i] = s_c
+
+        imp_c = bdata_cols.get(f"{root_name}_LOD_Impostor") if bdata_cols is not None else None
+        if imp_c is not None:
+            imp_objs = [o for o in list(imp_c.objects) if o.type == "MESH" and not o.get("_is_collider", False)]
+            if imp_objs:
+                imp_idx = (max(record.tier_objects.keys()) + 1) if record.tier_objects else 1
+                record.tier_objects[imp_idx] = imp_objs
+                record.tier_collections[imp_idx] = imp_c
+
+        if all_coords:
+            center, radius = compute_bounding_sphere(all_coords)
+            record.center = center
+            record.radius = max(0.01, radius)
+            record.is_valid = True
+            record.tier_screen_pcts = list(default_tiers_pct)
+            cls._tracked_assets[root_name] = record
 
     @classmethod
     def index_scene_assets(
@@ -287,7 +429,6 @@ class LODSimulatorEngine:
         if len(sc_lods) > 0:
             default_tiers_pct = [float(t.screen_size_pct) for t in sc_lods]
 
-        # Scope to collections linked to the target scene
         scene_colls: set[bpy.types.Collection] = set()
         bdata_cols = blend_data.collections if blend_data else None
 
@@ -304,53 +445,37 @@ class LODSimulatorEngine:
         else:
             scene_colls = set(bdata_cols) if bdata_cols else set()
 
-        # 1. Index Sibling Collections ({Root}, {Root}_LOD1..k)
-        for coll in scene_colls:
-            if not coll.name.endswith(tuple(f"_LOD{n}" for n in range(0, 11))) and not coll.name.endswith(
-                ("_LODs", "_Colliders", "_LOD_Impostor")
-            ):
-                # Check if this collection has sibling LOD collections
+        # 1. Index Sibling Collections ({Root} or {Root}_LOD0 with {Root}_LOD1..k)
+        for coll in sorted(scene_colls, key=lambda c: (c.name.endswith("_LOD0"), c.name)):
+            if coll.name.endswith("_LOD0"):
+                root_name = coll.name[:-5]
+                if root_name in cls._tracked_assets:
+                    continue
                 has_siblings = (
-                    any(bdata_cols.get(f"{coll.name}_LOD{i}") is not None for i in range(1, 8)) if bdata_cols else False
+                    (
+                        any(bdata_cols.get(f"{root_name}_LOD{i}") is not None for i in range(1, 8))
+                        or bdata_cols.get(f"{root_name}_LOD_Impostor") is not None
+                    )
+                    if bdata_cols is not None
+                    else False
                 )
                 if has_siblings or coll.get("_is_lod_root", False):
-                    record = LODAssetRecord(coll.name, coll.name)
-                    # Gather objects from root and siblings
-                    record.tier_objects.clear()
-                    all_coords = []
-                    # LOD 0
-                    l0_objs = [o for o in coll.objects if o.type == "MESH" and not o.get("_is_collider", False)]
-                    if not l0_objs:
-                        s_c0 = bdata_cols.get(f"{coll.name}_LOD0") if bdata_cols else None
-                        if s_c0 is not None:
-                            l0_objs = [
-                                o for o in list(s_c0.objects) if o.type == "MESH" and not o.get("_is_collider", False)
-                            ]
-                    if l0_objs:
-                        record.tier_objects[0] = l0_objs
-                        for o in l0_objs:
-                            m_d = cast("bpy.types.Mesh | None", o.data)
-                            if m_d is not None:
-                                all_coords.extend([o.matrix_world @ v.co for v in m_d.vertices])
-
-                    # LOD 1..k
-                    for i in range(1, 8):
-                        s_c = bdata_cols.get(f"{coll.name}_LOD{i}") if bdata_cols else None
-                        if s_c is not None:
-                            s_objs = [
-                                o for o in list(s_c.objects) if o.type == "MESH" and not o.get("_is_collider", False)
-                            ]
-                            if s_objs:
-                                record.tier_objects[i] = s_objs
-
-                    if all_coords:
-                        center, radius = compute_bounding_sphere(all_coords)
-                        record.center = center
-                        record.radius = max(0.01, radius)
-                        record.is_valid = True
-                        record.tier_screen_pcts = list(default_tiers_pct)
-                        cls._tracked_assets[coll.name] = record
-
+                    cls._index_sibling_group(root_name, coll, bdata_cols, default_tiers_pct)
+            elif not coll.name.endswith(tuple(f"_LOD{n}" for n in range(1, 11))) and not coll.name.endswith(
+                ("_LODs", "_Colliders", "_LOD_Impostor")
+            ):
+                if coll.name in cls._tracked_assets:
+                    continue
+                has_siblings = (
+                    (
+                        any(bdata_cols.get(f"{coll.name}_LOD{i}") is not None for i in range(1, 8))
+                        or bdata_cols.get(f"{coll.name}_LOD_Impostor") is not None
+                    )
+                    if bdata_cols is not None
+                    else False
+                )
+                if has_siblings or coll.get("_is_lod_root", False):
+                    cls._index_sibling_group(coll.name, coll, bdata_cols, default_tiers_pct)
             elif coll.name.endswith("_LODs"):
                 root_name = coll.name[:-5]
                 record = LODAssetRecord(coll.name, root_name)
@@ -378,22 +503,21 @@ class LODSimulatorEngine:
             return []
 
         view_layer = context.view_layer
+        scene = context.scene
         updates = []
 
         for _coll_name, record in cls._tracked_assets.items():
-            if not record.is_valid:
+            if not record.is_valid or _is_record_stale(record):
                 continue
 
+            _sync_record_thresholds(record, scene)
+
             if virtual_override_pct is not None:
-                target_tier = evaluate_lod_tier_index_pure(
-                    virtual_override_pct, record.tier_screen_pcts, current_tier=record.current_tier
-                )
+                target_tier = _evaluate_record_target_tier(record, virtual_override_pct)
                 eff_dist = record.radius / max(0.001, (virtual_override_pct / 100.0) * math.tan(fov_v_rad / 2.0))
                 screen_pct = virtual_override_pct
             else:
-                c = cast("Vector", record.center)
-                cp = cast("Vector", cam_pos)
-                d_eff = calculate_effective_distance_pure((cp.x, cp.y, cp.z), (c.x, c.y, c.z), record.radius)
+                d_eff = calculate_effective_distance_pure(cam_pos, record.center, record.radius)
                 eff_dist = d_eff
 
                 if is_perspective:
@@ -403,25 +527,29 @@ class LODSimulatorEngine:
                     s_frac = (2.0 * record.radius) / max(0.01, fov_v_rad)
                     screen_pct = min(100.0, s_frac * 100.0)
 
-                target_tier = evaluate_lod_tier_index_pure(
-                    screen_pct, record.tier_screen_pcts, current_tier=record.current_tier
-                )
+                target_tier = _evaluate_record_target_tier(record, screen_pct)
 
             record.current_tier = target_tier
             for tier_idx, objs in record.tier_objects.items():
+                _ensure_collection_visible(record.tier_collections.get(tier_idx), view_layer)
                 is_active = tier_idx == target_tier
                 should_hide = not is_active
 
                 for obj in objs:
-                    if obj.hide_get(view_layer=view_layer) != should_hide:
-                        obj.hide_set(should_hide, view_layer=view_layer)
+                    try:
+                        if obj.hide_get(view_layer=view_layer) != should_hide:
+                            obj.hide_set(should_hide, view_layer=view_layer)
+                    except (ReferenceError, AttributeError):
+                        continue
 
             active_objs = record.tier_objects.get(target_tier, [])
-            active_tris = sum(
-                count_mesh_triangles(cast("bpy.types.Mesh", o.data))
-                for o in active_objs
-                if o.type == "MESH" and o.data is not None
-            )
+            active_tris = 0
+            for o in active_objs:
+                try:
+                    if o.type == "MESH" and o.data is not None:
+                        active_tris += count_mesh_triangles(cast("bpy.types.Mesh", o.data))
+                except (ReferenceError, AttributeError):
+                    continue
 
             updates.append(
                 {
@@ -461,7 +589,7 @@ class LODSimulatorEngine:
         if not scene:
             return {}
 
-        if not cls._tracked_assets:
+        if not cls._tracked_assets or any(_is_record_stale(r) for r in cls._tracked_assets.values()):
             cls.index_scene_assets(scene, blend_data=blend_data)
 
         if not cls._tracked_assets:
@@ -471,10 +599,7 @@ class LODSimulatorEngine:
 
         # 1. Take snapshot of original visibility state on initial transition from 0.0m
         if not cls._visibility_snapshot:
-            for record in cls._tracked_assets.values():
-                for objs in record.tier_objects.values():
-                    for obj in objs:
-                        cls._visibility_snapshot[obj.name] = obj.hide_get(view_layer=view_layer)
+            cls._visibility_snapshot = _snapshot_tracked_visibility(cls._tracked_assets.values(), view_layer)
 
         # 2. Extract viewport or default camera parameters safely
         space_3d = None
@@ -514,10 +639,11 @@ class LODSimulatorEngine:
                 s_frac = (2.0 * record.radius) / max(0.01, fov_v_rad)
                 s_pct = min(100.0, max(0.01, s_frac * 100.0))
 
-            target_tier = evaluate_lod_tier_index_pure(s_pct, record.tier_screen_pcts, current_tier=record.current_tier)
+            target_tier = _evaluate_record_target_tier(record, s_pct)
             record.current_tier = target_tier
 
             for tier_idx, objs in record.tier_objects.items():
+                _ensure_collection_visible(record.tier_collections.get(tier_idx), view_layer)
                 is_active = tier_idx == target_tier
                 should_hide = not is_active
                 for obj in objs:
@@ -586,6 +712,23 @@ class LODSimulatorEngine:
             cls._visibility_snapshot.clear()
         else:
             cls.restore_all_visibility(context)
+
+    @classmethod
+    def restore_lod0_only_visibility(cls, context: bpy.types.Context | None) -> None:
+        """Restores viewport visibility so only LOD0 is shown and lower tiers are hidden."""
+        if not bpy or not context:
+            return
+        view_layer = context.view_layer
+        for record in cls._tracked_assets.values():
+            for tier_idx, objs in record.tier_objects.items():
+                _ensure_collection_visible(record.tier_collections.get(tier_idx), view_layer)
+                should_hide = tier_idx != 0
+                for obj in objs:
+                    try:
+                        if obj.hide_get(view_layer=view_layer) != should_hide:
+                            obj.hide_set(should_hide, view_layer=view_layer)
+                    except (ReferenceError, AttributeError):
+                        continue
 
     @classmethod
     def restore_all_visibility(cls, context: bpy.types.Context | None):

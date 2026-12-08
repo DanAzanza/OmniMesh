@@ -29,6 +29,7 @@ try:
         compute_distance_from_screen_size,
         compute_vertical_fov,
     )
+    from ..core.simulator import _ensure_collection_visible
     from .lod_preset_ops import (
         LOD_OT_add_preset_tier,
         LOD_OT_apply_preset_tiers,
@@ -56,6 +57,7 @@ except (ImportError, ValueError):
         compute_distance_from_screen_size,
         compute_vertical_fov,
     )
+    from core.simulator import _ensure_collection_visible
 
     from .lod_preset_ops import (
         LOD_OT_add_preset_tier,
@@ -428,6 +430,19 @@ class LOD_OT_select_master_asset(Operator):
         return {"CANCELLED"}
 
 
+def _resolve_sbs_transform_target(obj: Any, *, require_stored_orig: bool = False) -> Any:
+    """Returns the Pivot Empty when obj is parented to a pivot empty, otherwise obj itself."""
+    parent = obj.parent
+    if (
+        parent is not None
+        and parent.type == "EMPTY"
+        and "pivot" in parent.name.lower()
+        and (not require_stored_orig or "_om_sbs_orig_x" in parent)
+    ):
+        return parent
+    return obj
+
+
 class LOD_OT_toggle_side_by_side(Operator):
     """Place all generated LOD tiers side-by-side along the X-axis for visual inspection, or restore original positions."""
 
@@ -448,15 +463,20 @@ class LOD_OT_toggle_side_by_side(Operator):
         view_layer = context.view_layer
         is_active = bool(getattr(props, "is_side_by_side_active", False))
 
+        # Mutual exclusion: stop Live Simulator when activating Side-by-Side
+        if not is_active:
+            from .simulator_ops import LOD_OT_toggle_simulator
+
+            LOD_OT_toggle_simulator.stop_if_running(context)
+
         active_asset = getattr(props, "active_asset", "")
-        if active_asset and active_asset != "ALL":
+        if active_asset == "ALL":
+            target_assets = get_available_asset_names(context)
+        elif active_asset and active_asset not in ("AUTO", "NONE"):
             target_assets = [active_asset]
         else:
-            target_assets = get_available_asset_names(context)
-            if not target_assets:
-                eff = resolve_effective_asset_name(context, props)
-                if eff:
-                    target_assets = [eff]
+            eff = resolve_effective_asset_name(context, props)
+            target_assets = [eff] if eff else get_available_asset_names(context)
 
         if not target_assets:
             safe_report(self, {"WARNING"}, "No assets found in scene for side-by-side inspection.")
@@ -464,30 +484,40 @@ class LOD_OT_toggle_side_by_side(Operator):
 
         if is_active:
             restored = 0
+            restored_targets: set[Any] = set()
             for asset_name in target_assets:
                 existing = get_asset_existing_lods(context, asset_name)
+                cols_to_hide: list[Any] = []
                 for tier_idx, info in existing.items():
                     coll = bpy.data.collections.get(info.get("collection_name", ""))
                     is_lod0 = tier_idx == 0
-                    if coll:
-                        coll.hide_viewport = not is_lod0
+                    _ensure_collection_visible(coll, view_layer)
+                    if not is_lod0 and coll:
+                        cols_to_hide.append(coll)
                     for obj in info.get("meshes", []):
                         if not is_object_valid(obj):
                             continue
-                        if "_om_sbs_orig_x" in obj:
-                            try:
-                                obj.location.x = float(obj["_om_sbs_orig_x"])
-                                del obj["_om_sbs_orig_x"]
-                            except (KeyError, ValueError, TypeError) as exc:
-                                logger.debug("Could not restore object X location: %s", exc)
-                        if "_om_sbs_orig_y" in obj:
-                            try:
-                                obj.location.y = float(obj["_om_sbs_orig_y"])
-                                del obj["_om_sbs_orig_y"]
-                            except (KeyError, ValueError, TypeError) as exc:
-                                logger.debug("Could not restore object Y location: %s", exc)
+                        target = _resolve_sbs_transform_target(obj, require_stored_orig=True)
+                        if target not in restored_targets:
+                            restored_targets.add(target)
+                            if "_om_sbs_orig_x" in target:
+                                try:
+                                    target.location.x = float(target["_om_sbs_orig_x"])
+                                    del target["_om_sbs_orig_x"]
+                                except (KeyError, ValueError, TypeError) as exc:
+                                    logger.debug("Could not restore object X location: %s", exc)
+                            if "_om_sbs_orig_y" in target:
+                                try:
+                                    target.location.y = float(target["_om_sbs_orig_y"])
+                                    del target["_om_sbs_orig_y"]
+                                except (KeyError, ValueError, TypeError) as exc:
+                                    logger.debug("Could not restore object Y location: %s", exc)
                         obj.hide_set(not is_lod0, view_layer=view_layer)
                         restored += 1
+                if view_layer is not None:
+                    view_layer.update()
+                for coll in cols_to_hide:
+                    coll.hide_viewport = True
 
             props.is_side_by_side_active = False
             safe_report(self, {"INFO"}, f"Restored LOD alignment to original positions ({restored} objects).")
@@ -505,6 +535,7 @@ class LOD_OT_toggle_side_by_side(Operator):
                 return {"CANCELLED"}
 
             arranged = 0
+            moved_targets: set[Any] = set()
             for asset_idx, asset_name in enumerate(target_assets):
                 existing = get_asset_existing_lods(context, asset_name)
                 if len(existing) < 2:
@@ -531,19 +562,21 @@ class LOD_OT_toggle_side_by_side(Operator):
                     offset_x = float(tier_order) * spacing_x
                     info = existing[tier_idx]
                     coll = bpy.data.collections.get(info.get("collection_name", ""))
-                    if coll:
-                        coll.hide_viewport = False
+                    _ensure_collection_visible(coll, view_layer)
 
                     for obj in info.get("meshes", []):
                         if not is_object_valid(obj):
                             continue
-                        if "_om_sbs_orig_x" not in obj:
-                            obj["_om_sbs_orig_x"] = float(obj.location.x)
-                        if "_om_sbs_orig_y" not in obj:
-                            obj["_om_sbs_orig_y"] = float(obj.location.y)
+                        target = _resolve_sbs_transform_target(obj)
+                        if target not in moved_targets:
+                            moved_targets.add(target)
+                            if "_om_sbs_orig_x" not in target:
+                                target["_om_sbs_orig_x"] = float(target.location.x)
+                            if "_om_sbs_orig_y" not in target:
+                                target["_om_sbs_orig_y"] = float(target.location.y)
 
-                        obj.location.x = float(obj["_om_sbs_orig_x"]) + offset_x
-                        obj.location.y = float(obj["_om_sbs_orig_y"]) + offset_y
+                            target.location.x = float(target["_om_sbs_orig_x"]) + offset_x
+                            target.location.y = float(target["_om_sbs_orig_y"]) + offset_y
                         obj.hide_set(False, view_layer=view_layer)
                         arranged += 1
 

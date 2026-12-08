@@ -563,6 +563,7 @@ def test_setup_and_simulator_ops_deep() -> None:
     props = ctx.scene.lod_tool
     props.is_simulator_active = False
     props.is_simulator_running = False
+    props.is_side_by_side_active = False
     props.virtual_screen_override_active = False
     props.virtual_distance_override = 15.0
     props.simulator_camera_mode = "ACTIVE_SCENE"
@@ -634,15 +635,19 @@ def test_setup_and_simulator_ops_deep() -> None:
                 {"root_name": "Hero", "current_tier": 1, "screen_pct": 40.0, "distance_m": 15.0, "active_tris": 500}
             ],
         ),
-        patch.object(simulator_ops.LODSimulatorEngine, "restore_all_visibility"),
+        patch.object(simulator_ops.LODSimulatorEngine, "restore_lod0_only_visibility") as m_restore,
         patch.object(simulator_ops.LODSimulatorEngine, "reset_distance_scrub"),
     ):
+        simulator_ops.LOD_OT_toggle_simulator._running = False
+        simulator_ops.LOD_OT_toggle_simulator._last_cam_sig = None
         sim_op = simulator_ops.LOD_OT_toggle_simulator()
         assert sim_op.execute(ctx) == {"RUNNING_MODAL"}
         ev_timer = MagicMock(type="TIMER", value="NOTHING")
         assert sim_op.modal(ctx, ev_timer) == {"PASS_THROUGH"}
         ev_esc = MagicMock(type="ESC", value="PRESS")
-        assert sim_op.modal(ctx, ev_esc) == {"FINISHED"}
+        assert sim_op.modal(ctx, ev_esc) == {"PASS_THROUGH"}
+        assert sim_op.execute(ctx) == {"FINISHED"}
+        m_restore.assert_called_once()
 
         rst_op = simulator_ops.LOD_OT_reset_virtual_distance()
         assert rst_op.execute(ctx) == {"FINISHED"}
@@ -711,8 +716,9 @@ def test_lod_ot_toggle_side_by_side_lifecycle(monkeypatch):
     assert "_om_sbs_orig_x" in obj1_dict
     assert coll1.hide_viewport is False
 
-    # 4. Reset / Restore alignment
+    # 4. Reset / Restore alignment (keeps LOD0 visible and hides LOD1+ collections/objects)
     assert op.execute(ctx) == {"FINISHED"}
     assert mock_props.is_side_by_side_active is False
     assert "_om_sbs_orig_x" not in obj1_dict
     assert coll1.hide_viewport is True
+    obj1.hide_set.assert_called_with(True, view_layer=ctx.view_layer)

@@ -6,7 +6,7 @@ Modal Operators and Live Handlers for Viewport LOD Simulator.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 logger = logging.getLogger(__name__)
 
@@ -22,10 +22,10 @@ else:
         Operator = object
 
 try:
-    from ..core.simulator import LODSimulatorEngine, compute_virtual_screen_override_pct, extract_viewport_camera_params
+    from ..core.simulator import LODSimulatorEngine, extract_viewport_camera_params
     from .rna_helpers import register_classes, unregister_classes
 except (ImportError, ValueError):
-    from core.simulator import LODSimulatorEngine, compute_virtual_screen_override_pct, extract_viewport_camera_params
+    from core.simulator import LODSimulatorEngine, extract_viewport_camera_params
     from ui.rna_helpers import register_classes, unregister_classes
 
 
@@ -37,22 +37,50 @@ class LOD_OT_toggle_simulator(Operator):
     bl_description = "Start or stop live distance-based LOD visibility switching in the 3D Viewport"
     bl_options = {"REGISTER"}  # Omit UNDO for modal execution
 
-    _timer: Any = None
-    _is_running: bool = False
+    _active_timer: Any = None
+    _running: bool = False
+    _last_cam_sig: tuple[Any, ...] | None = None
 
     @classmethod
     def poll(cls, context: Any) -> bool:
         return bool(bpy and context and hasattr(context.scene, "lod_tool"))
 
+    @classmethod
+    def stop_if_running(cls, context: Any) -> bool:
+        """Cleanly stops an active simulation session from external operators (e.g. Side-by-Side)."""
+        props = getattr(context.scene, "lod_tool", None) if (context and context.scene) else None
+        was_running = bool(
+            cls._running
+            or (props is not None and (props.is_simulator_active is True or props.is_simulator_running is True))
+        )
+        if not was_running:
+            return False
+
+        cls._running = False
+        cls._last_cam_sig = None
+        if props is not None:
+            props.is_simulator_active = False
+            props.is_simulator_running = False
+            props.last_scrub_status = ""
+
+        wm = getattr(context, "window_manager", None) if context else None
+        if cls._active_timer is not None and wm is not None:
+            try:
+                wm.event_timer_remove(cls._active_timer)
+            except (RuntimeError, ValueError, AttributeError) as exc:
+                logger.debug("Timer removal exception: %s", exc)
+        cls._active_timer = None
+
+        if context:
+            LODSimulatorEngine.restore_lod0_only_visibility(context)
+        return True
+
     def modal(self, context: Any, event: Any) -> set[Any]:
         props = getattr(context.scene, "lod_tool", None) if (context and context.scene) else None
-        if not props or not self._is_running:
+        if not props or not LOD_OT_toggle_simulator._running:
             return self.cancel_simulation(context)
 
         if not props.is_simulator_active and not props.is_simulator_running:
-            return self.cancel_simulation(context)
-
-        if event.type == "ESC" and event.value == "PRESS":
             return self.cancel_simulation(context)
 
         if event.type == "TIMER":
@@ -89,38 +117,31 @@ class LOD_OT_toggle_simulator(Operator):
                     break
 
         cam_pos, fov_v, is_persp = extract_viewport_camera_params(space_3d, region_3d, region, context.scene)
-
-        virtual_override = None
-        if (
-            getattr(props, "virtual_screen_override_active", False)
-            and getattr(props, "virtual_screen_size_pct", 0.0) > 0.0
-        ):
-            virtual_override = min(100.0, max(0.01, float(props.virtual_screen_size_pct)))
-        elif getattr(props, "virtual_distance_override", 0.0) > 0.0:
-            virtual_dist = props.virtual_distance_override
-            # Convert virtual distance to equivalent screen size percentage
-            radius = 1.0
-            tracked = LODSimulatorEngine.get_tracked_assets()
-            if tracked:
-                first_record = next(iter(tracked.values()))
-                radius = getattr(first_record, "radius", 1.0)
-            virtual_override = compute_virtual_screen_override_pct(radius, virtual_dist, fov_v, is_persp)
-        elif getattr(props, "simulator_camera_mode", "VIEWPORT") == "ACTIVE_SCENE" and context.scene.camera:
+        if getattr(props, "simulator_camera_mode", "VIEWPORT") == "ACTIVE_SCENE" and context.scene.camera:
             cam_pos = context.scene.camera.matrix_world.translation.copy()
 
+        try:
+            pos_key = (round(float(cam_pos[0]), 4), round(float(cam_pos[1]), 4), round(float(cam_pos[2]), 4))
+        except (TypeError, IndexError):
+            pos_key = (0.0, 0.0, 0.0)
+        lods_sig = tuple(round(float(t.screen_size_pct), 2) for t in props.lods) if props.lods else ()
+        cam_sig = (pos_key, round(float(fov_v), 4), bool(is_persp), lods_sig)
+        if LOD_OT_toggle_simulator._last_cam_sig == cam_sig:
+            return
+        LOD_OT_toggle_simulator._last_cam_sig = cam_sig
+
         updates = LODSimulatorEngine.update_simulation_tick(
-            context, cam_pos=cam_pos, fov_v_rad=fov_v, is_perspective=is_persp, virtual_override_pct=virtual_override
+            context, cam_pos=cam_pos, fov_v_rad=fov_v, is_perspective=is_persp
         )
 
         if updates:
             primary = updates[0]
             props.last_scrub_status = (
-                f"Active: {primary['root_name']} (LOD{primary['current_tier']}, "
-                f"{primary['active_tris']:,} tris, {primary['distance_m']:.1f}m)"
+                f"Distance: {primary['distance_m']:.1f} m  •  "
+                f"LOD{primary['current_tier']} ({primary['active_tris']:,} tris)"
             )
 
-        # Redraw viewport areas
-        if context and hasattr(context, "screen") and context.screen:
+        if hasattr(context, "screen") and context.screen:
             for area in context.screen.areas:
                 if area.type == "VIEW_3D":
                     area.tag_redraw()
@@ -132,8 +153,15 @@ class LOD_OT_toggle_simulator(Operator):
         if not props:
             return {"CANCELLED"}
 
-        if self._is_running or props.is_simulator_active or props.is_simulator_running:
+        if LOD_OT_toggle_simulator._running or props.is_simulator_active is True or props.is_simulator_running is True:
             return self.cancel_simulation(context)
+
+        # Mutual exclusion: deactivate Side-by-Side before starting simulator
+        if getattr(props, "is_side_by_side_active", False) is True and bpy:
+            try:
+                cast(Any, bpy.ops).omnimesh.toggle_side_by_side()
+            except (RuntimeError, AttributeError) as exc:
+                logger.debug("Side-by-side reset skipped before simulator start: %s", exc)
 
         bdata = getattr(context, "blend_data", None) or (bpy.data if bpy and hasattr(bpy, "data") else None)
         if bdata is None:
@@ -148,40 +176,39 @@ class LOD_OT_toggle_simulator(Operator):
 
         props.is_simulator_active = True
         props.is_simulator_running = True
-        self._is_running = True
+        LOD_OT_toggle_simulator._running = True
+        LOD_OT_toggle_simulator._last_cam_sig = None
 
         wm = context.window_manager
-        self._timer = wm.event_timer_add(0.04, window=context.window)
+        timer = wm.event_timer_add(0.1, window=context.window)
+        LOD_OT_toggle_simulator._active_timer = timer
         wm.modal_handler_add(self)
 
+        # Evaluate initial tick immediately so UI status reflects current distance at once
+        try:
+            self.tick_simulation(context, props)
+        except Exception as exc:
+            logger.debug("Initial simulation tick exception: %s", exc)
+            self.cancel_simulation(context)
+            return {"CANCELLED"}
+
         if hasattr(self, "report"):
-            self.report({"INFO"}, f"LOD Simulator started (Tracking {tracked_count} asset groups at 25Hz)")
+            self.report({"INFO"}, f"LOD Simulator started (Tracking {tracked_count} asset groups at 10Hz)")
         return {"RUNNING_MODAL"}
 
+    def cancel(self, context: Any) -> None:
+        """Blender external modal abort hook (e.g. File -> New or window close)."""
+        LOD_OT_toggle_simulator.stop_if_running(context)
+
     def cancel_simulation(self, context: Any) -> set[str]:
-        self._is_running = False
-        if context and hasattr(context.scene, "lod_tool"):
-            context.scene.lod_tool.is_simulator_active = False
-            context.scene.lod_tool.is_simulator_running = False
-            context.scene.lod_tool.virtual_distance_override = 0.0
-            context.scene.lod_tool.last_scrub_status = ""
-
-        if self._timer and context and hasattr(context, "window_manager") and context.window_manager:
-            try:
-                context.window_manager.event_timer_remove(self._timer)
-            except (RuntimeError, ValueError, AttributeError) as exc:
-                logger.debug("Timer removal exception: %s", exc)
-            self._timer = None
-
-        if context:
-            LODSimulatorEngine.restore_all_visibility(context)
-            if hasattr(context, "screen") and context.screen:
-                for area in context.screen.areas:
-                    if area.type == "VIEW_3D":
-                        area.tag_redraw()
+        LOD_OT_toggle_simulator.stop_if_running(context)
+        if context and hasattr(context, "screen") and context.screen:
+            for area in context.screen.areas:
+                if area.type == "VIEW_3D":
+                    area.tag_redraw()
 
         if hasattr(self, "report"):
-            self.report({"INFO"}, "LOD Simulator stopped. Restored scene visibility.")
+            self.report({"INFO"}, "LOD Simulator stopped. Restored LOD0 visibility.")
         return {"FINISHED"}
 
 
@@ -247,4 +274,6 @@ def register_simulator_ops() -> None:
 
 
 def unregister_simulator_ops() -> None:
+    ctx = bpy.context if bpy else None
+    LOD_OT_toggle_simulator.stop_if_running(ctx)
     unregister_classes(bpy, SIMULATOR_CLASSES, logger_inst=logger)
