@@ -209,7 +209,7 @@ class LOD_OT_generate_all(Operator):
                 base_name=base_name,
                 only_out_of_sync=bool(self.only_out_of_sync),
                 blend_data=bdata,
-                impostor_callback=lambda _ctx: cast("Any", bpy.ops).omnimesh.generate_impostor(),
+                impostor_callback=lambda _ctx: cast("Any", bpy.ops).omnimesh.generate_impostor(use_lod_settings=True),
                 progress_callback=(
                     (lambda step, _total: wm.progress_update(step)) if (has_wm_progress and wm is not None) else None
                 ),

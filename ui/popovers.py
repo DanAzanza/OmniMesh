@@ -37,6 +37,7 @@ from .popover_presets import (
     OMNIMESH_PT_popover_import_preset,
     OMNIMESH_PT_popover_lod_preset,
     draw_impostor_configuration_fields,
+    draw_standalone_impostor_configuration_fields,
 )
 
 
@@ -224,7 +225,7 @@ class OMNIMESH_PT_popover_impostor(Panel):
         box = layout.box()
         box.use_property_split = True
         box.use_property_decorate = False
-        draw_impostor_configuration_fields(box, props)
+        draw_standalone_impostor_configuration_fields(box, props)
 
 
 WORKFLOW_POPOVER_CLASSES = (

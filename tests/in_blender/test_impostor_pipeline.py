@@ -61,11 +61,10 @@ class TestImpostorPipeline(unittest.TestCase):
             if props is None:
                 return
             props.export_base_name = "SM_OrthoTree"
-            props.impostor_mode = "ORTHO_3_AXES"
+            props.standalone_impostor_mode = "ORTHO_3_AXES"
             props.target_engine = "UE5"
             props.export_directory = self._get_isolated_export_dir()
-            props.auto_impostor_resolution = False
-            props.impostor_resolution = "512"
+            props.standalone_impostor_resolution = "512"
 
             ops: Any = cast(Any, bpy.ops).omnimesh
             res = ops.generate_impostor()
@@ -118,11 +117,10 @@ class TestImpostorPipeline(unittest.TestCase):
             if props is None:
                 return
             props.export_base_name = "SM_OctaTree"
-            props.impostor_mode = "OCTAHEDRAL_HEMI"
+            props.standalone_impostor_mode = "OCTAHEDRAL_HEMI"
             props.target_engine = "UE5"
             props.export_directory = self._get_isolated_export_dir()
-            props.auto_impostor_resolution = False
-            props.impostor_resolution = "512"
+            props.standalone_impostor_resolution = "512"
 
             ops: Any = cast(Any, bpy.ops).omnimesh
             res = ops.generate_impostor()
@@ -170,12 +168,11 @@ class TestImpostorPipeline(unittest.TestCase):
             if props is None:
                 return
             props.export_base_name = "SM_ShaderAsset"
-            props.impostor_mode = "ORTHO_3_AXES"
+            props.standalone_impostor_mode = "ORTHO_3_AXES"
             props.target_engine = "UNITY_6"
             props.pbr_export_preset = "unity_hdrp_maskmap"
             props.export_directory = export_dir
-            props.auto_impostor_resolution = False
-            props.impostor_resolution = "512"
+            props.standalone_impostor_resolution = "512"
 
             ops: Any = cast(Any, bpy.ops).omnimesh
             res = ops.generate_impostor()
@@ -265,11 +262,10 @@ class TestImpostorPipeline(unittest.TestCase):
             if props is None:
                 return
             props.export_base_name = "SM_SphereAsset"
-            props.impostor_mode = "OCTAHEDRAL_HEMI"
-            props.impostor_render_underside = True
-            props.impostor_grid_size = 4
-            props.auto_impostor_resolution = False
-            props.impostor_resolution = "512"
+            props.standalone_impostor_mode = "OCTAHEDRAL_HEMI"
+            props.standalone_impostor_render_underside = True
+            props.standalone_impostor_grid_size = 4
+            props.standalone_impostor_resolution = "512"
             props.target_engine = "UE5"
             props.pbr_export_preset = "unreal_engine_5"
             props.export_directory = export_dir

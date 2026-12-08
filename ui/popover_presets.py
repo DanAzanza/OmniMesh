@@ -392,27 +392,32 @@ class OMNIMESH_PT_popover_lod_preset(Panel):
             draw_impostor_configuration_fields(box_imp, props)
 
 
-def draw_impostor_configuration_fields(box: Any, props: Any) -> None:
+def _draw_impostor_fields(box: Any, props: Any, *, standalone: bool) -> None:
     """Draws shared Billboard & Octahedral Impostor configuration controls."""
-    box.prop(props, "impostor_mode", text="Mode")
+    prefix = "standalone_impostor" if standalone else "impostor"
+    box.prop(props, f"{prefix}_mode", text="Mode")
 
-    lods_val = getattr(props, "lods", [])
-    try:
-        raw_spct = lods_val[-1].screen_size_pct if len(lods_val) > 0 else 5.0
-        s_pct = float(raw_spct) if isinstance(raw_spct, (int, float)) and not isinstance(raw_spct, bool) else 5.0
-    except (TypeError, IndexError, AttributeError):
+    if standalone:
+        auto_res = False
         s_pct = 5.0
+    else:
+        lods_val = getattr(props, "lods", [])
+        try:
+            raw_spct = lods_val[-1].screen_size_pct if len(lods_val) > 0 else 5.0
+            s_pct = float(raw_spct) if isinstance(raw_spct, (int, float)) and not isinstance(raw_spct, bool) else 5.0
+        except (TypeError, IndexError, AttributeError):
+            s_pct = 5.0
+        auto_res = bool(getattr(props, "auto_impostor_resolution", True))
 
-    auto_res = bool(getattr(props, "auto_impostor_resolution", True))
-    raw_res = getattr(props, "impostor_resolution", "2048")
+    raw_res = getattr(props, f"{prefix}_resolution", "2048")
     conf_res: str | int = raw_res if isinstance(raw_res, (str, int)) and not isinstance(raw_res, bool) else "2048"
     calc_res = compute_impostor_atlas_resolution(auto_res, conf_res, s_pct)
 
-    mode_str = str(getattr(props, "impostor_mode", "ORTHO_3_AXES"))
+    mode_str = str(getattr(props, f"{prefix}_mode", "ORTHO_3_AXES"))
     if "OCTA" in mode_str:
-        box.prop(props, "impostor_render_underside", text="Render Underside")
-        box.prop(props, "impostor_grid_size", text="Frames (N×N)")
-        raw_grid = getattr(props, "impostor_grid_size", 8)
+        box.prop(props, f"{prefix}_render_underside", text="Render Underside")
+        box.prop(props, f"{prefix}_grid_size", text="Frames (N×N)")
+        raw_grid = getattr(props, f"{prefix}_grid_size", 8)
         grid_size = (
             normalize_impostor_grid_size(raw_grid)
             if isinstance(raw_grid, int) and not isinstance(raw_grid, bool)
@@ -424,14 +429,27 @@ def draw_impostor_configuration_fields(box: Any, props: Any) -> None:
             text=f"Views: {grid_size * grid_size} ({grid_size}×{grid_size})  •  {tile_px}px/tile", icon="GRID"
         )
 
-    box.prop(props, "auto_impostor_resolution", text="Auto Resolution")
-    if not auto_res:
-        box.prop(props, "impostor_resolution", text="Resolution")
+    if standalone:
+        box.prop(props, "standalone_impostor_resolution", text="Resolution")
     else:
-        row_calc = box.row()
-        row_calc.label(text=f"Calculated: {calc_res}×{calc_res}", icon="INFO")
+        box.prop(props, "auto_impostor_resolution", text="Auto Resolution")
+        if not auto_res:
+            box.prop(props, "impostor_resolution", text="Resolution")
+        else:
+            row_calc = box.row()
+            row_calc.label(text=f"Calculated: {calc_res}×{calc_res}", icon="INFO")
 
-    box.prop(props, "impostor_replace_last_lod", text="Final LOD Tier")
+        box.prop(props, "impostor_replace_last_lod", text="Final LOD Tier")
+
+
+def draw_impostor_configuration_fields(box: Any, props: Any) -> None:
+    """Draws shared Billboard & Octahedral Impostor configuration controls for LOD presets."""
+    _draw_impostor_fields(box, props, standalone=False)
+
+
+def draw_standalone_impostor_configuration_fields(box: Any, props: Any) -> None:
+    """Draws standalone Modify-menu Impostor configuration controls (decoupled from LOD Generator)."""
+    _draw_impostor_fields(box, props, standalone=True)
 
 
 # =========================================================================
@@ -575,4 +593,6 @@ __all__ = [
     "OMNIMESH_PT_popover_lod_preset",
     "OMNIMESH_PT_popover_export_preset",
     "PRESET_POPOVER_CLASSES",
+    "draw_impostor_configuration_fields",
+    "draw_standalone_impostor_configuration_fields",
 ]

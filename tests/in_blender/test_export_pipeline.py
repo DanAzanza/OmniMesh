@@ -275,10 +275,9 @@ class TestExportPipeline(unittest.TestCase):
             if props is None:
                 return
             props.export_base_name = "SM_ImpExp"
-            props.impostor_mode = "OCTAHEDRAL_HEMI"
-            props.impostor_grid_size = 4
-            props.auto_impostor_resolution = False
-            props.impostor_resolution = "512"
+            props.standalone_impostor_mode = "OCTAHEDRAL_HEMI"
+            props.standalone_impostor_grid_size = 4
+            props.standalone_impostor_resolution = "512"
             props.export_packed_textures = True
 
             ops: Any = cast(Any, bpy.ops).omnimesh

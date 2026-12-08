@@ -90,6 +90,10 @@ class TestPopoversDeep:
             auto_impostor_resolution=False,
             impostor_resolution="2048",
             impostor_replace_last_lod=True,
+            standalone_impostor_mode="OCTAHEDRAL_HEMI",
+            standalone_impostor_render_underside=True,
+            standalone_impostor_grid_size=12,
+            standalone_impostor_resolution="2048",
             enable_impostor_lod=True,
             lod_preset="standard_4tier",
             lod_preset_budget_mode="SCREEN_SIZE",
@@ -117,8 +121,18 @@ class TestPopoversDeep:
                 panel.draw(SimpleNamespace(scene=None, active_object=None))  # early exit when props is None
                 panel.draw(ctx)
                 assert layout.prop.call_count > 0 or layout.box.called
-                if cls in (
-                    popovers.OMNIMESH_PT_popover_impostor,
+                if cls == popovers.OMNIMESH_PT_popover_impostor:
+                    prop_names = [call.args[1] for call in layout.prop.call_args_list if len(call.args) >= 2]
+                    assert "standalone_impostor_mode" in prop_names
+                    assert "standalone_impostor_render_underside" in prop_names
+                    assert "standalone_impostor_grid_size" in prop_names
+                    assert "standalone_impostor_resolution" in prop_names
+                    assert "auto_impostor_resolution" not in prop_names
+                    assert "impostor_replace_last_lod" not in prop_names
+                    assert "impostor_mode" not in prop_names
+                    label_texts = [call.kwargs.get("text", "") for call in layout.label.call_args_list]
+                    assert any("Views: 144 (12×12)" in txt for txt in label_texts)
+                elif cls in (
                     popovers.OMNIMESH_PT_popover_lod_preset,
                     popovers.OMNIMESH_PT_popover_generate,
                 ):
@@ -130,14 +144,18 @@ class TestPopoversDeep:
 
     def test_generate_impostor_operator_wires_underside_and_grid_size(self) -> None:
         props = SimpleNamespace(
-            impostor_mode="OCTAHEDRAL_HEMI",
-            impostor_render_underside=True,
-            impostor_grid_size=12,
-            auto_impostor_resolution=False,
-            impostor_resolution="4096",
+            impostor_mode="ORTHO_3_AXES",
+            impostor_render_underside=False,
+            impostor_grid_size=4,
+            auto_impostor_resolution=True,
+            impostor_resolution="512",
+            standalone_impostor_mode="OCTAHEDRAL_HEMI",
+            standalone_impostor_render_underside=True,
+            standalone_impostor_grid_size=12,
+            standalone_impostor_resolution="4096",
             target_engine="UE5",
             export_directory="",
-            lods=[],
+            lods=[SimpleNamespace(screen_size_pct=2.0)],
             last_impostor_status="",
         )
         mesh_obj = SimpleNamespace(name="Aircraft", type="MESH")
@@ -153,6 +171,7 @@ class TestPopoversDeep:
             active_object=mesh_obj,
         )
         op: Any = hull_impostor_ops.LOD_OT_generate_impostor.__new__(hull_impostor_ops.LOD_OT_generate_impostor)
+        op.use_lod_settings = False
 
         with (
             patch.object(hull_impostor_ops, "bpy", SimpleNamespace(app=SimpleNamespace(background=True))),
@@ -175,28 +194,44 @@ class TestPopoversDeep:
             assert res == {"FINISHED"}
             assert gen_mock.call_args.kwargs["mode"] == "OCTAHEDRAL_SPHERE"
             assert gen_mock.call_args.kwargs["grid_size"] == 12
+            assert gen_mock.call_args.kwargs["atlas_resolution"] == 4096
             assert gen_mock.call_args.kwargs["target_engine"] == "CANONICAL"
             assert bake_mock.call_args.kwargs["mode"] == "OCTAHEDRAL_SPHERE"
             assert bake_mock.call_args.kwargs["grid_size"] == 12
+            assert bake_mock.call_args.kwargs["atlas_resolution"] == 4096
             assert bake_mock.call_args.kwargs["target_engine"] == "CANONICAL"
             assert sh_mock.call_args.kwargs["mode"] == "OCTAHEDRAL_SPHERE"
             assert sh_mock.call_args.kwargs["grid_size"] == 12
 
             # Ortho 3-axes must ignore underside toggle and skip companion shader export
-            props.impostor_mode = "ORTHO_3_AXES"
+            props.standalone_impostor_mode = "ORTHO_3_AXES"
             sh_mock.reset_mock()
             res_ortho = op.execute(ctx)
             assert res_ortho == {"FINISHED"}
             assert gen_mock.call_args.kwargs["mode"] == "ORTHO_3_AXES"
             assert not sh_mock.called
 
+            # When use_lod_settings=True, operator uses LOD Generator settings instead of standalone_*
+            op.use_lod_settings = True
+            props.impostor_mode = "OCTAHEDRAL_HEMI"
+            props.impostor_render_underside = False
+            props.impostor_grid_size = 6
+            props.auto_impostor_resolution = False
+            props.impostor_resolution = "1024"
+            res_lod = op.execute(ctx)
+            assert res_lod == {"FINISHED"}
+            assert gen_mock.call_args.kwargs["mode"] == "OCTAHEDRAL_HEMI"
+            assert gen_mock.call_args.kwargs["grid_size"] == 6
+            assert gen_mock.call_args.kwargs["atlas_resolution"] == 1024
+
     def test_impostor_popover_keeps_bake_settings_engine_independent(self) -> None:
         props = SimpleNamespace(
-            impostor_mode="OCTAHEDRAL_HEMI",
-            impostor_render_underside=False,
-            impostor_grid_size=8,
+            standalone_impostor_mode="OCTAHEDRAL_HEMI",
+            standalone_impostor_render_underside=False,
+            standalone_impostor_grid_size=8,
+            standalone_impostor_resolution="2048",
             auto_impostor_resolution=True,
-            impostor_resolution="2048",
+            impostor_replace_last_lod=True,
             pbr_export_preset="unreal_engine_5",
         )
         layout = _make_layout()
@@ -207,7 +242,10 @@ class TestPopoversDeep:
         ):
             popovers.OMNIMESH_PT_popover_impostor.draw(panel, MagicMock())
         prop_names = [call.args[1] for call in layout.prop.call_args_list if len(call.args) >= 2]
-        assert "impostor_mode" in prop_names
+        assert "standalone_impostor_mode" in prop_names
+        assert "standalone_impostor_resolution" in prop_names
+        assert "auto_impostor_resolution" not in prop_names
+        assert "impostor_replace_last_lod" not in prop_names
         assert "pbr_export_preset" not in prop_names
 
 

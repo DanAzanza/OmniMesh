@@ -274,6 +274,32 @@ class LODToolSettings(LODToolCleanupSettingsMixin, LODToolEngineSettingsMixin, P
     )
     last_impostor_status: StringProperty(name="Last Impostor Status", default="")
 
+    # Standalone Modify-Menu Impostor Generator Settings (decoupled from LOD presets)
+    standalone_impostor_mode: EnumProperty(
+        name="Impostor Mode",
+        items=enums.IMPOSTOR_MODE_ITEMS,
+        default="ORTHO_3_AXES",
+        description="Billboard projection layout for standalone impostor generation",
+    )
+    standalone_impostor_render_underside: BoolProperty(
+        name="Render Underside",
+        default=False,
+        description="Capture full-sphere angles including underside views (uses Full Sphere octahedral projection instead of Upper Hemisphere only)",
+    )
+    standalone_impostor_grid_size: IntProperty(
+        name="Frames per Axis (N×N)",
+        default=8,
+        min=4,
+        max=32,
+        description="Octahedral grid views per axis (e.g. 8 = 8×8 = 64 views, 12 = 144 views, 16 = 256 views)",
+    )
+    standalone_impostor_resolution: EnumProperty(
+        name="Atlas Resolution",
+        items=enums.IMPOSTOR_RESOLUTION_ITEMS,
+        default="2048",
+        description="Impostor texture atlas width and height in pixels",
+    )
+
     # Interior & Occlusion Geometry Removal Settings
     enable_occlusion_culling: BoolProperty(
         name="Cull Interior Geometry",

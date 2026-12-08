@@ -12,14 +12,19 @@ logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     import bpy
+    from bpy.props import BoolProperty
     from bpy.types import Operator
 else:
     try:
         import bpy
+        from bpy.props import BoolProperty
         from bpy.types import Operator
     except ImportError:
         bpy = None
         Operator = object
+
+        def BoolProperty(**kwargs: Any) -> Any:
+            return Any
 
 
 try:
@@ -72,6 +77,12 @@ class LOD_OT_generate_impostor(Operator):
     bl_description = "Bake textures and generate an orthogonal or octahedral billboard impostor mesh"
     bl_options = {"REGISTER", "UNDO"}
 
+    use_lod_settings: BoolProperty(
+        name="Use LOD Settings",
+        default=False,
+        options={"HIDDEN", "SKIP_SAVE"},
+    )
+
     @classmethod
     def poll(cls, context: Any) -> bool:
         return bool(context and (get_selected_mesh_objects(context) or get_lod0_mesh_objects(context)))
@@ -97,18 +108,21 @@ class LOD_OT_generate_impostor(Operator):
             safe_report(self, {"ERROR"}, "Missing BlendData context for impostor generation.")
             return {"CANCELLED"}
 
-        # Resolution & projection settings
-        s_pct = props.lods[-1].screen_size_pct if props and len(props.lods) > 0 else 5.0
+        # Resolution & projection settings (decoupled between LOD Generator and standalone Modify menu)
+        use_lod = self.use_lod_settings is True
+        prefix = "impostor" if use_lod else "standalone_impostor"
+        s_pct = props.lods[-1].screen_size_pct if (use_lod and props and len(props.lods) > 0) else 5.0
+        auto_res = bool(getattr(props, "auto_impostor_resolution", True)) if use_lod else False
         calc_res = compute_impostor_atlas_resolution(
-            auto_resolution=bool(getattr(props, "auto_impostor_resolution", True)),
-            configured_resolution=getattr(props, "impostor_resolution", "2048"),
+            auto_resolution=auto_res,
+            configured_resolution=getattr(props, f"{prefix}_resolution", "2048"),
             final_screen_size_pct=s_pct,
         )
-        effective_mode = resolve_effective_impostor_mode(
-            str(getattr(props, "impostor_mode", "ORTHO_3_AXES")),
-            bool(getattr(props, "impostor_render_underside", False)),
-        )
-        raw_grid = getattr(props, "impostor_grid_size", 8)
+        raw_mode = str(getattr(props, f"{prefix}_mode", "ORTHO_3_AXES"))
+        render_underside = bool(getattr(props, f"{prefix}_render_underside", False))
+        raw_grid = getattr(props, f"{prefix}_grid_size", 8)
+
+        effective_mode = resolve_effective_impostor_mode(raw_mode, render_underside)
         grid_size = (
             normalize_impostor_grid_size(raw_grid)
             if isinstance(raw_grid, int) and not isinstance(raw_grid, bool)
@@ -175,7 +189,7 @@ class LOD_OT_generate_impostor(Operator):
                 f"Baked {calc_res}px Canonical Impostor ({len(baked_maps)} maps) in '{target_coll_name}'"
             )
         else:
-            props.last_impostor_status = f"Generated {props.impostor_mode} in '{target_coll_name}'"
+            props.last_impostor_status = f"Generated {raw_mode} in '{target_coll_name}'"
 
         # Attach live viewport tracking billboard helper and export companion HLSL shaders for Octahedral mode
         if effective_mode in {"OCTAHEDRAL_HEMI", "OCTAHEDRAL_SPHERE"}:
