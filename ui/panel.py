@@ -252,10 +252,6 @@ def _draw_lod_card(box_lod: Any, tier: Any, idx: int, base_tris: int, base_mats:
     card.use_property_split = False
 
     row_hdr = card.row(align=True)
-    if idx > 0:
-        show_det = bool(getattr(tier, "show_details", False))
-        arrow_icon = "TRIA_DOWN" if show_det else "TRIA_RIGHT"
-        row_hdr.prop(tier, "show_details", text="", icon=arrow_icon, emboss=False)
 
     tier_name = getattr(tier, "name", f"LOD{idx}")
     actual_t = getattr(tier, "actual_tris", 0)
@@ -306,7 +302,7 @@ def _draw_lod_card(box_lod: Any, tier: Any, idx: int, base_tris: int, base_mats:
         op_del = row_hdr.operator("omnimesh.remove_lod_tier", text="", icon="X", emboss=False)
         op_del.tier_index = idx
 
-    if idx > 0 and getattr(tier, "show_details", False):
+    if idx > 0:
         target_calc = (
             int(base_tris * (tier.target_tris_pct / 100.0)) if base_tris > 0 else getattr(tier, "target_tris", 0)
         )

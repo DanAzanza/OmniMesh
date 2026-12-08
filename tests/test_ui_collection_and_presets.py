@@ -426,20 +426,22 @@ def test_lods_compact_card_show_details(monkeypatch):
 
     panel = OMNIMESH_PT_main()
 
-    # Case 1: show_details is False -> sliders are not drawn
+    # Cards are always expanded: sliders are rendered and no collapse toggle is shown even when show_details is False
     cast(Any, panel).layout = mock_layout
     panel.draw(ctx)
 
     prop_names_called = [call.args[1] for call in mock_row.prop.call_args_list if len(call.args) > 1]
-    assert "target_tris_pct" not in prop_names_called
-    assert "screen_size_pct" not in prop_names_called
+    assert "show_details" not in prop_names_called
+    assert "target_tris_pct" in prop_names_called
+    assert "screen_size_pct" in prop_names_called
 
-    # Case 2: show_details is True -> sliders are drawn
+    # Also verify sliders remain visible when show_details is True
     tier1.show_details = True
     mock_row.reset_mock()
     panel.draw(ctx)
 
     prop_names_called = [call.args[1] for call in mock_row.prop.call_args_list if len(call.args) > 1]
+    assert "show_details" not in prop_names_called
     assert "target_tris_pct" in prop_names_called
     assert "screen_size_pct" in prop_names_called
 
