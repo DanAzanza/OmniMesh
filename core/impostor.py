@@ -431,33 +431,23 @@ class ImpostorManager:
             return
 
         nodes = mat.node_tree.nodes
-
-        if base_color_path and os.path.exists(base_color_path):
-            tex_base = nodes.get("Tex_BaseColor")
-            if tex_base and tex_base.type == "TEX_IMAGE":
-                img = blend_data.images.load(base_color_path)
-                tex_base_node = cast("bpy.types.ShaderNodeTexImage", tex_base)
-                tex_base_node.image = img
-                tex_base_node.mute = False
-                set_colorspace_name(img.colorspace_settings, "sRGB")
-
-        if normal_path and os.path.exists(normal_path):
-            tex_norm = nodes.get("Tex_Normal")
-            if tex_norm and tex_norm.type == "TEX_IMAGE":
-                img = blend_data.images.load(normal_path)
-                tex_norm_node = cast("bpy.types.ShaderNodeTexImage", tex_norm)
-                tex_norm_node.image = img
-                tex_norm_node.mute = False
-                set_colorspace_name(img.colorspace_settings, "Non-Color")
-
-        if orm_path and os.path.exists(orm_path):
-            tex_orm = nodes.get("Tex_ORM")
-            if tex_orm and tex_orm.type == "TEX_IMAGE":
-                img = blend_data.images.load(orm_path)
-                tex_orm_node = cast("bpy.types.ShaderNodeTexImage", tex_orm)
-                tex_orm_node.image = img
-                tex_orm_node.mute = False
-                set_colorspace_name(img.colorspace_settings, "Non-Color")
+        bindings = (
+            ("Tex_BaseColor", base_color_path, "sRGB"),
+            ("Tex_Normal", normal_path, "Non-Color"),
+            ("Tex_ORM", orm_path, "Non-Color"),
+        )
+        for node_name, img_path, colorspace in bindings:
+            if not img_path or not os.path.exists(img_path):
+                continue
+            tex_node = nodes.get(node_name)
+            if tex_node and tex_node.type == "TEX_IMAGE":
+                img = blend_data.images.load(img_path, check_existing=True)
+                if img is not None:
+                    img.reload()
+                    set_colorspace_name(img.colorspace_settings, colorspace)
+                tex_img_node = cast("bpy.types.ShaderNodeTexImage", tex_node)
+                tex_img_node.image = img
+                tex_img_node.mute = False
 
     @classmethod
     def generate_impostor_for_objects(
@@ -569,7 +559,15 @@ class ImpostorManager:
         try:
             existing = effective_bdata.objects.get(impostor_name)
             if existing:
+                old_mesh = existing.data
                 effective_bdata.objects.remove(existing, do_unlink=True)
+                if (
+                    old_mesh is not None
+                    and isinstance(old_mesh.users, int)
+                    and old_mesh.users == 0
+                    and effective_bdata.meshes.get(old_mesh.name)
+                ):
+                    remove_datablock_safe(effective_bdata.meshes, old_mesh, label="stale impostor mesh")
 
             impostor_mesh = effective_bdata.meshes.new(f"{impostor_name}_Mesh")
             if impostor_mesh is not None:
@@ -609,9 +607,11 @@ class ImpostorManager:
 
             target_coll.objects.link(impostor_obj)
 
+            mode_label = f"octahedral {norm_grid}x{norm_grid}" if is_octahedral else "3 orthogonal planes"
             logger.info(
-                "Generated Impostor '%s' (3 orthogonal planes, Bounds: %.2fm x %.2fm x %.2fm)",
+                "Generated Impostor '%s' (%s, Bounds: %.2fm x %.2fm x %.2fm)",
                 impostor_name,
+                mode_label,
                 dim_x,
                 dim_y,
                 height,

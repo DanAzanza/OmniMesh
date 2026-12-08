@@ -248,6 +248,19 @@ class TestPopoversDeep:
         assert "impostor_replace_last_lod" not in prop_names
         assert "pbr_export_preset" not in prop_names
 
+        # Low resolution + large grid must match baker's 32px/tile floor and note effective atlas size
+        props.standalone_impostor_resolution = "256"
+        props.standalone_impostor_grid_size = 16
+        layout_floor = _make_layout()
+        panel_floor: Any = SimpleNamespace(layout=layout_floor)
+        with (
+            patch.object(popovers, "bpy", MagicMock()),
+            patch.object(popovers, "_get_popover_props", return_value=props),
+        ):
+            popovers.OMNIMESH_PT_popover_impostor.draw(panel_floor, MagicMock())
+        floor_labels = [call.kwargs.get("text", "") for call in layout_floor.label.call_args_list]
+        assert any("32px/tile (min 512×512)" in txt for txt in floor_labels)
+
 
 class TestConfigPresetOpsDeep:
     def test_add_create_rename_duplicate_delete_config_presets(self) -> None:

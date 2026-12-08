@@ -423,10 +423,13 @@ def _draw_impostor_fields(box: Any, props: Any, *, standalone: bool) -> None:
             if isinstance(raw_grid, int) and not isinstance(raw_grid, bool)
             else 8
         )
-        tile_px = max(1, calc_res // grid_size)
+        tile_px = max(32, calc_res // grid_size)
+        eff_atlas = tile_px * grid_size
         row_grid = box.row()
+        size_note = f" (min {eff_atlas}×{eff_atlas})" if eff_atlas > calc_res else ""
         row_grid.label(
-            text=f"Views: {grid_size * grid_size} ({grid_size}×{grid_size})  •  {tile_px}px/tile", icon="GRID"
+            text=f"Views: {grid_size * grid_size} ({grid_size}×{grid_size})  •  {tile_px}px/tile{size_note}",
+            icon="GRID",
         )
 
     if standalone:

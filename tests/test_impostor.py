@@ -353,3 +353,71 @@ def test_clear_stale_impostor_masters_removes_and_guards(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "unlink", _deny_unlink)
     with pytest.raises(ImpostorBakeError, match="Failed removing stale impostor master"):
         clear_stale_impostor_masters(str(tmp_path), "Hero")
+
+
+def test_bind_baked_textures_reuses_and_reloads_existing_images(tmp_path, monkeypatch):
+    """Verify bind_baked_textures_to_material passes check_existing=True and reloads existing images."""
+    from unittest.mock import MagicMock
+    import core.impostor as imp_mod
+
+    monkeypatch.setattr(imp_mod, "bpy", MagicMock())
+    bdata = MockBlendData()
+    mat = MockMaterial("M_Rebake_Impostor")
+    mat.use_nodes = True
+    assert mat.node_tree is not None
+
+    t_base = mat.node_tree.nodes.new("ShaderNodeTexImage")
+    t_base.name = "Tex_BaseColor"
+    t_base.type = "TEX_IMAGE"
+
+    base_file = tmp_path / "base.png"
+    base_file.write_bytes(b"PNG")
+
+    ImpostorManager.bind_baked_textures_to_material(mat, base_color_path=str(base_file), blend_data=bdata)
+    first_img = t_base.image
+    assert first_img is not None
+    assert first_img.reload.call_count == 1
+
+    ImpostorManager.bind_baked_textures_to_material(mat, base_color_path=str(base_file), blend_data=bdata)
+    assert t_base.image is first_img
+    assert first_img.reload.call_count == 2
+
+
+def test_generate_impostor_cleans_stale_mesh_and_logs_octahedral_mode(caplog, monkeypatch):
+    """Verify regenerating an impostor removes orphaned stale mesh datablocks and logs octahedral mode."""
+    import logging
+    from unittest.mock import MagicMock
+    import core.impostor as imp_mod
+
+    monkeypatch.setattr(imp_mod, "bpy", MagicMock())
+    monkeypatch.setattr(imp_mod.ImpostorMeshBuilder, "build_octahedral_cutout_polygon", lambda **_kw: MagicMock())
+
+    bdata = MagicMock()
+    bdata.collections.get.return_value = MagicMock()
+    stale_mesh = MagicMock(users=0)
+    stale_mesh.name = "Hero_LOD_Impostor_Mesh"
+    stale_obj = MagicMock(data=stale_mesh)
+    bdata.objects.get.return_value = stale_obj
+    bdata.meshes.get.return_value = stale_mesh
+    bdata.meshes.new.return_value = MagicMock()
+    bdata.objects.new.return_value = MagicMock()
+    bdata.materials.get.return_value = None
+    bdata.materials.new.return_value = MagicMock()
+
+    src_mesh = MagicMock()
+    src_mesh.bound_box = [(-1.0, -1.0, 0.0), (1.0, 1.0, 2.0)]
+    src_mesh.matrix_world = None
+
+    with caplog.at_level(logging.INFO, logger="core.impostor"):
+        res = ImpostorManager.generate_impostor_for_objects(
+            [src_mesh],
+            "Hero",
+            mode="OCTAHEDRAL_HEMI",
+            grid_size=8,
+            blend_data=bdata,
+        )
+
+    assert res is not None
+    bdata.objects.remove.assert_called_once_with(stale_obj, do_unlink=True)
+    bdata.meshes.remove.assert_called_once_with(stale_mesh)
+    assert any("octahedral 8x8" in rec.message for rec in caplog.records)
