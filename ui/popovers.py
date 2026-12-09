@@ -214,10 +214,7 @@ class OMNIMESH_PT_popover_generate(Panel):
         if not props:
             return
 
-        layout.label(text="Hierarchy & Draw-Calls", icon="OUTLINER_OB_GROUP_INSTANCE")
-        layout.prop(props, "hierarchy_mode", text="Mode")
-        if props.hierarchy_mode == "MERGE_AT_TIER":
-            layout.prop(props, "merge_start_tier", text="Merge From Tier")
+        layout.label(text="Materials", icon="MATERIAL")
         layout.prop(props, "preserve_slot_indexing", text="Preserve Slot Indexing")
 
         layout.separator()

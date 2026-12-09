@@ -42,9 +42,6 @@ class LODSettingsProtocol(Protocol):
     preserve_slot_indexing: bool
     enable_bone_pruning: bool
     max_bone_influences: int
-    hierarchy_mode: str
-    consolidate_hierarchy: bool
-    merge_start_tier: int
     enable_impostor_lod: bool
     impostor_mode: str
     impostor_render_underside: bool

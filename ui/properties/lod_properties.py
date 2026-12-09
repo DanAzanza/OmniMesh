@@ -320,14 +320,10 @@ def sync_preset_tiers_from_preset(props: Any, preset: dict[str, Any]) -> None:
         _apply_cfg_table(props, preset.get("culling", {}), _CULLING_HYDRATE_SPECS)
         _apply_cfg_table(props, preset.get("pinning", {}), _PINNING_HYDRATE_SPECS)
 
-        # Hydrate tau_sse, cull_screen_size_pct, UI mode, ratios, hierarchy, and rigging settings
+        # Hydrate tau_sse, cull_screen_size_pct, UI mode, ratios, slots, and rigging settings
         _set_if_present(props, "tau_sse", float(preset.get("tau_sse_pct", preset.get("tau_sse", 0.08))))
         if "cull_screen_size_pct" in preset:
             _set_if_present(props, "cull_screen_size_pct", float(preset["cull_screen_size_pct"]))
-        _set_if_present(props, "consolidate_hierarchy", bool(preset.get("consolidate_hierarchy", False)))
-        default_hmode = "MERGE_AT_TIER" if preset.get("consolidate_hierarchy", False) else "PRESERVE"
-        _set_if_present(props, "hierarchy_mode", str(preset.get("hierarchy_mode", default_hmode)))
-        _set_if_present(props, "merge_start_tier", int(preset.get("merge_start_tier", 3)))
         _set_if_present(props, "preserve_slot_indexing", bool(preset.get("preserve_slot_indexing", True)))
         _set_if_present(props, "lod_ui_mode", str(preset.get("ui_mode", "SIMPLE")))
         _set_if_present(props, "lod_simple_tris_ratio", float(preset.get("simple_tris_ratio", 0.50)))
@@ -343,9 +339,6 @@ def sync_preset_tiers_from_preset(props: Any, preset: dict[str, Any]) -> None:
 
 
 _PRESET_TOPLEVEL_SERIALIZE_SPECS: tuple[tuple[str, str, Any], ...] = (
-    ("consolidate_hierarchy", "consolidate_hierarchy", bool),
-    ("hierarchy_mode", "hierarchy_mode", str),
-    ("merge_start_tier", "merge_start_tier", int),
     ("preserve_slot_indexing", "preserve_slot_indexing", bool),
     ("lod_ui_mode", "ui_mode", str),
     ("lod_simple_tris_ratio", "simple_tris_ratio", lambda v: round(float(v), 4)),

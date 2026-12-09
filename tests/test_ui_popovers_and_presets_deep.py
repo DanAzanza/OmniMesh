@@ -78,8 +78,6 @@ class TestPopoversDeep:
             collision_hull_count=4,
             collision_concavity_threshold=0.05,
             collision_max_verts_per_hull=32,
-            hierarchy_mode="MERGE_AT_TIER",
-            merge_start_tier=2,
             preserve_slot_indexing=True,
             max_bone_influences=4,
             enable_bone_pruning=True,
@@ -673,8 +671,6 @@ class TestExportOpsDeep:
             lod_simple_screen_ratio=0.5,
             lod_preset_active_tiers=[],
             lod_preset_active_tier_index=0,
-            hierarchy_mode="MERGE_AT_TIER",
-            merge_start_tier=2,
             preserve_slot_indexing=True,
             max_bone_influences="4",
             enable_bone_pruning=True,
@@ -715,7 +711,8 @@ class TestExportOpsDeep:
                     assert "lod_ui_mode" in p_names
                     assert "lod_simple_tris_ratio" in p_names
                     assert "lod_simple_screen_ratio" in p_names
-                    assert "hierarchy_mode" in p_names
+                    assert "preserve_slot_indexing" in p_names
+                    assert "hierarchy_mode" not in p_names
                     assert "max_bone_influences" in p_names
                     assert any("(Modified)" in lbl for lbl in labels)
 

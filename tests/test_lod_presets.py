@@ -421,8 +421,9 @@ def test_shipped_presets_ui_mode_and_ratio_validation() -> None:
             "ui_mode": "BOGUS",
             "simple_tris_ratio": 0.01,
             "simple_screen_ratio": 5.0,
-            "hierarchy_mode": "UNKNOWN",
-            "merge_start_tier": 99,
+            "hierarchy_mode": "MERGE_AT_TIER",
+            "merge_start_tier": 2,
+            "consolidate_hierarchy": True,
             "rigging": {"max_bone_influences": "16", "enable_bone_pruning": False},
             "tiers": [{"name": "LOD0", "screen_size_pct": 100.0, "target_tris_pct": 100.0}],
         }
@@ -431,7 +432,8 @@ def test_shipped_presets_ui_mode_and_ratio_validation() -> None:
     assert clamped["ui_mode"] == "SIMPLE"
     assert clamped["simple_tris_ratio"] == 0.10
     assert clamped["simple_screen_ratio"] == 0.95
-    assert clamped["hierarchy_mode"] == "PRESERVE"
-    assert clamped["merge_start_tier"] == 6
+    assert "hierarchy_mode" not in clamped
+    assert "merge_start_tier" not in clamped
+    assert "consolidate_hierarchy" not in clamped
     assert clamped["rigging"]["max_bone_influences"] == "4"
     assert clamped["rigging"]["enable_bone_pruning"] is False

@@ -380,9 +380,6 @@ class FakeLODProps(_MockBase):
     preserve_slot_indexing: bool = False
     enable_bone_pruning: bool = True
     max_bone_influences: int = 4
-    hierarchy_mode: str = "MERGE_ALL"
-    consolidate_hierarchy: bool = True
-    merge_start_tier: int = 1
     enable_impostor_lod: bool = True
     lods: list[FakeTier] = field(default_factory=lambda: [FakeTier(100.0, 100.0), FakeTier(50.0, 50.0)])
     last_culled_slender_count: int = 0
@@ -425,7 +422,7 @@ def test_generate_all_lods_guards_and_full_pipeline() -> None:
         assert ok is False
         assert "settings not provided" in msg
 
-        # Full pipeline execution with 2 meshes (triggers merged tier path)
+        # Full pipeline execution with 2 meshes (1:1 per-object cascading path)
         mesh_obj2 = MagicMock()
         mesh_obj2.name = "Hero_Armor"
         mesh_obj2.data = mesh_obj1.data
@@ -433,6 +430,24 @@ def test_generate_all_lods_guards_and_full_pipeline() -> None:
         mesh_obj2.data.vertices = [MagicMock(co=FakeVec(1.0, 2.0, 3.0))]
         mesh_obj2.matrix_world = mesh_obj1.matrix_world
         mesh_obj2.material_slots = [MagicMock()]
+        mesh_obj2.vertex_groups = [MagicMock()]
+
+        lod_copy1 = MagicMock()
+        lod_copy1.name = "Hero_Body_LOD1"
+        lod_copy1.data = mesh_obj1.data
+        lod_copy1.material_slots = [MagicMock()]
+        lod_copy1.vertex_groups = [MagicMock()]
+        lod_copy1.parent = None
+        mesh_obj1.copy.return_value = lod_copy1
+
+        lod_copy2 = MagicMock()
+        lod_copy2.name = "Hero_Armor_LOD1"
+        lod_copy2.data = mesh_obj2.data
+        lod_copy2.material_slots = [MagicMock()]
+        lod_copy2.vertex_groups = [MagicMock()]
+        lod_copy2.parent = None
+        mesh_obj2.copy.return_value = lod_copy2
+        mesh_obj1.data.copy.return_value = mesh_obj1.data
 
         arm_obj = MagicMock()
         arm_obj.data.pose_position = "POSE"
@@ -442,12 +457,6 @@ def test_generate_all_lods_guards_and_full_pipeline() -> None:
         ctx.scene.camera.type = "CAMERA"
         ctx.scene.camera.data.angle = 1.0
         ctx.scene.camera.data.sensor_fit = "AUTO"
-
-        merged_tier_obj = MagicMock()
-        merged_tier_obj.name = "Hero_LOD1"
-        merged_tier_obj.data = mesh_obj1.data
-        merged_tier_obj.material_slots = [MagicMock()]
-        merged_tier_obj.vertex_groups = [MagicMock()]
 
         fake_bm = FakeBMesh(verts=[FakeVert(0), FakeVert(1), FakeVert(2)], faces=[FakeFace(0, [FakeVert(0)], area=1.0)])
         fake_bmesh_mod = MagicMock()
@@ -467,7 +476,6 @@ def test_generate_all_lods_guards_and_full_pipeline() -> None:
                 "clone_collection_hierarchy",
                 return_value={"pivot": MagicMock()},
             ),
-            patch.object(lg_mod.MeshMergeEngine, "consolidate_and_merge_meshes", return_value=merged_tier_obj),
             patch.object(lg_mod.MeshSanitizer, "sanitize_mesh_full"),
             patch.object(lg_mod.SlenderFeatureCuller, "cull_slender_features", return_value={"culled_islands": 2}),
             patch.object(lg_mod.HardenedOcclusionCuller, "cull_interior_faces"),
@@ -489,11 +497,9 @@ def test_generate_all_lods_guards_and_full_pipeline() -> None:
             assert arm_obj.data.pose_position == "POSE"
             assert props.lods[0].state == "SOURCE"
             assert props.lods[1].state == "BAKED"
-            assert props.last_culled_slender_count == 2
+            assert props.last_culled_slender_count == 4
 
-            # Test unmerged tier path (single mesh object, tier_idx=2 for bone pruning)
-            props.consolidate_hierarchy = False
-            props.hierarchy_mode = "PRESERVE"
+            # Test cascading run across 3 tiers (single mesh object)
             props.lods.append(FakeTier(25.0, 25.0))
             lod_copy = MagicMock()
             lod_copy.name = "Hero_LOD2"
@@ -514,16 +520,3 @@ def test_generate_all_lods_guards_and_full_pipeline() -> None:
             )
             assert ok2 is True
             assert "Successfully generated 3 Sibling LOD Collections" in msg2
-
-
-def test_create_shared_ref_merged_raises_decimation_error() -> None:
-    """Verify _create_shared_ref_merged raises DecimationError instead of swallowing merge errors."""
-    import pytest
-    from core import lod_generator as lg_mod
-    from core.exceptions import DecimationError
-
-    with (
-        patch.object(lg_mod.MeshMergeEngine, "consolidate_and_merge_meshes", side_effect=RuntimeError("merge boom")),
-        pytest.raises(DecimationError, match="Failed creating shared reference merged mesh"),
-    ):
-        lg_mod._create_shared_ref_merged([MagicMock()], None, None, blend_data=MagicMock())

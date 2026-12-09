@@ -1,4 +1,4 @@
-"""Setup, camera/bounds, sync-check, and cleanup helpers for OmniMesh LOD generation."""
+"""Setup, camera/bounds, metadata, and object-cloning helpers for OmniMesh LOD generation."""
 
 from __future__ import annotations
 
@@ -101,27 +101,6 @@ def update_lod_summary_metrics(
     props.last_generated_final_tris = final_tris_val
     props.last_generated_reduction_pct = reduction_pct
     props.last_generated_tier_count = len(lods_list)
-
-
-def cleanup_shared_reference_mesh(
-    shared_ref_merged_obj: bpy.types.Object | None,
-    *,
-    blend_data: BlendData,
-) -> str | None:
-    """Removes the temporary merged LOD0 reference object/mesh, returning any error string."""
-    bdata_objs = blend_data.objects if blend_data else None
-    if not shared_ref_merged_obj or not bdata_objs:
-        return None
-    ref_mesh = cast("bpy.types.Mesh | None", shared_ref_merged_obj.data)
-    try:
-        bdata_objs.remove(shared_ref_merged_obj, do_unlink=True)
-        bdata_meshes = blend_data.meshes if blend_data else None
-        if ref_mesh and ref_mesh.users == 0 and bdata_meshes:
-            bdata_meshes.remove(ref_mesh)
-        return None
-    except (RuntimeError, ReferenceError, AttributeError) as exc:
-        logger.error("Cleanup shared_ref_merged_obj exception: %s", exc)
-        return f"{shared_ref_merged_obj.name}: {exc}"
 
 
 def mark_lod_metadata(obj: bpy.types.Object, root_obj: bpy.types.Object | None, tier_idx: int) -> None:

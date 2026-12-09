@@ -104,15 +104,6 @@ COLLISION_DECOMPOSITION_MODE_ITEMS: list[tuple[str, str, str]] = [
     ),
 ]
 
-HIERARCHY_MODE_ITEMS: list[tuple[str, str, str]] = [
-    ("PRESERVE", "Preserve Sub-Meshes", "Each selected object generates individual LOD copies"),
-    (
-        "MERGE_AT_TIER",
-        "Merge at Distant Tiers",
-        "Joins compatible sub-meshes into a single draw-call mesh at lower LODs",
-    ),
-]
-
 CHUNK_PARTITIONING_MODE_ITEMS: list[tuple[str, str, str]] = [
     ("UNIFORM_GRID", "Uniform 2.5D Grid", "Equal-sized spatial cells across the bounding box"),
     (

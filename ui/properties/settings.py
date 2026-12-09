@@ -371,32 +371,6 @@ class LODToolSettings(LODToolCleanupSettingsMixin, LODToolEngineSettingsMixin, P
     )
     last_generated_collider_count: IntProperty(name="Last Collider Count", default=0)
 
-    # Multi-Object Hierarchy & Merging Settings
-    consolidate_hierarchy: BoolProperty(
-        name="Consolidate Hierarchy (Merge LOD1+)",
-        default=False,
-        description="Merge multi-mesh accessories into single consolidated mesh at distant LODs (saves draw calls)",
-        update=on_lod_preset_property_modified,
-    )
-    hierarchy_mode: EnumProperty(
-        name="Hierarchy Mode",
-        items=enums.HIERARCHY_MODE_ITEMS,
-        default="PRESERVE",
-        description="How multi-mesh hierarchies and accessories are structured across LOD tiers",
-        update=on_lod_preset_property_modified,
-    )
-    merge_start_tier: IntProperty(
-        name="Merge Start Tier",
-        default=3,
-        min=1,
-        max=6,
-        description="LOD tier at which submeshes are merged",
-        update=on_lod_preset_property_modified,
-    )
-    merge_lod_start: IntProperty(
-        name="Merge From LOD", default=2, min=1, max=6, description="LOD tier at which submeshes are merged"
-    )
-
     # Spatial Chunking & HLOD Settings
     enable_spatial_chunking: BoolProperty(
         name="Enable Spatial Chunking (Tiling)",

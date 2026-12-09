@@ -325,16 +325,12 @@ class OMNIMESH_PT_popover_lod_preset(Panel):
 
         layout.separator()
 
-        # 3. Hierarchy & Draw-Calls (consolidated with generation options)
-        box_hier = layout.box()
-        box_hier.use_property_split = True
-        box_hier.use_property_decorate = False
-        box_hier.label(text="Hierarchy & Draw-Calls", icon="OUTLINER_OB_GROUP_INSTANCE")
-        box_hier.prop(props, "hierarchy_mode", text="Mode")
-        if props.hierarchy_mode == "MERGE_AT_TIER":
-            box_hier.prop(props, "merge_start_tier", text="Merge From Tier")
-        box_hier.prop(props, "preserve_slot_indexing", text="Preserve Slot Indexing")
-        box_hier.prop(props, "consolidate_hierarchy", text="Consolidate Hierarchy")
+        # 3. Material Slot Preservation
+        box_mat = layout.box()
+        box_mat.use_property_split = True
+        box_mat.use_property_decorate = False
+        box_mat.label(text="Materials", icon="MATERIAL")
+        box_mat.prop(props, "preserve_slot_indexing", text="Preserve Slot Indexing")
 
         # 4. Rigging & Deform Kinematics (consolidated from Generate popover)
         box_rig = layout.box()

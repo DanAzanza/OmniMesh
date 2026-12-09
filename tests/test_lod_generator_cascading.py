@@ -56,9 +56,6 @@ class _LODPropsDouble(_MockBase):
     preserve_slot_indexing: bool = False
     enable_bone_pruning: bool = True
     max_bone_influences: int = 4
-    hierarchy_mode: str = "PRESERVE"
-    consolidate_hierarchy: bool = False
-    merge_start_tier: int = 1
     enable_impostor_lod: bool = False
     lods: list[_TierDouble] = field(default_factory=lambda: [_TierDouble(100.0, 100.0), _TierDouble(50.0, 50.0)])
     last_culled_slender_count: int = 0

@@ -137,7 +137,7 @@ def test_sync_preset_tiers_from_preset_complete():
 
             self.tau_sse = 0.0
             self.cull_screen_size_pct = 0.0
-            self.consolidate_hierarchy = False
+            self.preserve_slot_indexing = False
 
         @property
         def lod_preset_active_tiers(self):
@@ -197,7 +197,7 @@ def test_sync_preset_tiers_from_preset_complete():
         },
         "tau_sse": 0.05,
         "cull_screen_size_pct": 1.5,
-        "consolidate_hierarchy": True,
+        "preserve_slot_indexing": True,
     }
 
     sync_preset_tiers_from_preset(props, preset)
@@ -217,7 +217,7 @@ def test_sync_preset_tiers_from_preset_complete():
     assert props.pin_material_borders is False
     assert props.tau_sse == 0.05
     assert props.cull_screen_size_pct == 1.5
-    assert props.consolidate_hierarchy is True
+    assert props.preserve_slot_indexing is True
     assert props.lod_preset_is_dirty is False
 
 
@@ -237,7 +237,7 @@ def test_sync_preset_tiers_to_preset():
             self.lod_preset_budget_mode = "ABSOLUTE"
             self.tau_sse = 0.04
             self.cull_screen_size_pct = 2.0
-            self.consolidate_hierarchy = True
+            self.preserve_slot_indexing = True
             self.lod_preset_active_tiers = [
                 MockTier("LOD0", 100.0, 100.0, 50000),
                 MockTier("LOD1", 50.0, 50.0, 25000),
