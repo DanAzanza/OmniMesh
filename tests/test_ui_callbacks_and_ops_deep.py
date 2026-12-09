@@ -638,3 +638,69 @@ def test_callbacks_custom_export_preset_target_engine_update(monkeypatch):
     saved_payload = save_mock.call_args.args[0]
     assert saved_payload["target_engine"] == "UNITY_6"
     assert save_mock.call_args.kwargs["custom_id"] == "my_custom_export"
+
+
+def test_prepare_mesh_lod0_merge_opt_in_and_all_asset_isolation(monkeypatch):
+    """Verify Prepare Mesh skips merge by default and partitions static merges per asset when active_asset == 'ALL'."""
+    import ui.cleanup_ops as cleanup_ops
+
+    mock_bpy, mock_bmesh = MagicMock(), MagicMock()
+    mock_report = MagicMock()
+    monkeypatch.setattr(cleanup_ops, "bpy", mock_bpy)
+    monkeypatch.setattr(cleanup_ops, "bmesh", mock_bmesh)
+    monkeypatch.setattr(cleanup_ops, "safe_report", mock_report)
+
+    op = cleanup_ops.LOD_OT_clean_and_repair_mesh()
+    mock_context, mock_props = MagicMock(), MagicMock()
+    mock_props.cleanup_auto_apply_transforms = False
+    mock_props.cleanup_apply_modifiers = False
+    mock_props.cleanup_enable_weld = False
+    mock_props.cleanup_enable_split_non_manifold = False
+    mock_props.cleanup_enable_fill_holes = False
+    mock_props.cleanup_enable_triangulate_ngons = False
+    mock_props.cleanup_cull_interior_faces = False
+    mock_props.cleanup_normal_policy = "OFF"
+    mock_context.scene.lod_tool = mock_props
+
+    # Negative: default cleanup_merge_lod0_meshes=False must NOT merge multiple meshes
+    mock_props.cleanup_merge_lod0_meshes = False
+    mesh_a = MagicMock(type="MESH")
+    mesh_a.name = "MeshA"
+    mesh_a.get.return_value = False
+    mesh_b = MagicMock(type="MESH")
+    mesh_b.name = "MeshB"
+    mesh_b.get.return_value = False
+    merge_spy = MagicMock()
+    monkeypatch.setattr(cleanup_ops, "get_lod0_mesh_objects", lambda _ctx: [mesh_a, mesh_b])
+    monkeypatch.setattr(cleanup_ops, "merge_static_lod0_meshes", merge_spy)
+    assert op.execute(mock_context) == {"FINISHED"}
+    merge_spy.assert_not_called()
+
+    # Positive: active_asset == "ALL" partitions merge_static_lod0_meshes strictly per asset
+    mock_props.cleanup_merge_lod0_meshes = True
+    mock_props.active_asset = "ALL"
+    col_a, col_b = MagicMock(), MagicMock()
+    col_a.name, col_b.name = "AssetA_LOD0", "AssetB_LOD0"
+    a1, a2 = MagicMock(type="MESH", users_collection=[col_a]), MagicMock(type="MESH", users_collection=[col_a])
+    b1, b2 = MagicMock(type="MESH", users_collection=[col_b]), MagicMock(type="MESH", users_collection=[col_b])
+    for m_obj, m_name in ((a1, "A1"), (a2, "A2"), (b1, "B1"), (b2, "B2")):
+        m_obj.name = m_name
+        m_obj.get.return_value = False
+    mock_context.blend_data.collections.get.side_effect = lambda n: {"AssetA_LOD0": col_a, "AssetB_LOD0": col_b}.get(n)
+    monkeypatch.setattr(cleanup_ops, "get_lod0_mesh_objects", lambda _ctx: [a1, a2, b1, b2])
+    monkeypatch.setattr(cleanup_ops, "get_available_asset_names", lambda _ctx: ["AssetA", "AssetB"])
+    monkeypatch.setattr(
+        cleanup_ops, "get_asset_base_meshes", lambda _ctx, name: [a1, a2] if name == "AssetA" else [b1, b2]
+    )
+    merge_calls: list[tuple[str, object, list[object]]] = []
+
+    def _fake_merge(objs: list[object], out_name: str, **kw: object) -> tuple[list[MagicMock], int, int]:
+        merge_calls.append((out_name, kw["target_collection"], list(objs)))
+        return [MagicMock(type="MESH", name=out_name)], len(objs), 1 if out_name == "AssetA_LOD0" else 0
+
+    monkeypatch.setattr(cleanup_ops, "merge_static_lod0_meshes", _fake_merge)
+    assert op.execute(mock_context) == {"FINISHED"}
+    assert [(name, coll) for name, coll, _ in merge_calls] == [("AssetA_LOD0", col_a), ("AssetB_LOD0", col_b)]
+    assert merge_calls[0][2] == [a1, a2] and merge_calls[1][2] == [b1, b2]
+    assert "4 static sub-meshes merged" in mock_report.call_args.args[2]
+    assert "1 rigged/animated mesh(es) kept separate" in mock_report.call_args.args[2]

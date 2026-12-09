@@ -56,6 +56,7 @@ class TestPopoversDeep:
         props = SimpleNamespace(
             cleanup_auto_apply_transforms=True,
             cleanup_apply_modifiers=True,
+            cleanup_merge_lod0_meshes=False,
             cleanup_enable_split_non_manifold=True,
             cleanup_normal_policy="KEEP",
             cleanup_enable_weld=True,

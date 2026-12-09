@@ -28,12 +28,17 @@ try:
     from ..core.exceptions import OmniMeshError
     from ..core.hierarchy import LayerCollectionGuard
     from ..core.materials import MaterialCleanOptions, MaterialOptimizer
+    from ..core.mesh_merge import merge_static_lod0_meshes
     from ..core.modifiers import ModifierManager
     from ..core.occlusion import HardenedOcclusionCuller
+    from ..core.pivot import PivotPreservationEngine
     from ..core.sanitizer import MeshSanitizer, SanitizeOptions
     from .utils import (
+        get_asset_base_meshes,
+        get_available_asset_names,
         get_lod0_mesh_objects,
         get_selected_mesh_objects,
+        resolve_effective_asset_name,
         resolve_lod_context,
         safe_report,
     )
@@ -41,23 +46,30 @@ except (ImportError, ValueError):
     from core.exceptions import OmniMeshError
     from core.hierarchy import LayerCollectionGuard
     from core.materials import MaterialCleanOptions, MaterialOptimizer
+    from core.mesh_merge import merge_static_lod0_meshes
     from core.modifiers import ModifierManager
     from core.occlusion import HardenedOcclusionCuller
+    from core.pivot import PivotPreservationEngine
     from core.sanitizer import MeshSanitizer, SanitizeOptions
     from ui.utils import (
+        get_asset_base_meshes,
+        get_available_asset_names,
         get_lod0_mesh_objects,
         get_selected_mesh_objects,
+        resolve_effective_asset_name,
         resolve_lod_context,
         safe_report,
     )
 
 
 class LOD_OT_clean_and_repair_mesh(Operator):
-    """Execute topology repair, hygiene, and normal healing on LOD0 meshes."""
+    """Execute transform baking, optional static LOD0 merge, topology repair, and occlusion culling."""
 
     bl_idname = "omnimesh.clean_and_repair_mesh"
-    bl_label = "Clean & Repair Mesh"
-    bl_description = "Clean and repair LOD0 mesh topology, normals, holes, and optional interior faces"
+    bl_label = "Prepare Mesh"
+    bl_description = (
+        "Prepare LOD0 meshes: apply transforms/modifiers, optionally merge static parts, and repair topology"
+    )
     bl_options = {"REGISTER", "UNDO"}
 
     @classmethod
@@ -144,6 +156,88 @@ class LOD_OT_clean_and_repair_mesh(Operator):
                     baked_count += 1
         return baked_count
 
+    @staticmethod
+    def _resolve_asset_lod0_collection(
+        asset_name: str,
+        group_objs: list[Any],
+        scene: Any,
+        bdata: Any,
+    ) -> Any:
+        scene_coll = scene.collection if scene is not None else None
+        bdata_colls = getattr(bdata, "collections", None)
+        if asset_name and bdata_colls is not None:
+            for c_name in (f"{asset_name}_LOD0", asset_name):
+                coll = bdata_colls.get(c_name)
+                if coll is not None and coll != scene_coll:
+                    return coll
+        for obj in group_objs:
+            for col in obj.users_collection or ():
+                if col != scene_coll:
+                    return col
+        return scene_coll
+
+    @classmethod
+    def _merge_single_asset_group(
+        cls,
+        context: Any,
+        asset_name: str,
+        group_objs: list[Any],
+        scene: Any,
+        bdata: Any,
+    ) -> tuple[list[Any], int, int]:
+        if len(group_objs) < 2:
+            return list(group_objs), 0, 0
+        target_coll = cls._resolve_asset_lod0_collection(asset_name, group_objs, scene, bdata)
+        pivot_obj = PivotPreservationEngine.identify_pivots_and_sockets(target_coll)[0] if target_coll else None
+        out_name = f"{asset_name}_LOD0" if asset_name else f"{group_objs[0].name.split('_LOD')[0]}_LOD0"
+        return merge_static_lod0_meshes(
+            group_objs,
+            out_name,
+            target_collection=target_coll,
+            pivot_obj=pivot_obj,
+            context=context,
+            blend_data=bdata,
+        )
+
+    @classmethod
+    def _merge_static_lod0_if_requested(
+        cls,
+        context: Any,
+        props: Any,
+        mesh_objs: list[Any],
+    ) -> tuple[list[Any], int, int]:
+        if getattr(props, "cleanup_merge_lod0_meshes", False) is not True or len(mesh_objs) < 2 or not bpy:
+            return mesh_objs, 0, 0
+        bdata = getattr(context, "blend_data", None) or bpy.data
+        if not bdata:
+            return mesh_objs, 0, 0
+        scene = context.scene
+
+        if getattr(props, "active_asset", "") == "ALL":
+            result_objs: list[Any] = []
+            seen_ids: set[int] = set()
+            total_merged = 0
+            total_excluded = 0
+            mesh_set = set(mesh_objs)
+            for asset_name in get_available_asset_names(context):
+                group_objs = [o for o in get_asset_base_meshes(context, asset_name) if o in mesh_set]
+                if not group_objs:
+                    continue
+                seen_ids.update(id(o) for o in group_objs)
+                merged_group, m_cnt, ex_cnt = cls._merge_single_asset_group(
+                    context, asset_name, group_objs, scene, bdata
+                )
+                result_objs.extend(merged_group)
+                total_merged += m_cnt
+                total_excluded += ex_cnt
+            for obj in mesh_objs:
+                if id(obj) not in seen_ids:
+                    result_objs.append(obj)
+            return result_objs, total_merged, total_excluded
+
+        asset_name = resolve_effective_asset_name(context, props) or mesh_objs[0].name.split("_LOD")[0]
+        return cls._merge_single_asset_group(context, asset_name, mesh_objs, scene, bdata)
+
     def _sanitize_mesh_objects(
         self,
         mesh_objs: list[Any],
@@ -214,6 +308,8 @@ class LOD_OT_clean_and_repair_mesh(Operator):
         labels = [
             ("transforms_applied", "{n} transform(s) applied"),
             ("mods_baked", "{n} obj modifier(s) baked"),
+            ("merged_meshes", "{n} static sub-meshes merged"),
+            ("rigged_skipped_merge", "{n} rigged/animated mesh(es) kept separate"),
             ("loose", "{n} loose verts"),
             ("deg", "{n} degenerate faces"),
             ("welded", "{n} welded verts"),
@@ -252,6 +348,9 @@ class LOD_OT_clean_and_repair_mesh(Operator):
             with LayerCollectionGuard(getattr(context, "view_layer", None), target_cols):
                 total_transforms_applied = self._apply_transforms_if_needed(context, props, mesh_objs)
                 total_mods_baked = self._bake_modifiers_if_requested(context, props, mesh_objs)
+                mesh_objs, merged_count, rigged_skipped_count = self._merge_static_lod0_if_requested(
+                    context, props, mesh_objs
+                )
         except OmniMeshError as err:
             safe_report(self, {"ERROR"}, str(err))
             return {"CANCELLED"}
@@ -261,6 +360,8 @@ class LOD_OT_clean_and_repair_mesh(Operator):
             return {"CANCELLED"}
         counts["transforms_applied"] = total_transforms_applied
         counts["mods_baked"] = total_mods_baked
+        counts["merged_meshes"] = merged_count
+        counts["rigged_skipped_merge"] = rigged_skipped_count
 
         summary = self._build_cleanup_summary(counts)
         safe_report(self, {"INFO"}, summary)

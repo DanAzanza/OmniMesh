@@ -10,7 +10,7 @@ Features:
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Protocol, cast
 
 from .compat import MutableDeformVertProtocol
 
@@ -40,7 +40,27 @@ from .modifiers import ModifierManager
 __all__ = [
     "MeshMergeEngine",
     "get_rest_world_matrix_for_static",
+    "is_merge_excluded_mesh",
+    "is_rigged_mesh",
+    "merge_static_lod0_meshes",
 ]
+
+_TARGET_CONSTRAINT_TYPES = frozenset(
+    {
+        "CHILD_OF",
+        "COPY_TRANSFORMS",
+        "COPY_LOCATION",
+        "COPY_ROTATION",
+        "COPY_SCALE",
+        "DAMPED_TRACK",
+        "TRACK_TO",
+        "LOCKED_TRACK",
+    }
+)
+
+
+class _TargetConstraintProtocol(Protocol):
+    target: bpy.types.Object | None
 
 
 def get_rest_world_matrix_for_static(
@@ -313,3 +333,142 @@ class MeshMergeEngine:
 
         cls._attach_merged_object_transform(merged_obj, armature_obj, pivot_obj)
         return merged_obj
+
+
+def _has_armature_constraint(obj: bpy.types.Object) -> bool:
+    """Returns True when obj carries a constraint referencing an Armature."""
+    if obj.constraints is None:
+        return False
+    for con in obj.constraints:
+        if con.type == "ARMATURE":
+            return True
+        if con.type not in _TARGET_CONSTRAINT_TYPES:
+            continue
+        target = cast("_TargetConstraintProtocol", con).target
+        if target is not None and target.type == "ARMATURE":
+            return True
+    return False
+
+
+def is_rigged_mesh(obj: bpy.types.Object) -> bool:
+    """Returns True when obj or any ancestor is driven by an armature modifier, constraint, or bone parent."""
+    visited: set[int] = set()
+    cur: bpy.types.Object | None = obj
+    while cur is not None and id(cur) not in visited:
+        visited.add(id(cur))
+        if cur.parent_type == "BONE" or cur.type == "ARMATURE":
+            return True
+        if cur.modifiers is not None and any(mod.type == "ARMATURE" for mod in cur.modifiers):
+            return True
+        if _has_armature_constraint(cur) or cur.find_armature() is not None:
+            return True
+        cur = cur.parent
+    return False
+
+
+def is_merge_excluded_mesh(obj: bpy.types.Object) -> bool:
+    """Returns True when merging obj would destroy rigging, shape keys, or object animation."""
+    if is_rigged_mesh(obj):
+        return True
+    obj_mesh = cast("bpy.types.Mesh | None", obj.data)
+    if obj_mesh is not None and obj_mesh.shape_keys is not None:
+        return True
+    return obj.animation_data is not None and obj.animation_data.action is not None
+
+
+def _collect_ancestor_ids(obj: bpy.types.Object) -> set[int]:
+    """Collects object ids for obj and all of its parent ancestors with cycle protection."""
+    ancestor_ids: set[int] = set()
+    cur: bpy.types.Object | None = obj
+    while cur is not None and id(cur) not in ancestor_ids:
+        ancestor_ids.add(id(cur))
+        cur = cur.parent
+    return ancestor_ids
+
+
+def _reparent_children_before_removal(
+    old_obj: bpy.types.Object,
+    merged_obj: bpy.types.Object,
+    source_objs: list[bpy.types.Object],
+    merged_ancestor_ids: set[int],
+) -> None:
+    """Reparents non-merged children of old_obj onto merged_obj, detaching ancestors to avoid parent loops."""
+    children = list(old_obj.children) if old_obj.children is not None else []
+    for child in children:
+        if child in source_objs or child == merged_obj:
+            continue
+        saved_world = child.matrix_world.copy() if child.matrix_world is not None else None
+        if id(child) in merged_ancestor_ids:
+            child.parent = None
+            if saved_world is not None:
+                child.matrix_world = saved_world
+            continue
+        child.parent = merged_obj
+        if saved_world is None:
+            continue
+        if merged_obj.matrix_world is not None and Matrix is not None:
+            try:
+                child.matrix_parent_inverse = merged_obj.matrix_world.inverted()
+            except (ValueError, AttributeError, ReferenceError):
+                child.matrix_parent_inverse = Matrix.Identity(4)
+        child.matrix_world = saved_world
+
+
+def _remove_merged_source_objects(
+    source_objs: list[bpy.types.Object],
+    merged_obj: bpy.types.Object,
+    output_obj_name: str,
+    blend_data: BlendData,
+) -> None:
+    """Reparents children, removes superseded unrigged source objects, and normalizes merged_obj's final name."""
+    bdata_objs = blend_data.objects
+    bdata_meshes = blend_data.meshes
+    merged_ancestor_ids = _collect_ancestor_ids(merged_obj)
+    for old_obj in source_objs:
+        if old_obj == merged_obj:
+            continue
+        _reparent_children_before_removal(old_obj, merged_obj, source_objs, merged_ancestor_ids)
+        old_mesh = cast("bpy.types.Mesh | None", old_obj.data)
+        if bdata_objs is not None:
+            bdata_objs.remove(old_obj, do_unlink=True)
+        if old_mesh is not None and old_mesh.users == 0 and bdata_meshes is not None:
+            bdata_meshes.remove(old_mesh)
+    if merged_obj.name != output_obj_name and bdata_objs is not None and output_obj_name not in bdata_objs:
+        merged_obj.name = output_obj_name
+
+
+def merge_static_lod0_meshes(
+    mesh_objs: list[bpy.types.Object],
+    output_obj_name: str,
+    *,
+    target_collection: bpy.types.Collection | None,
+    pivot_obj: bpy.types.Object | None = None,
+    context: bpy.types.Context | None = None,
+    blend_data: BlendData,
+) -> tuple[list[bpy.types.Object], int, int]:
+    """Merges unrigged, unanimated LOD0 meshes in target_collection while preserving rigged/animated meshes."""
+    if not bpy or not mesh_objs or not blend_data:
+        return list(mesh_objs), 0, 0
+
+    static_objs = [obj for obj in mesh_objs if not is_merge_excluded_mesh(obj)]
+    excluded_objs = [obj for obj in mesh_objs if is_merge_excluded_mesh(obj)]
+    if len(static_objs) < 2:
+        return list(mesh_objs), 0, len(excluded_objs)
+
+    merged_obj = MeshMergeEngine.consolidate_and_merge_meshes(
+        static_objs,
+        output_obj_name,
+        armature_obj=None,
+        pivot_obj=pivot_obj,
+        context=context,
+        blend_data=blend_data,
+    )
+    if merged_obj is None:
+        return list(mesh_objs), 0, len(excluded_objs)
+
+    if target_collection is not None and target_collection.objects is not None:
+        if merged_obj.name not in target_collection.objects:
+            target_collection.objects.link(merged_obj)
+
+    _remove_merged_source_objects(static_objs, merged_obj, output_obj_name, blend_data)
+    return [merged_obj, *excluded_objs], len(static_objs), len(excluded_objs)

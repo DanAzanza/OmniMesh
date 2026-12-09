@@ -158,6 +158,7 @@ def test_popovers_options_only_no_operators_or_timers() -> None:
         pbr_export_active_map_index=0,
         cleanup_auto_apply_transforms=True,
         cleanup_apply_modifiers=True,
+        cleanup_merge_lod0_meshes=False,
         cleanup_enable_split_non_manifold=True,
         cleanup_normal_policy="KEEP",
         cleanup_enable_weld=True,

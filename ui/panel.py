@@ -161,13 +161,13 @@ def _draw_tab_add(layout: Any, context: Any, props: Any) -> None:
 
 def _draw_tab_modify(layout: Any, context: Any, props: Any) -> None:
     """Draw complete Modify & Preparation workflow tab."""
-    # 1. Mesh & Material Cleanup Card
+    # 1. Mesh & Material Preparation Card
     box_clean = layout.box()
-    box_clean.label(text="Mesh & Material Cleanup", icon="BRUSH_DATA")
+    box_clean.label(text="Mesh & Material Preparation", icon="BRUSH_DATA")
 
     row_san = box_clean.row(align=True)
     row_san.use_property_split = False
-    row_san.operator("omnimesh.clean_and_repair_mesh", text="Clean Mesh", icon="BRUSH_DATA")
+    row_san.operator("omnimesh.clean_and_repair_mesh", text="Prepare Mesh", icon="BRUSH_DATA")
     row_san.popover(panel="OMNIMESH_PT_popover_sanitize", icon="PREFERENCES", text="")
 
     row_mat = box_clean.row(align=True)

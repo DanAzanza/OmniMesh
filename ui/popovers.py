@@ -52,11 +52,11 @@ from .popover_presets import (
 
 
 class OMNIMESH_PT_popover_sanitize(Panel):
-    """Popover for mesh sanitization, transform normalization, and geometry repair settings."""
+    """Popover for mesh preparation, static merging, transform baking, and topology repair settings."""
 
     bl_idname = "OMNIMESH_PT_popover_sanitize"
-    bl_label = "Sanitization Settings"
-    bl_description = "Configure mesh cleanup, transform baking, welding, hole filling, and normal repair options"
+    bl_label = "Mesh Preparation Settings"
+    bl_description = "Configure mesh preparation, static sub-mesh merging, transform baking, and repair options"
     bl_space_type = "VIEW_3D"
     bl_region_type = "HEADER"
     bl_ui_units_x = 16
@@ -73,6 +73,7 @@ class OMNIMESH_PT_popover_sanitize(Panel):
         layout.label(text="Transform & Modifiers", icon="OBJECT_ORIGIN")
         layout.prop(props, "cleanup_auto_apply_transforms", text="Auto-Apply Transforms")
         layout.prop(props, "cleanup_apply_modifiers", text="Bake / Apply Modifiers")
+        layout.prop(props, "cleanup_merge_lod0_meshes", text="Merge Static Sub-Meshes")
 
         layout.separator()
 

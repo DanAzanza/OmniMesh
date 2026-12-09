@@ -51,7 +51,7 @@ graph LR
 * **PBR Texture Set Import**: Point OmniMesh at a texture folder—it detects map types from filenames, assigns the right color spaces (`sRGB` / `Non-Color`), unpacks or repacks ORM/MaskMap/COMP textures, converts DirectX/OpenGL normals, and wires up Principled BSDF materials automatically.
 
 ### 2. 🛡️ Modify (Cleanup, Chunking, Physics & Impostors)
-* **Mesh & Material Cleanup**: Remove zero-length edges, degenerate faces, duplicate geometry, hidden interior faces, and tiny sub-pixel details. Merge duplicate material slots (`.001`, `.002`), strip unused shader nodes, and repair missing texture paths.
+* **Mesh & Material Preparation**: Remove zero-length edges, degenerate faces, duplicate geometry, hidden interior faces, and tiny sub-pixel details—plus optionally merge static LOD0 sub-meshes (rigged meshes excluded), deduplicate material slots (`.001`, `.002`), strip unused shader nodes, and repair missing texture paths.
 * **Spatial Chunking & Voxel Cleanup**: Split large environments or structures into seam-locked grid chunks or adaptive poly clusters for smoother streaming and LODs.
 * **Physics Colliders & Impostors**: Generate convex collision hulls (`ACD / UCX`) within your vertex budget, plus 8-way and octahedral billboard impostors with normal maps and clean mipmap edges.
 * **Asset Configurator**: Spawn properly scaled spatial markers, lights, cameras, exits, clickspots, and vehicle/aircraft helpers cleanly outside your render geometry.
@@ -155,7 +155,7 @@ Clone or copy this repository into your Blender user extensions directory:
 1. **Set Up Collections**: Place your source meshes in a collection named `{Asset}_LOD0` (e.g., `Vehicle_LOD0`). Sub-collections inside `{Asset}_LOD0` are automatically treated as modular parts—no viewport selection required.
 2. **Open OmniMesh**: Press `N` in the 3D Viewport, open the **OmniMesh** tab, and choose your asset from the dropdown.
 3. **Tab 1 — Import (Optional)**: Click **Import Model** to load an existing engine project, or **Import PBR Textures** to wire up a texture folder automatically.
-4. **Tab 2 — Modify**: Run **Clean Mesh** and **Clean Materials**, create **Colliders** or an **Impostor**, slice large assets with **Partition & Chunk LOD0**, or add markers and helpers in the **Vehicle & Asset Configurator**.
+4. **Tab 2 — Modify**: Run **Prepare Mesh** and **Clean Materials**, create **Colliders** or an **Impostor**, slice large assets with **Partition & Chunk LOD0**, or add markers and helpers in the **Vehicle & Asset Configurator**.
 5. **Tab 3 — LODs**: Pick a preset, adjust **Visual Stability** or per-tier cards, and click **Generate All LODs**—then verify results with **Live Simulator** or **Side-by-Side**.
 6. **Tab 4 — Export**: Select your target engine (*MSFS 2024*, *Unity 6*, or *Unreal Engine 5*), pick an output folder, and click **Export**.
 

@@ -256,3 +256,139 @@ class TestGLTFRoundtripAndHierarchyPipeline(unittest.TestCase):
 
             safe_remove_collection_objects(temp_col, blend_data=bpy.data)
             self.assertEqual(len(temp_col.objects), 0)
+
+    def test_prepare_mesh_merges_static_lod0_and_excludes_rigged(self) -> None:
+        """Verify Prepare Mesh merges unrigged LOD0 sub-meshes while keeping rigged meshes separate."""
+        with in_blender_sandbox() as scene:
+            if scene is None or bpy is None:
+                return
+
+            root_col = bpy.data.collections.new("PropMix")
+            lod0_col = bpy.data.collections.new("PropMix_LOD0")
+            scene.collection.children.link(root_col)
+            root_col.children.link(lod0_col)
+
+            bpy.ops.mesh.primitive_cube_add(location=(0.0, 0.0, 0.0))
+            static_a = bpy.context.active_object
+            assert static_a is not None
+            static_a.name = "Part_A"
+            for c in list(static_a.users_collection):
+                c.objects.unlink(static_a)
+            lod0_col.objects.link(static_a)
+
+            bpy.ops.mesh.primitive_cube_add(location=(3.0, 0.0, 0.0))
+            static_b = bpy.context.active_object
+            assert static_b is not None
+            static_b.name = "Part_B"
+            for c in list(static_b.users_collection):
+                c.objects.unlink(static_b)
+            lod0_col.objects.link(static_b)
+
+            arm_data = bpy.data.armatures.new("PropMix_Arm")
+            arm_obj = bpy.data.objects.new("PropMix_Arm", arm_data)
+            lod0_col.objects.link(arm_obj)
+
+            bpy.ops.mesh.primitive_cube_add(location=(6.0, 0.0, 0.0))
+            rigged_obj = bpy.context.active_object
+            assert rigged_obj is not None
+            rigged_obj.name = "Rigged_Door"
+            for c in list(rigged_obj.users_collection):
+                c.objects.unlink(rigged_obj)
+            lod0_col.objects.link(rigged_obj)
+            arm_mod = rigged_obj.modifiers.new(name="Armature", type="ARMATURE")
+            cast(Any, arm_mod).object = arm_obj
+
+            props = getattr(scene, "lod_tool", None)
+            self.assertIsNotNone(props)
+            if props:
+                props.active_asset = "PropMix"
+                props.cleanup_auto_apply_transforms = False
+                props.cleanup_apply_modifiers = False
+                props.cleanup_merge_lod0_meshes = True
+                props.cleanup_enable_split_non_manifold = False
+                props.cleanup_enable_weld = False
+                props.cleanup_enable_fill_holes = False
+                props.cleanup_enable_triangulate_ngons = False
+                props.cleanup_cull_interior_faces = False
+
+            ops_omni: Any = cast(Any, bpy.ops).omnimesh
+            res = ops_omni.clean_and_repair_mesh()
+            self.assertEqual(res, {"FINISHED"})
+
+            lod0_meshes = [o for o in lod0_col.objects if o.type == "MESH"]
+            self.assertEqual(len(lod0_meshes), 2)
+            rigged_after = bpy.data.objects.get("Rigged_Door")
+            self.assertIsNotNone(rigged_after)
+            if rigged_after is not None:
+                self.assertIn(rigged_after, lod0_meshes)
+                self.assertTrue(any(m.type == "ARMATURE" for m in cast(Any, rigged_after.modifiers)))
+
+            merged_after = next((o for o in lod0_meshes if o != rigged_after), None)
+            self.assertIsNotNone(merged_after)
+            if merged_after and merged_after.data:
+                self.assertEqual(len(cast(Any, merged_after.data).polygons), 12)
+                self.assertFalse(any(m.type == "ARMATURE" for m in merged_after.modifiers))
+
+            # Second run with only 1 static + 1 rigged mesh must not merge anything further
+            res_second = ops_omni.clean_and_repair_mesh()
+            self.assertEqual(res_second, {"FINISHED"})
+            lod0_meshes_after = [o for o in lod0_col.objects if o.type == "MESH"]
+            self.assertEqual(len(lod0_meshes_after), 2)
+
+    def test_prepare_mesh_all_scope_isolates_per_asset_and_reparents_children(self) -> None:
+        """Verify active_asset='ALL' never merges across assets and reparents children onto merged meshes."""
+        with in_blender_sandbox() as scene:
+            if scene is None or bpy is None:
+                return
+
+            c1_root = bpy.data.collections.new("AssetOne")
+            c1_lod0 = bpy.data.collections.new("AssetOne_LOD0")
+            c2_root = bpy.data.collections.new("AssetTwo")
+            c2_lod0 = bpy.data.collections.new("AssetTwo_LOD0")
+            scene.collection.children.link(c1_root)
+            c1_root.children.link(c1_lod0)
+            scene.collection.children.link(c2_root)
+            c2_root.children.link(c2_lod0)
+
+            def _spawn_cube(name: str, loc: tuple[float, float, float], col: Any) -> Any:
+                bpy.ops.mesh.primitive_cube_add(location=loc)
+                obj = bpy.context.active_object
+                assert obj is not None
+                obj.name = name
+                for u_col in list(obj.users_collection):
+                    u_col.objects.unlink(obj)
+                col.objects.link(obj)
+                return obj
+
+            one_a = _spawn_cube("One_A", (0.0, 0.0, 0.0), c1_lod0)
+            _spawn_cube("One_B", (2.0, 0.0, 0.0), c1_lod0)
+            child_empty = bpy.data.objects.new("One_Socket", None)
+            c1_lod0.objects.link(child_empty)
+            child_empty.parent = one_a
+
+            _spawn_cube("Two_A", (10.0, 0.0, 0.0), c2_lod0)
+            _spawn_cube("Two_B", (12.0, 0.0, 0.0), c2_lod0)
+
+            props = getattr(scene, "lod_tool", None)
+            self.assertIsNotNone(props)
+            if props:
+                props.active_asset = "ALL"
+                props.cleanup_auto_apply_transforms = False
+                props.cleanup_apply_modifiers = False
+                props.cleanup_merge_lod0_meshes = True
+                props.cleanup_enable_split_non_manifold = False
+                props.cleanup_enable_weld = False
+                props.cleanup_enable_fill_holes = False
+                props.cleanup_enable_triangulate_ngons = False
+                props.cleanup_cull_interior_faces = False
+
+            ops_omni: Any = cast(Any, bpy.ops).omnimesh
+            self.assertEqual(ops_omni.clean_and_repair_mesh(), {"FINISHED"})
+
+            c1_meshes = [o for o in c1_lod0.objects if o.type == "MESH"]
+            c2_meshes = [o for o in c2_lod0.objects if o.type == "MESH"]
+            self.assertEqual(len(c1_meshes), 1)
+            self.assertEqual(len(c2_meshes), 1)
+            self.assertEqual(len(cast(Any, c1_meshes[0].data).polygons), 12)
+            self.assertEqual(len(cast(Any, c2_meshes[0].data).polygons), 12)
+            self.assertIs(child_empty.parent, c1_meshes[0])

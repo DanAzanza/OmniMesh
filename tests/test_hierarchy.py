@@ -20,6 +20,7 @@ from core.hierarchy import (
     get_rest_world_matrix_for_static,
     safe_remove_collection_objects,
 )
+from core.mesh_merge import is_merge_excluded_mesh, is_rigged_mesh, merge_static_lod0_meshes
 from tests.conftest import MockBlendData, MockMeshObject
 
 
@@ -237,3 +238,151 @@ def test_safe_remove_collection_objects_removal_failure_raises():
 
     with pytest.raises(CollectionHierarchyError, match="Safe object removal failed"):
         safe_remove_collection_objects(col, blend_data=cast(Any, bdata))
+
+
+def _make_rig_check_obj(
+    name: str,
+    *,
+    obj_type: str = "MESH",
+    parent_type: str = "OBJECT",
+    parent: Any = None,
+    modifiers: list[Any] | None = None,
+    constraints: list[Any] | None = None,
+    armature: Any = None,
+    shape_keys: Any = None,
+    action: Any = None,
+    children: list[Any] | None = None,
+) -> Any:
+    from unittest.mock import MagicMock
+
+    obj = MagicMock()
+    obj.name = name
+    obj.type = obj_type
+    obj.parent_type = parent_type
+    obj.parent = parent
+    obj.modifiers = modifiers if modifiers is not None else []
+    obj.constraints = constraints if constraints is not None else []
+    obj.find_armature.return_value = armature
+    obj.data = MagicMock(users=0, shape_keys=shape_keys)
+    obj.animation_data = MagicMock(action=action) if action is not None else None
+    obj.children = children if children is not None else []
+    obj.matrix_world = MagicMock()
+    obj.matrix_world.copy.return_value = obj.matrix_world
+    obj.matrix_world.inverted.return_value = obj.matrix_world
+    return obj
+
+
+def test_is_rigged_mesh_detection():
+    """Verify is_rigged_mesh detects bone-parented, constraint-rigged, and ancestor-rigged meshes."""
+    from types import SimpleNamespace
+
+    static_obj = _make_rig_check_obj("StaticHull")
+    assert is_rigged_mesh(static_obj) is False
+    assert is_merge_excluded_mesh(static_obj) is False
+
+    bone_parented = _make_rig_check_obj("PropBone", parent_type="BONE")
+    assert is_rigged_mesh(bone_parented) is True
+
+    arm_parented = _make_rig_check_obj(
+        "PropArmParent",
+        parent=SimpleNamespace(
+            type="ARMATURE", parent=None, modifiers=[], constraints=[], parent_type="OBJECT", find_armature=lambda: None
+        ),
+    )
+    assert is_rigged_mesh(arm_parented) is True
+
+    mod_rigged = _make_rig_check_obj("SkinnedBody", modifiers=[SimpleNamespace(type="ARMATURE")])
+    assert is_rigged_mesh(mod_rigged) is True
+
+    found_arm = _make_rig_check_obj("ImplicitRig", armature=object())
+    assert is_rigged_mesh(found_arm) is True
+
+    con_arm = _make_rig_check_obj("ConstrainedArm", constraints=[SimpleNamespace(type="ARMATURE")])
+    assert is_rigged_mesh(con_arm) is True
+
+    con_child_of = _make_rig_check_obj(
+        "ConstrainedChildOf",
+        constraints=[SimpleNamespace(type="CHILD_OF", target=SimpleNamespace(type="ARMATURE"))],
+    )
+    assert is_rigged_mesh(con_child_of) is True
+
+    rigged_ancestor = _make_rig_check_obj("BoneParentEmpty", obj_type="EMPTY", parent_type="BONE")
+    child_under_bone = _make_rig_check_obj("HelmetUnderEmpty", parent=rigged_ancestor)
+    assert is_rigged_mesh(child_under_bone) is True
+
+    shape_keyed = _make_rig_check_obj("MorphMesh", shape_keys=object())
+    assert is_rigged_mesh(shape_keyed) is False
+    assert is_merge_excluded_mesh(shape_keyed) is True
+
+    animated = _make_rig_check_obj("AnimatedMesh", action=object())
+    assert is_rigged_mesh(animated) is False
+    assert is_merge_excluded_mesh(animated) is True
+
+
+def test_merge_static_lod0_meshes_merges_static_and_excludes_rigged(monkeypatch):
+    """Verify merge_static_lod0_meshes merges unrigged parts, reparents children, and guards failures/exclusions."""
+    from unittest.mock import MagicMock
+    import core.mesh_merge as mesh_merge_mod
+
+    monkeypatch.setattr(mesh_merge_mod, "bpy", MagicMock())
+
+    bdata = MockBlendData()
+    col = bdata.collections.new("Hangars_LOD0")
+    child_socket = _make_rig_check_obj("Socket_NavLight", obj_type="EMPTY")
+    pivot_child = _make_rig_check_obj("Pivot_Empty", obj_type="EMPTY")
+    s1 = _make_rig_check_obj("Wall_A", children=[child_socket, pivot_child])
+    s2 = _make_rig_check_obj("Wall_B")
+    rigged = _make_rig_check_obj("Flag_Cloth", modifiers=[MagicMock(type="ARMATURE")])
+    shape_keyed = _make_rig_check_obj("BlendFace", shape_keys=object())
+
+    for obj in (s1, s2, rigged, shape_keyed):
+        bdata.objects[obj.name] = obj
+        bdata.meshes[f"{obj.name}_Mesh"] = obj.data
+
+    merged_obj = _make_rig_check_obj("Hangars_LOD0", parent=pivot_child)
+    pivot_child.parent = s1
+    bdata.objects[merged_obj.name] = merged_obj
+
+    # 1. Negative: only 1 static + rigged -> nothing merged
+    res_objs, merged_cnt, excluded_cnt = merge_static_lod0_meshes(
+        [s1, rigged],
+        "Hangars_LOD0",
+        target_collection=cast(Any, col),
+        blend_data=cast(Any, bdata),
+    )
+    assert res_objs == [s1, rigged]
+    assert merged_cnt == 0
+    assert excluded_cnt == 1
+
+    # 2. Negative: consolidate_and_merge_meshes returning None preserves all sources
+    monkeypatch.setattr(MeshMergeEngine, "consolidate_and_merge_meshes", lambda *a, **kw: None)
+    res_fail, merged_cnt, excluded_cnt = merge_static_lod0_meshes(
+        [s1, s2, rigged],
+        "Hangars_LOD0",
+        target_collection=cast(Any, col),
+        blend_data=cast(Any, bdata),
+    )
+    assert res_fail == [s1, s2, rigged]
+    assert merged_cnt == 0
+    assert excluded_cnt == 1
+    assert bdata.objects.get("Wall_A") is s1
+
+    # 3. Mixed: 2 static + rigged + shape-keyed -> static merged, child reparented, pivot ancestor detached (no loop)
+    monkeypatch.setattr(MeshMergeEngine, "consolidate_and_merge_meshes", lambda *a, **kw: merged_obj)
+    out_objs, merged_cnt, excluded_cnt = merge_static_lod0_meshes(
+        [s1, s2, rigged, shape_keyed],
+        "Hangars_LOD0",
+        target_collection=cast(Any, col),
+        pivot_obj=pivot_child,
+        blend_data=cast(Any, bdata),
+    )
+    assert out_objs == [merged_obj, rigged, shape_keyed]
+    assert merged_cnt == 2
+    assert excluded_cnt == 2
+    assert merged_obj in col.objects
+    assert child_socket.parent is merged_obj
+    assert pivot_child.parent is None
+    assert bdata.objects.get("Wall_A") is None
+    assert bdata.objects.get("Wall_B") is None
+    assert bdata.objects.get("Flag_Cloth") is rigged
+    assert bdata.objects.get("BlendFace") is shape_keyed

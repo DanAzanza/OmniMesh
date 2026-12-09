@@ -42,6 +42,11 @@ class LODToolCleanupSettingsMixin:
         default=True,
         description="Sync modifier viewport settings to render quality before baking modifiers",
     )
+    cleanup_merge_lod0_meshes: BoolProperty(
+        name="Merge Static Sub-Meshes",
+        default=False,
+        description="Merge multiple unrigged LOD0 sub-meshes into a single mesh before repair (rigged meshes excluded)",
+    )
     cleanup_enable_weld: BoolProperty(
         name="Merge Close Vertices",
         default=False,
