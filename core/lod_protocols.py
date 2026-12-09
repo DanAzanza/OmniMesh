@@ -23,6 +23,7 @@ class LODTierProtocol(Protocol):
     generated_obj: bpy.types.Object | None
     state: str
     target_tris: int
+    is_impostor: bool
 
 
 class LODSettingsProtocol(Protocol):
@@ -46,6 +47,8 @@ class LODSettingsProtocol(Protocol):
     impostor_mode: str
     impostor_render_underside: bool
     impostor_grid_size: int
+    impostor_replace_last_lod: bool
+    lod_preset_budget_mode: str
     lods: Sequence[LODTierProtocol]
     last_culled_slender_count: int
     last_generated_base_tris: int

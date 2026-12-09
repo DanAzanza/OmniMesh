@@ -82,8 +82,11 @@ def test_transparency_evaluator_blend_modes():
     mat_blend = DummyMaterial(surface_render_method="BLENDED")
     assert RobustTransparencyEvaluator.is_material_transparent(mat_blend) is True
 
-    mat_dithered = DummyMaterial(surface_render_method="DITHERED")
-    assert RobustTransparencyEvaluator.is_material_transparent(mat_dithered) is True
+    mat_dithered_opaque = DummyMaterial(
+        surface_render_method="DITHERED",
+        node_tree=DummyNodeTree([DummyNode("BSDF_PRINCIPLED")]),
+    )
+    assert RobustTransparencyEvaluator.is_material_transparent(mat_dithered_opaque) is False
 
     mat_opaque = DummyMaterial(surface_render_method="OPAQUE")
     assert RobustTransparencyEvaluator.is_material_transparent(mat_opaque) is False

@@ -251,6 +251,7 @@ def test_lod_ops_deep() -> None:
         op_add = MagicMock()
         assert lod_ops.LOD_OT_add_lod_tier.execute(op_add, ctx) == {"FINISHED"}
         assert len(tiers) == 3
+        assert tiers[2].lod_index == 2 and tiers[2].level_index == 2
 
         op_rem = MagicMock()
         op_rem.tier_index = 2

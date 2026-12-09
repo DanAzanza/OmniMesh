@@ -16,6 +16,7 @@ from .exceptions import OmniMeshError
 from .hierarchy import CollectionCloneDAG, LayerCollectionGuard, safe_remove_collection_objects
 from .lod_protocols import LODSettingsProtocol, LODTierProtocol
 from .lod_setup import (
+    cleanup_stale_lod_collections,
     clone_mesh_object,
     compute_scene_camera_fov_and_bounds,
     mark_lod_metadata,
@@ -33,6 +34,7 @@ from .occlusion import HardenedOcclusionCuller
 from .rigging import KinematicBonePruner, WeightSanitizer
 from .sanitizer import MeshSanitizer, SanitizeOptions
 from .slender import SlenderFeatureCuller
+from .units import get_scene_unit_scale, meters_to_bu
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +68,8 @@ class _LODRunContext:
     max_influences: int
     context: bpy.types.Context
     blend_data: BlendData
+    unit_scale: float = 1.0
+    total_lod0_tris: int = 0
 
 
 def _compute_local_merge_dist(obj: bpy.types.Object, world_dist: float) -> float:
@@ -104,27 +108,30 @@ def _sanitize_and_decimate_tier_mesh(
             MeshSanitizer.sanitize_mesh_full(bm, options=SanitizeOptions())
 
         if bool(props.enable_occlusion_culling) and tier_idx == int(props.occlusion_lod_start):
+            delta_world_bu = meters_to_bu(tolerances.delta_world, run_ctx.unit_scale)
             HardenedOcclusionCuller.cull_interior_faces(
                 target_obj,
                 bm,
                 ray_density=int(props.occlusion_ray_density),
                 evaluate_alpha=bool(props.occlusion_evaluate_alpha),
-                delta_world=tolerances.delta_world,
+                delta_world=delta_world_bu,
             )
 
         if bool(props.enable_slender_culling):
+            root_radius_bu = meters_to_bu(run_ctx.radius, run_ctx.unit_scale)
             res_slender = SlenderFeatureCuller.cull_slender_features(
                 bm,
                 screen_size_pct=float(tier.screen_size_pct),
                 resolution_y=run_ctx.render.resolution_y,
-                root_radius_m=run_ctx.radius,
+                root_radius_m=root_radius_bu,
                 tau_sse=float(props.tau_sse),
                 protect_silhouettes=bool(props.preserve_silhouette),
                 world_matrix=target_obj.matrix_world,
             )
             culled_slender_count += res_slender.get("culled_islands", 0)
 
-        local_merge_dist = _compute_local_merge_dist(target_obj, tolerances.epsilon_merge)
+        epsilon_merge_bu = meters_to_bu(tolerances.epsilon_merge, run_ctx.unit_scale)
+        local_merge_dist = _compute_local_merge_dist(target_obj, epsilon_merge_bu)
         if local_merge_dist > 1e-8:
             merged_verts = MeshSanitizer.merge_doubles_boundary_safe(bm, dist=local_merge_dist)
             if merged_verts > 0:
@@ -136,9 +143,10 @@ def _sanitize_and_decimate_tier_mesh(
     target_mesh.update()
 
     # Consolidate micro-materials and prune sub-pixel distal bones BEFORE QEM decimation
+    area_crit_bu2 = tolerances.area_crit / (run_ctx.unit_scale * run_ctx.unit_scale)
     MaterialOptimizer.consolidate_micro_materials(
         target_obj,
-        area_crit=tolerances.area_crit,
+        area_crit=area_crit_bu2,
         preserve_slot_indexing=bool(props.preserve_slot_indexing),
     )
 
@@ -148,19 +156,26 @@ def _sanitize_and_decimate_tier_mesh(
             if float(tier.distance_m) > 0.0
             else compute_distance_from_screen_size(run_ctx.radius, float(tier.screen_size_pct) / 100.0, run_ctx.fov_v)
         )
+        screen_dist_bu = meters_to_bu(screen_dist_m, run_ctx.unit_scale)
         KinematicBonePruner.prune_kinematic_subtrees(
             target_obj,
             run_ctx.armature_obj,
-            screen_distance_m=screen_dist_m,
+            screen_distance_m=screen_dist_bu,
             fov_v_rad=run_ctx.fov_v,
             resolution_y=run_ctx.render.resolution_y,
             pixel_threshold=1.5,
         )
 
-    # Conditional polygon reduction relative to LOD0 budget (only reduce if needed)
-    target_tris = max(1, int(round(lod0_source_tris * desired_lod0_ratio))) if lod0_source_tris > 0 else 0
+    # Conditional polygon reduction relative to exact ABSOLUTE tris or LOD0 percentage ratio
+    use_absolute = str(props.lod_preset_budget_mode) == "ABSOLUTE" and int(tier.target_tris) > 0
+    if use_absolute:
+        total_tris = run_ctx.total_lod0_tris
+        share = lod0_source_tris / float(total_tris) if (total_tris > 0 and lod0_source_tris > 0) else 1.0
+        target_tris = max(1, int(round(int(tier.target_tris) * share)))
+    else:
+        target_tris = max(1, int(round(lod0_source_tris * desired_lod0_ratio))) if lod0_source_tris > 0 else 0
     current_tris = _count_triangles(target_mesh)
-    needs_reduction = desired_lod0_ratio < 0.999 and (target_tris == 0 or current_tris > target_tris)
+    needs_reduction = (use_absolute or desired_lod0_ratio < 0.999) and (target_tris == 0 or current_tris > target_tris)
 
     if needs_reduction:
         effective_qem_ratio = (
@@ -272,7 +287,8 @@ def _process_tier(
         )
 
         # Always reproject normals from LOD0 to prevent generational shading drift
-        NormalManager.reproject_custom_split_normals(lod_obj, lod0_obj, tolerances.delta_world, context=run_ctx.context)
+        delta_world_bu = meters_to_bu(tolerances.delta_world, run_ctx.unit_scale)
+        NormalManager.reproject_custom_split_normals(lod_obj, lod0_obj, delta_world_bu, context=run_ctx.context)
 
         obj_tris, obj_mats = _finalize_tier_armature_and_metrics(
             lod_obj,
@@ -328,6 +344,7 @@ def generate_all_lods(
             context, mesh_objs, armature_obj, base_name, blend_data=blend_data
         )
         radius, fov_v = compute_scene_camera_fov_and_bounds(context.scene, mesh_objs)
+        unit_scale = get_scene_unit_scale(context.scene)
         lods_list = list(props.lods)
         lod0_tris_per_obj = [_compute_lod0_stats([obj], context=context)[0] for obj in mesh_objs]
         total_lod0_tris = sum(lod0_tris_per_obj)
@@ -343,10 +360,22 @@ def generate_all_lods(
             max_influences=int(props.max_bone_influences),
             context=context,
             blend_data=blend_data,
+            unit_scale=unit_scale,
+            total_lod0_tris=total_lod0_tris,
         )
+
+        def _is_impostor_tier(idx: int, tier_item: LODTierProtocol) -> bool:
+            if bool(tier_item.is_impostor):
+                return True
+            return (
+                idx == len(lods_list) - 1 and bool(props.enable_impostor_lod) and bool(props.impostor_replace_last_lod)
+            )
 
         all_tier_collections: list[bpy.types.Collection | None] = [src_coll]
         for i in range(1, len(lods_list)):
+            if _is_impostor_tier(i, lods_list[i]):
+                all_tier_collections.append(None)
+                continue
             all_tier_collections.append(
                 CollectionCloneDAG.get_or_create_sibling_collection(
                     src_coll, i, base_name, scene=context.scene, blend_data=blend_data
@@ -369,6 +398,9 @@ def generate_all_lods(
                     tier.mat_slots_count = tier_mats
                     tier.generated_obj = mesh_objs[0] if mesh_objs else None
                     tier.state = "SOURCE"
+                    continue
+
+                if _is_impostor_tier(i, tier):
                     continue
 
                 tier_coll = all_tier_collections[i]
@@ -409,7 +441,6 @@ def generate_all_lods(
         if progress_callback is not None:
             progress_callback(total_steps, total_steps)
 
-        update_lod_summary_metrics(props, lods_list)
         msg = f"Successfully generated {len(lods_list)} Sibling LOD Collections for '{base_name}'"
 
         if bool(props.enable_impostor_lod) and impostor_callback is not None:
@@ -420,6 +451,20 @@ def generate_all_lods(
             except (RuntimeError, AttributeError, TypeError) as exc:
                 logger.warning("Automatic impostor generation failed: %s", exc)
                 msg += f" (Note: Impostor generation skipped: {exc})"
+
+        impostor_skip_idx: int | None = None
+        if bool(props.enable_impostor_lod):
+            geom_count = sum(1 for t in lods_list if not bool(t.is_impostor))
+            if geom_count == len(lods_list) and bool(props.impostor_replace_last_lod) and len(lods_list) > 1:
+                geom_count -= 1
+            impostor_skip_idx = max(1, geom_count)
+        cleanup_stale_lod_collections(
+            base_name,
+            len(lods_list),
+            skip_tier_idx=impostor_skip_idx,
+            blend_data=blend_data,
+        )
+        update_lod_summary_metrics(props, lods_list)
 
         return True, msg
 

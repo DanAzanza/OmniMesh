@@ -94,8 +94,10 @@ def _resolve_impostor_tier_index(
 ) -> int:
     """Returns the sequential LODn tier index for the asset's impostor (right after geometry LODs)."""
     lods = props.lods if props is not None else None
-    if use_lod_settings and lods and len(lods) > 0:
+    if use_lod_settings and props is not None and lods and len(lods) > 0:
         geom_count = sum(1 for tier in lods if not bool(tier.is_impostor))
+        if geom_count == len(lods) and bool(getattr(props, "impostor_replace_last_lod", False)) and len(lods) > 1:
+            geom_count -= 1
         return max(1, geom_count)
 
     max_mesh_tier = 0

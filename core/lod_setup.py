@@ -8,10 +8,11 @@ from typing import TYPE_CHECKING, cast
 
 from .compat import get_lod_tool
 from .exceptions import OmniMeshError
-from .hierarchy import CollectionCloneDAG
+from .hierarchy import CollectionCloneDAG, safe_remove_collection_objects
 from .lod_protocols import LODSettingsProtocol, LODTierProtocol
 from .metrics import compute_bounding_sphere, compute_vertical_fov
 from .pivot import PivotPreservationEngine
+from .units import bu_to_meters, get_scene_unit_scale
 
 logger = logging.getLogger(__name__)
 
@@ -74,7 +75,8 @@ def compute_scene_camera_fov_and_bounds(
             all_coords.extend([obj.matrix_world @ Vector(b) for b in obj.bound_box])
         elif obj_data and obj_data.vertices:
             all_coords.extend([obj.matrix_world @ v.co for v in obj_data.vertices])
-    _, radius = compute_bounding_sphere(all_coords)
+    _, radius_bu = compute_bounding_sphere(all_coords)
+    radius = bu_to_meters(radius_bu, get_scene_unit_scale(scene))
 
     render = scene.render
     cam = scene.camera
@@ -84,6 +86,52 @@ def compute_scene_camera_fov_and_bounds(
     aspect_ratio = render.resolution_x / max(1, render.resolution_y)
     fov_v = compute_vertical_fov(cam_angle, aspect_ratio, sensor_fit)
     return radius, fov_v
+
+
+def cleanup_stale_lod_collections(
+    base_name: str,
+    keep_tier_count: int,
+    *,
+    skip_tier_idx: int | None = None,
+    blend_data: BlendData,
+) -> int:
+    """Removes obsolete {base_name}_LOD{k} collections where k >= keep_tier_count (e.g. after reducing tier count)."""
+    bdata_colls = blend_data.collections if blend_data else None
+    if not base_name or keep_tier_count < 1 or bdata_colls is None:
+        return 0
+
+    prefix = f"{base_name}_LOD"
+    stale_targets: list[bpy.types.Collection] = []
+    for coll in list(bdata_colls):
+        coll_name = str(coll.name)
+        if not coll_name.startswith(prefix):
+            continue
+        suffix = coll_name[len(prefix) :]
+        if not suffix.isascii() or not suffix.isdigit():
+            continue
+        tier_idx = int(suffix)
+        if tier_idx >= keep_tier_count and tier_idx != skip_tier_idx:
+            stale_targets.append(coll)
+
+    if not stale_targets:
+        return 0
+
+    parent_colls = [c for c in list(bdata_colls) if c not in stale_targets]
+    bdata_scenes = list(blend_data.scenes) if blend_data.scenes is not None else []
+    for scene in bdata_scenes:
+        if scene.collection is not None:
+            parent_colls.append(scene.collection)
+
+    removed_count = 0
+    for stale_coll in stale_targets:
+        safe_remove_collection_objects(stale_coll, blend_data=blend_data)
+        for parent_coll in parent_colls:
+            if parent_coll.children is not None and stale_coll.name in parent_coll.children:
+                parent_coll.children.unlink(stale_coll)
+        bdata_colls.remove(stale_coll)
+        removed_count += 1
+
+    return removed_count
 
 
 def update_lod_summary_metrics(

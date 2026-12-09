@@ -254,6 +254,7 @@ class SlenderFeatureCuller:
         if not bm or bm.faces is None or len(bm.faces) == 0:
             return {"culled_islands": 0, "culled_faces": 0}
 
+        del protect_silhouettes
         delta_world = cls.compute_world_tolerance(
             tau_sse=tau_sse,
             screen_size_pct=screen_size_pct,
@@ -301,11 +302,6 @@ class SlenderFeatureCuller:
 
             # 2. Slender thin feature (cables, wires, railings): thickness <= delta_world AND aspect_ratio >= MIN_ASPECT_RATIO
             is_slender_wire = thickness <= delta_world and aspect_ratio >= cls.MIN_ASPECT_RATIO and thickness > 0
-
-            if is_slender_wire and protect_silhouettes:
-                has_silhouette_boundary = any(e.is_boundary for f in island for e in f.edges)
-                if has_silhouette_boundary:
-                    is_slender_wire = False
 
             if is_small_part or is_slender_wire:
                 culled_faces.extend(island)

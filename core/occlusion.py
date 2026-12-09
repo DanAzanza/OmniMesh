@@ -54,7 +54,7 @@ class RobustTransparencyEvaluator:
             return False
 
         # 1. Inspect Blender 5.0+ EEVEE Next surface render method
-        if mat.surface_render_method in {"DITHERED", "BLENDED"}:
+        if mat.surface_render_method == "BLENDED":
             return True
 
         # If material doesn't use nodes, check diffuse color alpha
@@ -176,6 +176,7 @@ class HardenedOcclusionCuller:
         bm.faces.ensure_lookup_table()
         bm.verts.ensure_lookup_table()
         bm.edges.ensure_lookup_table()
+        bm.faces.index_update()
         bm.normal_update()
         total_initial_faces = len(bm.faces)
 
@@ -216,6 +217,7 @@ class HardenedOcclusionCuller:
                         temp_bm.faces.new(new_verts)
                         opaque_face_map.append(f.index)
                 temp_bm.faces.ensure_lookup_table()
+                temp_bm.faces.index_update()
                 bvh_opaque = BVHTree.FromBMesh(temp_bm, epsilon=0.0)
             finally:
                 temp_bm.free()
@@ -237,6 +239,7 @@ class HardenedOcclusionCuller:
 
         viewpoints = cls._generate_fibonacci_sphere(center_v, radius * 1.6, num_views)
 
+        ray_eps = max(1e-4, min(float(delta_world) * 0.25, 0.01 * radius))
         for view_pos in viewpoints:
             for face in bm.faces:
                 if face.index in visible_face_indices:
@@ -244,15 +247,22 @@ class HardenedOcclusionCuller:
 
                 face_center = face.calc_center_median()
                 to_cam = view_pos - face_center
+                is_transparent = trans_slots.get(face.material_index, False)
 
                 # Backface culling optimization for opaque surfaces
-                if not trans_slots.get(face.material_index, False):
-                    if to_cam.dot(face.normal) <= 0.0:
-                        continue
+                if not is_transparent and to_cam.dot(face.normal) <= 0.0:
+                    continue
 
-                ray_dir = (face_center - view_pos).normalized()
+                ray_vec = face_center - view_pos
+                dist_to_face = ray_vec.length
+                if dist_to_face < 1e-8:
+                    continue
+                ray_dir = ray_vec / dist_to_face
                 hit_loc, _, hit_idx, _ = bvh_opaque.ray_cast(view_pos, ray_dir)
-                if hit_idx is not None and hit_idx < len(opaque_face_map):
+                if is_transparent:
+                    if hit_idx is None or hit_loc is None or (hit_loc - view_pos).length >= dist_to_face - ray_eps:
+                        visible_face_indices.add(face.index)
+                elif hit_idx is not None and hit_idx < len(opaque_face_map):
                     visible_face_indices.add(opaque_face_map[hit_idx])
 
         # Pass B: Candidate Centroid Egress

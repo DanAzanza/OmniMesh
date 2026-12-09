@@ -362,6 +362,7 @@ class FakeTier:
     generated_obj: Any = None
     state: str = "PENDING"
     target_tris: int = 100
+    is_impostor: bool = False
 
 
 @dataclass
@@ -381,6 +382,8 @@ class FakeLODProps(_MockBase):
     enable_bone_pruning: bool = True
     max_bone_influences: int = 4
     enable_impostor_lod: bool = True
+    impostor_replace_last_lod: bool = False
+    lod_preset_budget_mode: str = "PERCENTAGE"
     lods: list[FakeTier] = field(default_factory=lambda: [FakeTier(100.0, 100.0), FakeTier(50.0, 50.0)])
     last_culled_slender_count: int = 0
     last_generated_base_tris: int = 0

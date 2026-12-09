@@ -258,6 +258,7 @@ class LOD_OT_add_lod_tier(Operator):
         item = props.lods.add()
         item.name = f"LOD{new_idx}"
         item.lod_index = new_idx
+        item.level_index = new_idx
         item.screen_size_pct = s_pct
         item.target_tris_pct = tris_pct
         item.is_soloed = False
@@ -319,6 +320,7 @@ class LOD_OT_remove_lod_tier(Operator):
 
         for idx, itm in enumerate(props.lods):
             itm.lod_index = idx
+            itm.level_index = idx
             if itm.name.startswith("LOD"):
                 itm.name = f"LOD{idx}"
 

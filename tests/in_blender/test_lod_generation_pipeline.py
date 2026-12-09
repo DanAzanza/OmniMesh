@@ -245,6 +245,7 @@ class TestLODGenerationPipeline(unittest.TestCase):
                     generated_obj=None,
                     state="SOURCE",
                     target_tris=0,
+                    is_impostor=False,
                 )
                 t1 = SimpleNamespace(
                     screen_size_pct=65.0,
@@ -256,6 +257,7 @@ class TestLODGenerationPipeline(unittest.TestCase):
                     generated_obj=None,
                     state="PLANNED",
                     target_tris=0,
+                    is_impostor=False,
                 )
                 sse_props = SimpleNamespace(
                     enable_slender_culling=False,
@@ -276,6 +278,8 @@ class TestLODGenerationPipeline(unittest.TestCase):
                     impostor_mode="8WAY",
                     impostor_render_underside=False,
                     impostor_grid_size=8,
+                    impostor_replace_last_lod=False,
+                    lod_preset_budget_mode="PERCENTAGE",
                     lods=[t0, t1],
                     last_culled_slender_count=0,
                     last_generated_base_tris=0,
@@ -415,6 +419,96 @@ class TestLODGenerationPipeline(unittest.TestCase):
             lod2_tris_after = sum(max(0, len(p.vertices) - 2) for p in cast(Any, lod2_obj_after.data).polygons)
             self.assertLess(lod1_tris_after, lod1_tris)
             self.assertLessEqual(lod2_tris_after, lod1_tris_after)
+
+    def test_slender_culls_open_ended_cable_with_protect_silhouettes(self) -> None:
+        """Verify SlenderFeatureCuller culls thin open-ended cables even when protect_silhouettes=True."""
+        import bmesh
+        from core.slender import SlenderFeatureCuller
+
+        with in_blender_sandbox() as scene:
+            if scene is None or bpy is None:
+                return
+
+            bpy.ops.mesh.primitive_cylinder_add(radius=0.005, depth=2.0, end_fill_type="NOTHING")
+            cable = bpy.context.active_object
+            assert cable is not None and cable.data is not None
+
+            bm = bmesh.new()
+            try:
+                bm.from_mesh(cast(Any, cable.data))
+                self.assertTrue(any(e.is_boundary for e in bm.edges))
+                # Include a solid main hull island so total-extinction protection preserves the hull and culls the cable
+                bmesh.ops.create_cube(bm, size=4.0)
+                res = SlenderFeatureCuller.cull_slender_features(
+                    bm,
+                    screen_size_pct=10.0,
+                    resolution_y=1080,
+                    root_radius_m=5.0,
+                    tau_sse=0.5,
+                    protect_silhouettes=True,
+                )
+                self.assertEqual(res["culled_islands"], 1)
+                self.assertGreater(res["culled_faces"], 0)
+            finally:
+                bm.free()
+
+    def test_occlusion_preserves_exterior_glass_and_culls_interior(self) -> None:
+        """Verify HardenedOcclusionCuller keeps unblocked transparent exterior faces while culling interior shells."""
+        import bmesh
+        from core.occlusion import HardenedOcclusionCuller
+
+        with in_blender_sandbox() as scene:
+            if scene is None or bpy is None:
+                return
+
+            mat_opaque = bpy.data.materials.new("HullOpaque")
+            mat_opaque.use_nodes = True
+            mat_glass = bpy.data.materials.new("CockpitGlass")
+            mat_glass.use_nodes = True
+            if mat_glass.node_tree:
+                bsdf = next((n for n in mat_glass.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+                if bsdf:
+                    alpha_inp = bsdf.inputs.get("Alpha")
+                    if alpha_inp is not None:
+                        cast(Any, alpha_inp).default_value = 0.25
+
+            mesh_data = bpy.data.meshes.new("OcclusionMixMesh")
+            obj = bpy.data.objects.new("OcclusionMix", mesh_data)
+            scene.collection.objects.link(obj)
+            mesh_data.materials.append(mat_opaque)  # slot 0
+            mesh_data.materials.append(mat_glass)  # slot 1
+
+            bm = bmesh.new()
+            try:
+                # 1. Outer opaque enclosure (radius ~2.0, slot 0)
+                bmesh.ops.create_cube(bm, size=4.0)
+                for f in bm.faces:
+                    f.material_index = 0
+                outer_set = set(bm.faces)
+
+                # 2. Occluded inner opaque box strictly inside outer enclosure (size 0.5, slot 0)
+                res_inner = bmesh.ops.create_cube(bm, size=0.5)
+                inner_verts = set(res_inner["verts"])
+                for f in bm.faces:
+                    if f not in outer_set and all(v in inner_verts for v in f.verts):
+                        f.material_index = 0
+
+                # 3. Exterior canopy glass quad floating cleanly outside (+Z = 3.0, slot 1)
+                g_verts = [
+                    bm.verts.new((-1.0, -1.0, 3.0)),
+                    bm.verts.new((1.0, -1.0, 3.0)),
+                    bm.verts.new((1.0, 1.0, 3.0)),
+                    bm.verts.new((-1.0, 1.0, 3.0)),
+                ]
+                glass_face = bm.faces.new(g_verts)
+                glass_face.material_index = 1
+
+                res = HardenedOcclusionCuller.cull_interior_faces(obj, bm, ray_density=16, evaluate_alpha=True)
+                self.assertEqual(res["culled_islands"], 1)
+                remaining_glass = [f for f in bm.faces if f.material_index == 1]
+                self.assertEqual(len(remaining_glass), 1)
+            finally:
+                bm.free()
 
 
 if __name__ == "__main__":

@@ -38,6 +38,7 @@ class _TierDouble:
     generated_obj: Any = None
     state: str = "PENDING"
     target_tris: int = 100
+    is_impostor: bool = False
 
 
 @dataclass
@@ -57,6 +58,8 @@ class _LODPropsDouble(_MockBase):
     enable_bone_pruning: bool = True
     max_bone_influences: int = 4
     enable_impostor_lod: bool = False
+    impostor_replace_last_lod: bool = True
+    lod_preset_budget_mode: str = "PERCENTAGE"
     lods: list[_TierDouble] = field(default_factory=lambda: [_TierDouble(100.0, 100.0), _TierDouble(50.0, 50.0)])
     last_culled_slender_count: int = 0
     last_generated_base_tris: int = 0
@@ -448,3 +451,272 @@ def test_simple_ratios_and_clean_panel_ui_labels(monkeypatch: Any) -> None:
     assert prop_calls["cull_screen_size_pct"].get("slider") is False
     assert mock_sub.separator.call_count >= 3
     assert not any(c.kwargs.get("panel") == "OMNIMESH_PT_popover_generate" for c in mock_sub.popover.call_args_list)
+
+
+def test_cleanup_stale_lod_collections_removes_excess_and_preserves_impostor() -> None:
+    """Verify stale LOD3/LOD4 collections are unlinked and deleted while active non-replacing impostors remain."""
+    from tests.conftest import MockBlendData
+
+    bdata: Any = MockBlendData()
+    scene = bdata.scenes[0]
+    root = bdata.collections.new("Hangars")
+    scene.collection.children.link(root)
+
+    created = {}
+    for idx in range(5):
+        col = bdata.collections.new(f"Hangars_LOD{idx}")
+        root.children.link(col)
+        obj = bdata.objects.new(f"Hangars_Mesh_{idx}")
+        col.objects.link(obj)
+        created[idx] = col
+
+    # 3 tiers (LOD0..LOD2) + separate non-replacing impostor at LOD3 -> only LOD4 is stale
+    removed = lod_setup_mod.cleanup_stale_lod_collections(
+        "Hangars",
+        3,
+        skip_tier_idx=3,
+        blend_data=bdata,
+    )
+    assert removed == 1
+    assert bdata.collections.get("Hangars_LOD4") is None
+    assert bdata.collections.get("Hangars_LOD3") is created[3]
+
+    # Without skip_tier_idx, LOD3 is also cleaned up
+    assert lod_setup_mod.cleanup_stale_lod_collections("Hangars", 3, blend_data=bdata) == 1
+    assert bdata.collections.get("Hangars_LOD3") is None
+
+    # Negative/boundary: keep_tier_count <= 0, empty base_name, and non-ASCII/non-numeric suffixes never remove LOD0
+    backup_col = bdata.collections.new("Hangars_LOD_Backup")
+    sup_col = bdata.collections.new("Hangars_LOD²")
+    root.children.link(backup_col)
+    root.children.link(sup_col)
+    assert lod_setup_mod.cleanup_stale_lod_collections("Hangars", 0, blend_data=bdata) == 0
+    assert lod_setup_mod.cleanup_stale_lod_collections("Hangars", -1, blend_data=bdata) == 0
+    assert lod_setup_mod.cleanup_stale_lod_collections("", 1, blend_data=bdata) == 0
+    assert lod_setup_mod.cleanup_stale_lod_collections("Hangars", 3, blend_data=bdata) == 0
+    assert bdata.collections.get("Hangars_LOD0") is created[0]
+    assert bdata.collections.get("Hangars_LOD_Backup") is backup_col
+    assert bdata.collections.get("Hangars_LOD²") is sup_col
+
+
+def test_unit_scale_bounds_and_absolute_budget_and_impostor_skip() -> None:
+    """Verify mm scene unit scaling, exact ABSOLUTE triangle budgets, and impostor tier skip."""
+    # 1. Millimeter scene converts 1000 BU bounding radius to 1.0 meter physical radius
+    mm_scene = _make_scene_ctx().scene
+    mm_scene.unit_settings.scale_length = 0.001
+    mm_obj = _make_mesh_obj_mock("TinyMM", 100)
+    mm_obj.bound_box = [(-1000.0, 0.0, 0.0), (1000.0, 0.0, 0.0)]
+    with patch.object(lod_setup_mod, "Vector", lambda b: _Vec3(b[0], b[1], b[2])):
+        radius_m, _ = lod_setup_mod.compute_scene_camera_fov_and_bounds(mm_scene, [mm_obj])
+    assert math.isclose(radius_m, 1.0, rel_tol=1e-5)
+
+    # 2. ABSOLUTE budget targets exact target_tris without pct rounding, and impostor last tier skips QEM
+    ctx = _make_scene_ctx()
+    ctx.scene.unit_settings.scale_length = 0.001
+    bdata = MagicMock()
+    bdata.collections = []
+    bdata.scenes = []
+    lod0_obj = _make_mesh_obj_mock("Plane", 1000)
+    lod0_obj.bound_box = [(-1000.0, 0.0, 0.0), (1000.0, 0.0, 0.0)]
+    lod1_obj = _make_mesh_obj_mock("Plane_LOD1", 1000)
+    lod0_obj.copy.return_value = lod1_obj
+    lod0_obj.data.copy.return_value = lod1_obj.data
+
+    t1_abs = _TierDouble(screen_size_pct=40.0, target_tris_pct=1.0, target_tris=25)
+    t2_imp = _TierDouble(screen_size_pct=10.0, target_tris_pct=0.0, target_tris=0, is_impostor=True)
+    props = _LODPropsDouble(
+        lods=[_TierDouble(100.0, 100.0, target_tris=1000), t1_abs, t2_imp],
+        lod_preset_budget_mode="ABSOLUTE",
+        enable_impostor_lod=True,
+        impostor_replace_last_lod=True,
+        enable_occlusion_culling=False,
+    )
+    fake_bmesh = MagicMock()
+    fake_bmesh.new.return_value = MagicMock()
+    impostor_cb = MagicMock(return_value={"FINISHED"})
+
+    with (
+        patch.object(lg_mod, "bpy", MagicMock()),
+        patch.object(lg_mod, "bmesh", fake_bmesh),
+        patch.object(lod_setup_mod, "Vector", lambda b: _Vec3(b[0], b[1], b[2])),
+        patch.object(
+            lg_mod.CollectionCloneDAG, "wrap_loose_objects_into_root_collection", return_value=(MagicMock(), None)
+        ),
+        patch.object(lg_mod.CollectionCloneDAG, "get_or_create_sibling_collection", return_value=MagicMock()),
+        patch.object(
+            lg_mod.CollectionCloneDAG, "clone_collection_hierarchy", return_value={"pivot": MagicMock()}
+        ) as m_clone,
+        patch.object(lg_mod.MeshSanitizer, "sanitize_mesh_full"),
+        patch.object(lg_mod.SlenderFeatureCuller, "cull_slender_features", return_value={"culled_islands": 0}) as m_sl,
+        patch.object(lg_mod.MeshDecimator, "execute_decimate_qem") as m_qem,
+        patch.object(lg_mod.MaterialOptimizer, "consolidate_micro_materials"),
+        patch.object(lg_mod.NormalManager, "reproject_custom_split_normals"),
+    ):
+        ok, _ = generate_all_lods(
+            ctx, props, [lod0_obj], base_name="Plane", blend_data=bdata, impostor_callback=impostor_cb
+        )
+        assert ok is True
+        # Only LOD1 cloned/decimated (LOD2 impostor skipped before impostor_callback)
+        assert m_clone.call_count == 1
+        impostor_cb.assert_called_once()
+        # Exact ratio: 25 / 1000 = 0.025 (whereas rounded 1.0% would have given 0.01)
+        assert math.isclose(m_qem.call_args.args[1], 0.025, rel_tol=1e-5)
+        # Slender received root_radius_m scaled back to BU from physical meters
+        assert m_sl.call_args.kwargs["root_radius_m"] > 10.0
+
+    # 3. _resolve_impostor_tier_index matches replace_last_lod even when tier[-1].is_impostor is False
+    from types import SimpleNamespace
+    from ui.hull_impostor_ops import _resolve_impostor_tier_index
+
+    imp_props = SimpleNamespace(
+        lods=[SimpleNamespace(is_impostor=False) for _ in range(3)],
+        impostor_replace_last_lod=True,
+    )
+    assert _resolve_impostor_tier_index("Plane", imp_props, None, use_lod_settings=True) == 2
+
+    # 4. ABSOLUTE mode proportional multi-mesh split & boundary no-reduction floor (target_tris >= total_lod0_tris)
+    bdata_mm = MagicMock()
+    bdata_mm.collections = []
+    bdata_mm.scenes = []
+    m_a = _make_mesh_obj_mock("Wing", 600)
+    m_b = _make_mesh_obj_mock("Tail", 400)
+    m_a_copy = _make_mesh_obj_mock("Wing_LOD1", 600)
+    m_b_copy = _make_mesh_obj_mock("Tail_LOD1", 400)
+    m_a.copy.return_value, m_a.data.copy.return_value = m_a_copy, m_a_copy.data
+    m_b.copy.return_value, m_b.data.copy.return_value = m_b_copy, m_b_copy.data
+    m_a.vertex_groups = [MagicMock()]
+    m_a_copy.vertex_groups = [MagicMock()]
+    arm_mock = MagicMock()
+
+    abs_multi_props = _LODPropsDouble(
+        lods=[
+            _TierDouble(100.0, 100.0, target_tris=1000),
+            _TierDouble(40.0, 10.0, target_tris=100),  # 60 tris for Wing, 40 tris for Tail -> 0.1 each
+            _TierDouble(20.0, 50.0, target_tris=2000),  # Above total_lod0_tris -> skip QEM
+        ],
+        lod_preset_budget_mode="ABSOLUTE",
+        enable_occlusion_culling=False,
+    )
+    with (
+        patch.object(lg_mod, "bpy", MagicMock()),
+        patch.object(lg_mod, "bmesh", fake_bmesh),
+        patch.object(lod_setup_mod, "Vector", lambda b: _Vec3(b[0], b[1], b[2])),
+        patch.object(
+            lg_mod.CollectionCloneDAG, "wrap_loose_objects_into_root_collection", return_value=(MagicMock(), None)
+        ),
+        patch.object(lg_mod.CollectionCloneDAG, "get_or_create_sibling_collection", return_value=MagicMock()),
+        patch.object(lg_mod.CollectionCloneDAG, "clone_collection_hierarchy", return_value={"pivot": MagicMock()}),
+        patch.object(lg_mod.MeshSanitizer, "sanitize_mesh_full"),
+        patch.object(lg_mod.SlenderFeatureCuller, "cull_slender_features", return_value={"culled_islands": 0}),
+        patch.object(lg_mod.MeshDecimator, "execute_decimate_qem") as m_qem2,
+        patch.object(lg_mod.MaterialOptimizer, "consolidate_micro_materials"),
+        patch.object(lg_mod.KinematicBonePruner, "prune_kinematic_subtrees") as m_prune,
+        patch.object(lg_mod.WeightSanitizer, "normalize_and_clamp_weights"),
+        patch.object(lg_mod.NormalManager, "reproject_custom_split_normals"),
+    ):
+        ok_mm, _ = generate_all_lods(
+            ctx, abs_multi_props, [m_a, m_b], armature_obj=arm_mock, base_name="Plane", blend_data=bdata_mm
+        )
+        assert ok_mm is True
+        # QEM called only for LOD1 (Wing & Tail = 2 calls at exact ratio 0.1), skipped on LOD2 (target_tris=2000)
+        assert m_qem2.call_count == 2
+        assert all(math.isclose(c.args[1], 0.1, rel_tol=1e-5) for c in m_qem2.call_args_list)
+        # KinematicBonePruner receives screen_distance converted to BU (1/0.001 = 1000x meters)
+        assert m_prune.call_args_list[0].kwargs["screen_distance_m"] > 1000.0
+
+
+def test_single_tier_and_flagged_impostor_cleanup_alignment() -> None:
+    """Verify generate_all_lods preserves the active impostor slot for 1-tier+impostor and flagged impostors."""
+    from tests.conftest import MockBlendData
+
+    bdata: Any = MockBlendData()
+    scene = bdata.scenes[0]
+    root = bdata.collections.new("Hangar")
+    lod0_coll = bdata.collections.new("Hangar_LOD0")
+    lod2_stale = bdata.collections.new("Hangar_LOD2")
+    scene.collection.children.link(root)
+    root.children.link(lod0_coll)
+    root.children.link(lod2_stale)
+    lod0_obj = _make_mesh_obj_mock("Hangar", 200)
+    lod0_obj.bound_box = [(-1.0, -1.0, -1.0), (1.0, 1.0, 1.0)]
+    lod0_coll.objects.link(lod0_obj)
+
+    ctx = _make_scene_ctx()
+
+    def _fake_impostor_cb(_ctx: Any) -> set[str]:
+        imp_coll = bdata.collections.new("Hangar_LOD1")
+        root.children.link(imp_coll)
+        return {"FINISHED"}
+
+    props_single = _LODPropsDouble(
+        lods=[_TierDouble(100.0, 100.0, target_tris=200)],
+        enable_impostor_lod=True,
+        impostor_replace_last_lod=True,
+        enable_occlusion_culling=False,
+    )
+    fake_bmesh = MagicMock()
+    fake_bmesh.new.return_value = MagicMock()
+
+    with (
+        patch.object(lg_mod, "bpy", MagicMock()),
+        patch.object(lg_mod, "bmesh", fake_bmesh),
+        patch.object(lod_setup_mod, "Vector", lambda b: _Vec3(b[0], b[1], b[2])),
+        patch.object(
+            lg_mod.CollectionCloneDAG, "wrap_loose_objects_into_root_collection", return_value=(root, lod0_coll)
+        ),
+    ):
+        ok, _ = generate_all_lods(
+            ctx, props_single, [lod0_obj], base_name="Hangar", blend_data=bdata, impostor_callback=_fake_impostor_cb
+        )
+        assert ok is True
+        assert bdata.collections.get("Hangar_LOD1") is not None
+        assert bdata.collections.get("Hangar_LOD2") is None
+
+    # Also verify explicit is_impostor last tier preserves its actual geom_count slot even when replace_last=False
+    lod3_stale = bdata.collections.new("Hangar_LOD3")
+    root.children.link(lod3_stale)
+    props_flagged = _LODPropsDouble(
+        lods=[
+            _TierDouble(100.0, 100.0, target_tris=200),
+            _TierDouble(50.0, 50.0, target_tris=100),
+            _TierDouble(10.0, 0.0, target_tris=0, is_impostor=True),
+        ],
+        enable_impostor_lod=True,
+        impostor_replace_last_lod=False,
+        enable_occlusion_culling=False,
+    )
+    lod1_obj = _make_mesh_obj_mock("Hangar_LOD1", 100)
+    lod0_obj.copy.return_value = lod1_obj
+    lod0_obj.data.copy.return_value = lod1_obj.data
+
+    def _fake_flagged_impostor_cb(_ctx: Any) -> set[str]:
+        imp_coll = bdata.collections.new("Hangar_LOD2")
+        root.children.link(imp_coll)
+        return {"FINISHED"}
+
+    with (
+        patch.object(lg_mod, "bpy", MagicMock()),
+        patch.object(lg_mod, "bmesh", fake_bmesh),
+        patch.object(lod_setup_mod, "Vector", lambda b: _Vec3(b[0], b[1], b[2])),
+        patch.object(
+            lg_mod.CollectionCloneDAG, "wrap_loose_objects_into_root_collection", return_value=(root, lod0_coll)
+        ),
+        patch.object(lg_mod.CollectionCloneDAG, "get_or_create_sibling_collection", return_value=MagicMock()),
+        patch.object(lg_mod.CollectionCloneDAG, "clone_collection_hierarchy", return_value={"pivot": MagicMock()}),
+        patch.object(lg_mod.MeshSanitizer, "sanitize_mesh_full"),
+        patch.object(lg_mod.SlenderFeatureCuller, "cull_slender_features", return_value={"culled_islands": 0}),
+        patch.object(lg_mod.MeshDecimator, "execute_decimate_qem"),
+        patch.object(lg_mod.MaterialOptimizer, "consolidate_micro_materials"),
+        patch.object(lg_mod.NormalManager, "reproject_custom_split_normals"),
+    ):
+        ok2, _ = generate_all_lods(
+            ctx,
+            props_flagged,
+            [lod0_obj],
+            base_name="Hangar",
+            blend_data=bdata,
+            impostor_callback=_fake_flagged_impostor_cb,
+        )
+        assert ok2 is True
+        assert bdata.collections.get("Hangar_LOD2") is not None
+        assert bdata.collections.get("Hangar_LOD3") is None
