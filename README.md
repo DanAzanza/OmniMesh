@@ -58,8 +58,8 @@ graph LR
 
 ### 3. 📐 LODs (Smart Sizing, Cards & Live Preview)
 * **Screen-Space LOD Generation**: Instead of guessing decimation percentages, set a **Visual Stability** target and let OmniMesh calculate triangle reduction per distance tier while preserving custom split normals, UV seams, and rigged bone weights.
-* **Interactive LOD Cards**: Review triangle counts, material slots, and sync status (`Source`, `Planned`, `Baked`, `Out of Sync`) per tier, with expandable sliders for fine-tuning.
-* **Live Testing Tools**: Inspect LOD transitions in real time using the 25 Hz **Live Simulator**, a **Distance (m)** scrubber, or a **Side-by-Side** viewport comparison.
+* **Interactive LOD Cards**: Review triangle counts, material slots, and tier status (`New` / `Existing`) at a glance—use **Simple** mode (Tris & Screen ratios) for quick setups or **Advanced** mode for per-tier sliders.
+* **Live Testing Tools**: Inspect LOD transitions in real time using the 10 Hz **Live Simulator** (with live distance and active LOD readout) or a **Side-by-Side** viewport comparison.
 
 ### 4. 📦 Export (1-Click Engine Packages)
 * **Microsoft Flight Simulator 2024**: Multi-model glTF 2.0 export, SDK-compliant `ModelInfo` XML with `<LOD minSize="...">`, and lossless `.cfg` sync.
@@ -99,7 +99,7 @@ You never have to manually select objects in the 3D Viewport before running an o
 3. **Automated Non-Destructive Output Collections**:
    - `{AssetName}_LOD1`, `{AssetName}_LOD2`, ... `{AssetName}_LODk`
    - `{AssetName}_Colliders` (convex physics hulls)
-   - `{AssetName}_LOD_Impostor` (octahedral / billboard impostor)
+   - `{AssetName}_LOD{n}` (sequential octahedral / billboard impostor tier)
 4. **Per-Asset State Caching & Badged Dropdown**:
    - Switching between models in the Asset dropdown saves and restores tuned screen sizes and triangle budgets automatically.
    - Dropdown options are clearly badged: `[Base / Exterior]`, `[Cockpit / Interior]`, `[Variant: Floats]`.
@@ -156,7 +156,7 @@ Clone or copy this repository into your Blender user extensions directory:
 2. **Open OmniMesh**: Press `N` in the 3D Viewport, open the **OmniMesh** tab, and choose your asset from the dropdown.
 3. **Tab 1 — Import (Optional)**: Click **Import Model** to load an existing engine project, or **Import PBR Textures** to wire up a texture folder automatically.
 4. **Tab 2 — Modify**: Run **Clean Mesh** and **Clean Materials**, create **Colliders** or an **Impostor**, slice large assets with **Partition & Chunk LOD0**, or add markers and helpers in the **Vehicle & Asset Configurator**.
-5. **Tab 3 — LODs**: Pick a preset, adjust **Visual Stability** or per-tier cards, and click **Generate All LODs**—then verify results with **Live Simulator**, **Distance (m)**, or **Side-by-Side**.
+5. **Tab 3 — LODs**: Pick a preset, adjust **Visual Stability** or per-tier cards, and click **Generate All LODs**—then verify results with **Live Simulator** or **Side-by-Side**.
 6. **Tab 4 — Export**: Select your target engine (*MSFS 2024*, *Unity 6*, or *Unreal Engine 5*), pick an output folder, and click **Export**.
 
 ---
