@@ -18,7 +18,6 @@ from .lod_setup import (
     cleanup_shared_reference_mesh,
     clone_mesh_object,
     compute_scene_camera_fov_and_bounds,
-    is_tier_in_sync,
     mark_lod_metadata,
     remove_existing_tier_object,
     resolve_source_collection_and_pivot,
@@ -538,8 +537,6 @@ def _dispatch_cloned_tier(
     tier.actual_triangles = tris
     tier.mat_slots_count = mats
     tier.generated_obj = gen_objs[0] if gen_objs else None
-    tier.last_baked_target_pct = tier.target_tris_pct
-    tier.last_baked_screen_pct = tier.screen_size_pct
     tier.state = "BAKED"
     return shared_ref_merged_obj, gen_objs
 
@@ -550,7 +547,6 @@ def generate_all_lods(
     mesh_objs: list[bpy.types.Object],
     armature_obj: bpy.types.Object | None = None,
     base_name: str = "",
-    only_out_of_sync: bool = False,
     *,
     blend_data: BlendData,
     impostor_callback: Callable[[bpy.types.Context], object] | None = None,
@@ -564,8 +560,7 @@ def generate_all_lods(
     if not props:
         return False, "LOD tool settings not provided."
 
-    if not only_out_of_sync:
-        props.last_culled_slender_count = 0
+    props.last_culled_slender_count = 0
 
     orig_pose_pos = None
     arm_data = cast("bpy.types.Armature | None", armature_obj.data if armature_obj else None)
@@ -596,7 +591,6 @@ def generate_all_lods(
                 )
             )
 
-        updated_tier_count = 0
         total_steps = max(1, len(lods_list))
         prev_tier_meshes: list[bpy.types.Object] = list(mesh_objs)
         prev_tier_pivot: bpy.types.Object | None = root_pivot
@@ -616,16 +610,6 @@ def generate_all_lods(
                     continue
 
                 tier_coll = all_tier_collections[i]
-                if only_out_of_sync and is_tier_in_sync(tier, tier_coll):
-                    if tier_coll is not None and tier_coll.objects is not None:
-                        existing_meshes = [o for o in tier_coll.objects if o.type == "MESH"]
-                        if existing_meshes:
-                            prev_tier_meshes = existing_meshes
-                            skipped_pivot, _, _, _ = PivotPreservationEngine.identify_pivots_and_sockets(tier_coll)
-                            prev_tier_pivot = skipped_pivot or root_pivot
-                    continue
-
-                updated_tier_count += 1
                 if tier_coll is not None and tier_coll != src_coll:
                     protected_objs = tuple(
                         o for o in (*mesh_objs, *prev_tier_meshes, armature_obj, root_pivot) if o is not None
@@ -676,11 +660,7 @@ def generate_all_lods(
             progress_callback(total_steps, total_steps)
 
         update_lod_summary_metrics(props, lods_list)
-        msg = (
-            f"Successfully updated {updated_tier_count} out-of-sync LOD tier(s) for '{base_name}'"
-            if only_out_of_sync
-            else f"Successfully generated {len(lods_list)} Sibling LOD Collections for '{base_name}'"
-        )
+        msg = f"Successfully generated {len(lods_list)} Sibling LOD Collections for '{base_name}'"
 
         if bool(props.enable_impostor_lod) and impostor_callback is not None:
             try:

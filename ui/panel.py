@@ -256,7 +256,7 @@ def _draw_lod_card(
     total_tiers: int,
     *,
     simple_mode: bool = False,
-) -> bool:
+) -> None:
     card = box_lod.box()
     card.use_property_split = False
 
@@ -274,20 +274,6 @@ def _draw_lod_card(
     else:
         mat_count = base_mats
     mat_suffix = f"  •  {mat_count} mat" if mat_count == 1 else f"  •  {mat_count} mats"
-
-    is_out_of_sync = False
-    last_target = getattr(tier, "last_baked_target_pct", -1.0)
-    raw_last_screen = getattr(tier, "last_baked_screen_pct", -1.0)
-    last_screen = (
-        float(raw_last_screen)
-        if isinstance(raw_last_screen, (int, float)) and not isinstance(raw_last_screen, bool)
-        else -1.0
-    )
-    if idx > 0 and (
-        (last_target > 0.0 and abs(tier.target_tris_pct - last_target) > 0.01)
-        or (last_screen > 0.0 and abs(tier.screen_size_pct - last_screen) > 0.01)
-    ):
-        is_out_of_sync = True
 
     if getattr(tier, "is_impostor", False):
         row_hdr.label(text=f"{tier_name} (Impostor){mat_suffix}", icon="IMAGE_DATA")
@@ -315,8 +301,6 @@ def _draw_lod_card(
         else:
             card.row().prop(tier, "target_tris_pct", text=f"Tris (~{target_calc:,})", slider=True)
             card.row().prop(tier, "screen_size_pct", text=f"Screen{dist_text}", slider=True)
-
-    return is_out_of_sync
 
 
 def _draw_tab_lods(layout: Any, context: Any, props: Any) -> None:
@@ -362,14 +346,13 @@ def _draw_tab_lods(layout: Any, context: Any, props: Any) -> None:
     base_mats = _calculate_base_materials(context, props, active_obj)
 
     box_lod.separator(factor=0.6)
-    has_out_of_sync = False
     if props.lods:
         lod0_actual = props.lods[0].actual_tris
         effective_base_tris = (
             int(lod0_actual) if isinstance(lod0_actual, (int, float)) and lod0_actual > 0 else base_tris
         )
         for idx, tier in enumerate(props.lods):
-            if _draw_lod_card(
+            _draw_lod_card(
                 box_lod,
                 tier,
                 idx,
@@ -377,8 +360,7 @@ def _draw_tab_lods(layout: Any, context: Any, props: Any) -> None:
                 base_mats,
                 len(props.lods),
                 simple_mode=is_simple_mode,
-            ):
-                has_out_of_sync = True
+            )
 
         box_lod.separator(factor=0.6)
         row_add = box_lod.row(align=True)
@@ -395,10 +377,7 @@ def _draw_tab_lods(layout: Any, context: Any, props: Any) -> None:
     row_act = box_lod.row(align=True)
     row_act.use_property_split = False
     row_act.scale_y = 1.35
-    action_text = "Update Out-of-Sync LODs" if has_out_of_sync else "Generate All LODs"
-    op_gen = row_act.operator("omnimesh.generate_all", text=action_text, icon="GEOMETRY_NODES")
-    if op_gen is not None:
-        op_gen.only_out_of_sync = has_out_of_sync
+    row_act.operator("omnimesh.generate_all", text="Generate All LODs", icon="GEOMETRY_NODES")
 
     # Interactive Simulation & Testing Section
     layout.separator(factor=0.6)

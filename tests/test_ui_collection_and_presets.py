@@ -43,7 +43,7 @@ def test_collection_first_tier_projection_and_reset():
         tier = MagicMock(name=f"LOD{len(created_tiers)}")
         tier.target_tris_pct = 100.0 if not created_tiers else 50.0
         tier.screen_size_pct = 100.0 if not created_tiers else 50.0
-        tier.actual_tris, tier.state, tier.last_baked_target_pct = 0, "PLANNED", -1.0
+        tier.actual_tris, tier.state = 0, "PLANNED"
         created_tiers.append(tier)
         return tier
 
@@ -368,14 +368,15 @@ def test_msfs_panel_removed():
     assert len(subpanel_names) == 0
 
 
-def test_lods_compact_card_show_details(monkeypatch):
-    """Verify that OMNIMESH_PT_main (LODS tab) renders compact cards (sliders hidden) when show_details is False and renders sliders when True."""
+def test_lods_cards_always_expanded_without_show_details(monkeypatch):
+    """Verify that OMNIMESH_PT_main (LODS tab) renders tier sliders cleanly without show_details."""
     from ui.panel import OMNIMESH_PT_main
     from ui.properties.lod_properties import LODLevelItem, LODTierItem
 
     monkeypatch.setattr("ui.panel.bpy", MagicMock())
 
     assert LODTierItem is LODLevelItem
+    assert not hasattr(LODLevelItem, "show_details")
 
     tier0 = MagicMock()
     tier0.name = "LOD0"
@@ -385,9 +386,7 @@ def test_lods_compact_card_show_details(monkeypatch):
     tier0.distance_m = 0.0
     tier0.is_impostor = False
     tier0.is_soloed = False
-    tier0.show_details = False
     tier0.state = "SOURCE"
-    tier0.last_baked_target_pct = 100.0
 
     tier1 = MagicMock()
     tier1.name = "LOD1"
@@ -397,9 +396,7 @@ def test_lods_compact_card_show_details(monkeypatch):
     tier1.distance_m = 12.0
     tier1.is_impostor = False
     tier1.is_soloed = False
-    tier1.show_details = False
     tier1.state = "BAKED"
-    tier1.last_baked_target_pct = 50.0
 
     mock_layout = MagicMock()
     mock_box = MagicMock()
@@ -417,6 +414,7 @@ def test_lods_compact_card_show_details(monkeypatch):
     ctx.scene.lod_tool.lods = [tier0, tier1]
     ctx.scene.lod_tool.base_triangles = 10000
     ctx.scene.lod_tool.lod_preset = "standard_4tier"
+    ctx.scene.lod_tool.lod_ui_mode = "ADVANCED"
     ctx.scene.lod_tool.tau_sse = 2.0
     ctx.scene.lod_tool.active_asset = ""
     ctx.scene.lod_tool.is_simulator_running = False
@@ -426,18 +424,7 @@ def test_lods_compact_card_show_details(monkeypatch):
 
     panel = OMNIMESH_PT_main()
 
-    # Cards are always expanded: sliders are rendered and no collapse toggle is shown even when show_details is False
     cast(Any, panel).layout = mock_layout
-    panel.draw(ctx)
-
-    prop_names_called = [call.args[1] for call in mock_row.prop.call_args_list if len(call.args) > 1]
-    assert "show_details" not in prop_names_called
-    assert "target_tris_pct" in prop_names_called
-    assert "screen_size_pct" in prop_names_called
-
-    # Also verify sliders remain visible when show_details is True
-    tier1.show_details = True
-    mock_row.reset_mock()
     panel.draw(ctx)
 
     prop_names_called = [call.args[1] for call in mock_row.prop.call_args_list if len(call.args) > 1]
@@ -617,10 +604,7 @@ def test_callbacks_asset_lod_state_cache_and_boundaries(monkeypatch):
         target_tris=5000,
         triangle_target=5000,
         is_impostor=False,
-        last_baked_target_pct=100.0,
-        last_baked_screen_pct=100.0,
         state="SOURCE",
-        show_details=False,
     )
     tier0.name = "LOD0"
     tier1 = MagicMock(
@@ -631,10 +615,7 @@ def test_callbacks_asset_lod_state_cache_and_boundaries(monkeypatch):
         target_tris=1850,
         triangle_target=1850,
         is_impostor=False,
-        last_baked_target_pct=37.0,
-        last_baked_screen_pct=42.5,
         state="BAKED",
-        show_details=True,
     )
     tier1.name = "LOD1"
 
@@ -651,7 +632,7 @@ def test_callbacks_asset_lod_state_cache_and_boundaries(monkeypatch):
     cb.serialize_asset_lod_state(props, "Cessna_172")
     assert "Cessna_172" in cb._ASSET_LOD_STATE_CACHE
     assert cb._ASSET_LOD_STATE_CACHE["Cessna_172"][1]["target_tris_pct"] == 37.0
-    assert cb._ASSET_LOD_STATE_CACHE["Cessna_172"][1]["show_details"] is True
+    assert "show_details" not in cb._ASSET_LOD_STATE_CACHE["Cessna_172"][1]
 
     # Switching active asset serializes previous asset and projects new asset
     proj_mock = MagicMock()

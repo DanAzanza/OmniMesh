@@ -634,7 +634,7 @@ def test_lods_ui_reordering_materials_and_side_by_side(monkeypatch):
     mock_box.box.return_value = mock_card
     mock_card.row.return_value = mock_row
 
-    tier0 = MagicMock(name="LOD0", actual_tris=1000, mat_slots_count=3, is_impostor=False, show_details=False)
+    tier0 = MagicMock(name="LOD0", actual_tris=1000, mat_slots_count=3, is_impostor=False)
     panel_mod._draw_lod_card(mock_box, tier0, 0, 1000, 3, 2)
     assert not any(c.args and "omnimesh.solo_tier" in str(c.args[0]) for c in mock_row.operator.call_args_list)
     assert any(c.kwargs.get("text", "").endswith("3 mats") for c in mock_row.label.call_args_list)

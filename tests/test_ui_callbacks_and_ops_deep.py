@@ -143,10 +143,7 @@ def test_callbacks_asset_state_and_tiers_deep() -> None:
     t0.target_tris = 1000
     t0.triangle_target = 1000
     t0.is_impostor = False
-    t0.last_baked_target_pct = 100.0
-    t0.last_baked_screen_pct = 100.0
     t0.state = "SOURCE"
-    t0.show_details = False
 
     props.lods = FakeLodsCollection([t0])
 
@@ -269,7 +266,6 @@ def test_lod_ops_deep() -> None:
 
         # 3. Generate all LODs
         op_gen = MagicMock()
-        op_gen.only_out_of_sync = False
         with (
             patch.object(lod_ops, "get_asset_base_meshes", return_value=[mesh_obj]),
             patch.object(lod_ops, "generate_all_lods", return_value=(True, "Generated 2 LODs")),

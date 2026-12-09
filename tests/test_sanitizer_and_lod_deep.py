@@ -356,8 +356,6 @@ class FakeTier:
     screen_size_pct: float = 50.0
     target_tris_pct: float = 50.0
     distance_m: float = 15.0
-    last_baked_target_pct: float = 0.0
-    last_baked_screen_pct: float = 0.0
     actual_tris: int = 0
     actual_triangles: int = 0
     mat_slots_count: int = 0
@@ -395,7 +393,7 @@ class FakeLODProps(_MockBase):
 
 
 def test_generate_all_lods_guards_and_full_pipeline() -> None:
-    """Verify generate_all_lods boundary guards, merged/unmerged tiers, and out-of-sync filtering."""
+    """Verify generate_all_lods boundary guards, merged/unmerged tiers, and full deterministic pipeline."""
     bdata = MagicMock()
     ctx = MagicMock()
     props = FakeLODProps()
@@ -512,11 +510,10 @@ def test_generate_all_lods_guards_and_full_pipeline() -> None:
                 [mesh_obj1],
                 armature_obj=arm_obj,
                 base_name="Hero",
-                only_out_of_sync=True,
                 blend_data=bdata,
             )
             assert ok2 is True
-            assert "out-of-sync" in msg2
+            assert "Successfully generated 3 Sibling LOD Collections" in msg2
 
 
 def test_create_shared_ref_merged_raises_decimation_error() -> None:

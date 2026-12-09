@@ -6,7 +6,6 @@ Maintains data structures for LOD level items and template preset tier definitio
 
 import copy
 import logging
-import time
 from typing import TYPE_CHECKING, Any
 
 from .guards import PresetSyncGuard, StateRestorationGuard
@@ -72,50 +71,6 @@ else:
 
 logger = logging.getLogger(__name__)
 
-_AUTO_REGEN_DELAY_S = 0.4
-_auto_regen_deadline: float = 0.0
-
-
-def _auto_regen_timer_callback() -> float | None:
-    """Debounced timer callback that regenerates out-of-sync LOD tiers."""
-    remaining = _auto_regen_deadline - time.monotonic()
-    if remaining > 0.01:
-        return remaining
-    if not bpy or PresetSyncGuard.is_locked() or StateRestorationGuard.is_locked():
-        return None
-    om_ops = getattr(getattr(bpy, "ops", None), "omnimesh", None)
-    if om_ops and hasattr(om_ops, "generate_all"):
-        try:
-            if om_ops.generate_all.poll():
-                om_ops.generate_all("EXEC_DEFAULT", only_out_of_sync=True)
-        except (RuntimeError, AttributeError) as exc:
-            logger.debug("Debounced auto-regeneration skipped: %s", exc)
-    return None
-
-
-def _schedule_auto_regen_out_of_sync(delay: float = _AUTO_REGEN_DELAY_S) -> None:
-    """Schedule or reset the debounce timer for out-of-sync LOD regeneration."""
-    global _auto_regen_deadline
-    _auto_regen_deadline = time.monotonic() + delay
-    timers = getattr(getattr(bpy, "app", None), "timers", None) if bpy else None
-    if timers and not timers.is_registered(_auto_regen_timer_callback):
-        timers.register(_auto_regen_timer_callback, first_interval=delay)
-
-
-def _maybe_schedule_tier_auto_regen(tier: Any) -> None:
-    """Trigger debounced auto-regeneration when a previously baked tier goes out of sync."""
-    if PresetSyncGuard.is_locked() or StateRestorationGuard.is_locked():
-        return
-    last_target = getattr(tier, "last_baked_target_pct", -1.0)
-    cur_target = getattr(tier, "target_tris_pct", -1.0)
-    if (
-        isinstance(last_target, (int, float))
-        and isinstance(cur_target, (int, float))
-        and last_target > 0.0
-        and abs(cur_target - last_target) > 0.01
-    ):
-        _schedule_auto_regen_out_of_sync()
-
 
 def on_tier_target_pct_updated(self: Any, context: Any) -> None:
     """Synchronizes target_tris when target_tris_pct is modified."""
@@ -127,7 +82,6 @@ def on_tier_target_pct_updated(self: Any, context: Any) -> None:
         if self.target_tris != val:
             self["target_tris"] = val
             self["triangle_target"] = val
-    _maybe_schedule_tier_auto_regen(self)
 
 
 def on_tier_target_tris_updated(self: Any, context: Any) -> None:
@@ -140,7 +94,6 @@ def on_tier_target_tris_updated(self: Any, context: Any) -> None:
         clamped = max(0.01, min(100.0, pct))
         if abs(self.target_tris_pct - clamped) > 0.05:
             self["target_tris_pct"] = clamped
-    _maybe_schedule_tier_auto_regen(self)
 
 
 class LODLevelItem(PropertyGroup):
@@ -191,30 +144,14 @@ class LODLevelItem(PropertyGroup):
         default=False,
         description="Whether this tier is an impostor billboard representation",
     )
-    show_details: BoolProperty(
-        name="Show Details",
-        default=False,
-        description="Show or hide tuning sliders for this LOD tier",
-    )
     state: EnumProperty(
         name="State",
         items=[
             ("SOURCE", "Source", "Original base mesh source geometry"),
-            ("BAKED", "Baked", "Existing in scene and synchronized with configured parameters"),
+            ("BAKED", "Baked", "Existing in scene"),
             ("PLANNED", "Planned", "Projected tier not yet generated in the scene"),
-            ("OUT_OF_SYNC", "Out of Sync", "Existing tier modified since last bake"),
         ],
         default="PLANNED",
-    )
-    last_baked_target_pct: FloatProperty(
-        name="Last Baked Target %",
-        default=-1.0,
-        precision=2,
-    )
-    last_baked_screen_pct: FloatProperty(
-        name="Last Baked Screen %",
-        default=-1.0,
-        precision=2,
     )
     generated_obj: PointerProperty(name="Mesh Object", type=bpy.types.Object if bpy else None)
 

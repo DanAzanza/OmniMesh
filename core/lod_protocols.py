@@ -17,8 +17,6 @@ class LODTierProtocol(Protocol):
     screen_size_pct: float
     target_tris_pct: float
     distance_m: float
-    last_baked_target_pct: float
-    last_baked_screen_pct: float
     actual_tris: int
     actual_triangles: int
     mat_slots_count: int

@@ -32,8 +32,6 @@ class _TierDouble:
     screen_size_pct: float = 50.0
     target_tris_pct: float = 50.0
     distance_m: float = 15.0
-    last_baked_target_pct: float = 0.0
-    last_baked_screen_pct: float = 0.0
     actual_tris: int = 0
     actual_triangles: int = 0
     mat_slots_count: int = 0
@@ -239,30 +237,22 @@ def test_conditional_qem_skips_within_budget_and_adjusts_ratio() -> None:
         assert m_qem_b.call_args.kwargs["delimit"] == {"UV", "MATERIAL"}
 
 
-def test_is_tier_in_sync_and_selective_out_of_sync_edit() -> None:
-    """Verify screen_size_pct invalidates sync and editing LOD1 leaves in-sync LOD2 untouched."""
-    tier_synced = _TierDouble(
-        screen_size_pct=50.0,
-        target_tris_pct=40.0,
-        last_baked_target_pct=40.0,
-        last_baked_screen_pct=50.0,
-    )
-    coll_nonempty = MagicMock()
-    coll_nonempty.objects = [MagicMock(type="MESH")]
-    assert lod_setup_mod.is_tier_in_sync(tier_synced, coll_nonempty) is True
-
-    tier_synced.screen_size_pct = 35.0
-    assert lod_setup_mod.is_tier_in_sync(tier_synced, coll_nonempty) is False
+def test_generate_all_lods_always_regenerates_all_tiers_deterministically() -> None:
+    """Verify is_tier_in_sync is removed and editing LOD1 regenerates all cascading tiers deterministically."""
+    assert not hasattr(lod_setup_mod, "is_tier_in_sync")
 
     bdata = MagicMock()
     ctx = _make_scene_ctx()
     lod0_obj = _make_mesh_obj_mock("Crate", 80)
     lod1_obj = _make_mesh_obj_mock("Crate_LOD1", 40)
-    lod0_obj.copy.return_value = lod1_obj
-    lod0_obj.data.copy.return_value = lod1_obj.data
+    lod2_obj = _make_mesh_obj_mock("Crate_LOD2", 20)
+    lod0_obj.copy.side_effect = [lod1_obj, lod2_obj]
+    lod1_obj.copy.return_value = lod2_obj
+    lod0_obj.data.copy.side_effect = [lod1_obj.data, lod2_obj.data]
+    lod1_obj.data.copy.return_value = lod2_obj.data
 
-    t1 = _TierDouble(50.0, 45.0, last_baked_target_pct=50.0, last_baked_screen_pct=50.0, state="BAKED")
-    t2 = _TierDouble(25.0, 25.0, last_baked_target_pct=25.0, last_baked_screen_pct=25.0, state="BAKED")
+    t1 = _TierDouble(50.0, 45.0, state="BAKED")
+    t2 = _TierDouble(25.0, 25.0, state="BAKED")
     props = _LODPropsDouble(lods=[_TierDouble(100.0, 100.0), t1, t2])
 
     class _CollObjs(list[Any]):
@@ -272,7 +262,7 @@ def test_is_tier_in_sync_and_selective_out_of_sync_edit() -> None:
     coll1 = MagicMock()
     coll1.objects = _CollObjs([lod1_obj])
     coll2 = MagicMock()
-    coll2.objects = _CollObjs([MagicMock(type="MESH")])
+    coll2.objects = _CollObjs([lod2_obj])
 
     fake_bmesh_mod = MagicMock()
     fake_bmesh_mod.new.return_value = MagicMock()
@@ -287,7 +277,9 @@ def test_is_tier_in_sync_and_selective_out_of_sync_edit() -> None:
             return_value=(MagicMock(), MagicMock()),
         ),
         patch.object(lg_mod.CollectionCloneDAG, "get_or_create_sibling_collection", side_effect=[coll1, coll2]),
-        patch.object(lg_mod.CollectionCloneDAG, "clone_collection_hierarchy", return_value={"pivot": MagicMock()}),
+        patch.object(
+            lg_mod.CollectionCloneDAG, "clone_collection_hierarchy", return_value={"pivot": MagicMock()}
+        ) as mock_clone,
         patch.object(lg_mod.MeshSanitizer, "sanitize_mesh_full"),
         patch.object(lg_mod.SlenderFeatureCuller, "cull_slender_features", return_value={"culled_islands": 0}),
         patch.object(lg_mod.HardenedOcclusionCuller, "cull_interior_faces"),
@@ -295,9 +287,10 @@ def test_is_tier_in_sync_and_selective_out_of_sync_edit() -> None:
         patch.object(lg_mod.MaterialOptimizer, "consolidate_micro_materials"),
         patch.object(lg_mod.NormalManager, "reproject_custom_split_normals"),
     ):
-        ok, msg = generate_all_lods(ctx, props, [lod0_obj], base_name="Crate", only_out_of_sync=True, blend_data=bdata)
+        ok, msg = generate_all_lods(ctx, props, [lod0_obj], base_name="Crate", blend_data=bdata)
         assert ok is True
-        assert "1 out-of-sync" in msg
+        assert "Successfully generated 3 Sibling LOD Collections" in msg
+        assert mock_clone.call_count == 2
 
 
 def test_draw_lod_card_clean_header_and_no_duplicate_pct(monkeypatch: Any) -> None:
@@ -315,12 +308,9 @@ def test_draw_lod_card_clean_header_and_no_duplicate_pct(monkeypatch: Any) -> No
         actual_tris=420,
         mat_slots_count=2,
         is_impostor=False,
-        show_details=True,
         target_tris_pct=50.0,
         screen_size_pct=40.0,
         distance_m=12.5,
-        last_baked_target_pct=50.0,
-        last_baked_screen_pct=40.0,
     )
     tier1.name = "LOD1"
     panel_mod._draw_lod_card(mock_box, tier1, 1, 1000, 3, 2)
@@ -418,8 +408,6 @@ def test_simple_ratios_and_clean_panel_ui_labels(monkeypatch: Any) -> None:
         target_tris_pct=25.0,
         screen_size_pct=50.0,
         distance_m=10.0,
-        last_baked_target_pct=-1.0,
-        last_baked_screen_pct=-1.0,
     )
     tier_new.name = "LOD1"
     panel_mod._draw_lod_card(mock_box, tier_new, 1, 1000, 2, 2, simple_mode=True)

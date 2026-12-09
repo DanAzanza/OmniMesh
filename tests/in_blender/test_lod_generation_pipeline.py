@@ -239,8 +239,6 @@ class TestLODGenerationPipeline(unittest.TestCase):
                     screen_size_pct=100.0,
                     target_tris_pct=100.0,
                     distance_m=1.0,
-                    last_baked_target_pct=-1.0,
-                    last_baked_screen_pct=-1.0,
                     actual_tris=0,
                     actual_triangles=0,
                     mat_slots_count=0,
@@ -252,8 +250,6 @@ class TestLODGenerationPipeline(unittest.TestCase):
                     screen_size_pct=65.0,
                     target_tris_pct=0.0,
                     distance_m=3.0,
-                    last_baked_target_pct=-1.0,
-                    last_baked_screen_pct=-1.0,
                     actual_tris=0,
                     actual_triangles=0,
                     mat_slots_count=0,
@@ -413,16 +409,15 @@ class TestLODGenerationPipeline(unittest.TestCase):
             self.assertLess(lod1_tris, props.lods[0].actual_tris)
             self.assertLessEqual(lod2_tris, lod1_tris)
 
-            # Edit only LOD1 and run only_out_of_sync=True: must succeed cleanly without touching LOD2
-            lod2_tris_before = lod2_tris
+            # Edit LOD1 and regenerate: all cascading tiers must rebuild deterministically with no inversion
             props.lods[1].target_tris_pct = max(5.0, float(props.lods[1].target_tris_pct) * 0.5)
-            self.assertEqual(ops.generate_all(only_out_of_sync=True), {"FINISHED"})
+            self.assertEqual(ops.generate_all(), {"FINISHED"})
             lod1_obj_after = next(o for o in list(cast(Any, lod1_coll.objects)) if o.type == "MESH")
             lod2_obj_after = next(o for o in list(cast(Any, lod2_coll.objects)) if o.type == "MESH")
             lod1_tris_after = sum(max(0, len(p.vertices) - 2) for p in cast(Any, lod1_obj_after.data).polygons)
             lod2_tris_after = sum(max(0, len(p.vertices) - 2) for p in cast(Any, lod2_obj_after.data).polygons)
             self.assertLess(lod1_tris_after, lod1_tris)
-            self.assertEqual(lod2_tris_after, lod2_tris_before)
+            self.assertLessEqual(lod2_tris_after, lod1_tris_after)
 
 
 if __name__ == "__main__":

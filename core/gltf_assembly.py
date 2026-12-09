@@ -42,7 +42,6 @@ class GLTFLODItemProtocol(Protocol):
     generated_obj: bpy.types.Object | None
     actual_tris: int
     actual_triangles: int
-    last_baked_screen_pct: float
     state: str
 
 
@@ -429,7 +428,6 @@ def bind_manifest_to_omnimesh(
             tier_tris = sum(count_mesh_triangles(m) for m in tier_meshes if m.type == "MESH")
             item.actual_tris = tier_tris
             item.actual_triangles = tier_tris
-            item.last_baked_screen_pct = screen_pct
             item.state = "SOURCE" if i == 0 else "BAKED"
         else:
             item.state = "PLANNED"

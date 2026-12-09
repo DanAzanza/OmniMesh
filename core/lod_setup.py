@@ -86,18 +86,6 @@ def compute_scene_camera_fov_and_bounds(
     return radius, fov_v
 
 
-def is_tier_in_sync(tier: LODTierProtocol, tier_coll: bpy.types.Collection | None) -> bool:
-    """Returns True if an existing baked LOD tier collection still matches target_tris_pct and screen_size_pct."""
-    last_target = float(tier.last_baked_target_pct)
-    has_mesh_in_scene = bool(tier_coll and tier_coll.objects)
-    if not (has_mesh_in_scene and last_target > 0.0 and abs(tier.target_tris_pct - last_target) <= 0.01):
-        return False
-    last_screen = float(tier.last_baked_screen_pct)
-    if last_screen > 0.0 and abs(tier.screen_size_pct - last_screen) > 0.01:
-        return False
-    return True
-
-
 def update_lod_summary_metrics(
     props: LODSettingsProtocol | None,
     lods_list: list[LODTierProtocol],

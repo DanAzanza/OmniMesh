@@ -146,16 +146,6 @@ class LOD_OT_generate_all(Operator):
     bl_description = "Generate all configured LOD tier collections with QEM simplification and normal reprojection"
     bl_options = {"REGISTER", "UNDO"}
 
-    only_out_of_sync: (
-        bpy.props.BoolProperty(
-            name="Only Out of Sync",
-            default=False,
-            description="When enabled, skips already baked and synchronized tiers, regenerating only out-of-sync or planned tiers",
-        )
-        if bpy
-        else False
-    )
-
     @classmethod
     def poll(cls, context: Any) -> bool:
         props, _, _ = resolve_lod_context(context)
@@ -209,7 +199,6 @@ class LOD_OT_generate_all(Operator):
                 mesh_objs=mesh_objs,
                 armature_obj=armature_obj,
                 base_name=base_name,
-                only_out_of_sync=bool(self.only_out_of_sync),
                 blend_data=bdata,
                 impostor_callback=lambda _ctx: cast("Any", bpy.ops).omnimesh.generate_impostor(use_lod_settings=True),
                 progress_callback=(

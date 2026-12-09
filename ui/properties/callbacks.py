@@ -281,10 +281,7 @@ _SERIALIZED_TIER_DEFAULTS: tuple[tuple[str, Any], ...] = (
     ("target_tris", 1000),
     ("triangle_target", 1000),
     ("is_impostor", False),
-    ("last_baked_target_pct", -1.0),
-    ("last_baked_screen_pct", -1.0),
     ("state", "PLANNED"),
-    ("show_details", False),
 )
 
 
@@ -411,7 +408,6 @@ def project_preset_tiers(props: Any, context: Any = None, asset_name: str = "", 
         item.triangle_target = item.target_tris
         item.is_soloed = False
         item.is_impostor = bool(t_def.get("is_impostor", False))
-        item.show_details = bool(t_def.get("show_details", False))
 
         s_frac = s_pct / 100.0
         dist = compute_distance_from_screen_size(radius, s_frac, fov_v)
@@ -422,8 +418,6 @@ def project_preset_tiers(props: Any, context: Any = None, asset_name: str = "", 
             item.state = "SOURCE"
             item.actual_tris = base_tris
             item.actual_triangles = base_tris
-            item.last_baked_target_pct = 100.0
-            item.last_baked_screen_pct = 100.0
             if base_meshes:
                 item.generated_obj = base_meshes[0]
         else:
@@ -431,25 +425,12 @@ def project_preset_tiers(props: Any, context: Any = None, asset_name: str = "", 
             if exist_info and exist_info.get("meshes"):
                 item.actual_tris = exist_info.get("actual_tris", 0)
                 item.actual_triangles = item.actual_tris
-                cached_last = float(t_def.get("last_baked_target_pct", -1.0)) if cached_tiers else -1.0
-                if cached_last > 0.0:
-                    item.last_baked_target_pct = cached_last
-                    item.last_baked_screen_pct = float(t_def.get("last_baked_screen_pct", s_pct))
-                    if abs(t_pct - cached_last) > 0.01:
-                        item.state = "OUT_OF_SYNC"
-                    else:
-                        item.state = "BAKED"
-                else:
-                    item.last_baked_target_pct = t_pct
-                    item.last_baked_screen_pct = s_pct
-                    item.state = "BAKED"
+                item.state = "BAKED"
                 item.generated_obj = exist_info["meshes"][0]
             else:
                 item.state = "PLANNED"
                 item.actual_tris = 0
                 item.actual_triangles = 0
-                item.last_baked_target_pct = -1.0
-                item.last_baked_screen_pct = -1.0
 
     props.active_lod_index = 0
 

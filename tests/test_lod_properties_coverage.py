@@ -290,12 +290,14 @@ def test_sync_preset_tiers_to_preset():
     assert saved_data["data"]["impostor"]["mode"] == "ORTHO_3_AXES"
 
 
-def test_auto_regen_out_of_sync_debounced(monkeypatch):
-    """Verify debounced auto-regeneration scheduling, guard suppression, and timer execution."""
+def test_tier_target_updates_sync_without_auto_regen_timer(monkeypatch):
+    """Verify modifying target_tris_pct or target_tris syncs fields without registering any timer."""
     import ui.properties.lod_properties as lod_props_mod
 
+    assert not hasattr(lod_props_mod, "_auto_regen_timer_callback")
+    assert not hasattr(lod_props_mod, "_schedule_auto_regen_out_of_sync")
+
     mock_bpy = MagicMock()
-    mock_bpy.app.timers.is_registered.return_value = False
     monkeypatch.setattr(lod_props_mod, "bpy", mock_bpy)
 
     mock_context = MagicMock()
@@ -303,48 +305,21 @@ def test_auto_regen_out_of_sync_debounced(monkeypatch):
     mock_props.base_triangles = 10000
     mock_context.scene.lod_tool = mock_props
 
-    def _make_tier(target_pct: float, last_baked_pct: float) -> MagicMock:
-        t = MagicMock()
-        t.target_tris_pct = target_pct
-        t.last_baked_target_pct = last_baked_pct
-        t.target_tris = 0
-        t.__setitem__ = MagicMock()
-        return t
+    tier = MagicMock()
+    tier.target_tris_pct = 35.0
+    tier.target_tris = 0
+    assigned: dict[str, Any] = {}
+    tier.__setitem__ = lambda _self, k, v: assigned.__setitem__(k, v)
 
-    # 1. Negative: PLANNED tier (last_baked_target_pct == -1.0) must NOT schedule timer
-    planned_tier = _make_tier(50.0, -1.0)
-    on_tier_target_pct_updated(planned_tier, mock_context)
+    on_tier_target_pct_updated(tier, mock_context)
+    assert assigned["target_tris"] == 3500
+    assert assigned["triangle_target"] == 3500
     mock_bpy.app.timers.register.assert_not_called()
 
-    # 2. Negative: PresetSyncGuard / StateRestorationGuard suppress scheduling
-    baked_tier = _make_tier(30.0, 50.0)
-    with PresetSyncGuard():
-        on_tier_target_pct_updated(baked_tier, mock_context)
-        mock_bpy.app.timers.register.assert_not_called()
-
-    with StateRestorationGuard():
-        on_tier_target_pct_updated(baked_tier, mock_context)
-        mock_bpy.app.timers.register.assert_not_called()
-
-    # 3. Positive: Baked tier going out of sync registers timer once
-    on_tier_target_pct_updated(baked_tier, mock_context)
-    mock_bpy.app.timers.register.assert_called_once_with(
-        lod_props_mod._auto_regen_timer_callback,
-        first_interval=lod_props_mod._AUTO_REGEN_DELAY_S,
-    )
-
-    # 4. Timer callback before deadline returns remaining delay without invoking operator
-    monkeypatch.setattr(lod_props_mod, "_auto_regen_deadline", 1000.0)
-    monkeypatch.setattr(lod_props_mod.time, "monotonic", lambda: 999.8)
-    rem = lod_props_mod._auto_regen_timer_callback()
-    assert isinstance(rem, float) and rem > 0.1
-    mock_bpy.ops.omnimesh.generate_all.assert_not_called()
-
-    # 5. Timer callback past deadline invokes generate_all(only_out_of_sync=True) and returns None
-    monkeypatch.setattr(lod_props_mod.time, "monotonic", lambda: 1000.5)
-    mock_bpy.ops.omnimesh.generate_all.poll.return_value = True
-    assert lod_props_mod._auto_regen_timer_callback() is None
-    mock_bpy.ops.omnimesh.generate_all.assert_called_once_with("EXEC_DEFAULT", only_out_of_sync=True)
+    tier.target_tris = 2500
+    on_tier_target_tris_updated(tier, mock_context)
+    assert assigned["target_tris_pct"] == 25.0
+    mock_bpy.app.timers.register.assert_not_called()
 
 
 def test_generate_all_reports_wm_progress(monkeypatch):
@@ -382,7 +357,6 @@ def test_generate_all_reports_wm_progress(monkeypatch):
 
     monkeypatch.setattr(lod_ops_mod, "generate_all_lods", _fake_generate_success)
     op: Any = LOD_OT_generate_all()
-    op.only_out_of_sync = False
     assert op.execute(ctx) == {"FINISHED"}
     mock_wm.progress_begin.assert_called_once_with(0, 3)
     assert mock_wm.progress_update.call_count == 3
