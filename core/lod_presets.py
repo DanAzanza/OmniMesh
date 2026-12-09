@@ -172,10 +172,40 @@ class LODPresetManager(BasePresetManager):
         cull_pct = float(data.get("cull_screen_size_pct", 0.5))
         validated_cull_screen = max(0.01, min(10.0, cull_pct))
 
-        # Validate hierarchy consolidation
+        # Validate hierarchy consolidation & draw-call options
         consolidate_hier = bool(
             data.get("consolidate_hierarchy", data.get("hierarchy_mode") in {"MERGE_ALL", "MERGE_AT_TIER"})
         )
+        raw_hmode = str(data.get("hierarchy_mode", "MERGE_AT_TIER" if consolidate_hier else "PRESERVE")).strip().upper()
+        hierarchy_mode = "MERGE_AT_TIER" if raw_hmode in {"MERGE_AT_TIER", "MERGE_ALL"} else "PRESERVE"
+        try:
+            merge_start_tier = max(1, min(6, int(data.get("merge_start_tier", 3))))
+        except (TypeError, ValueError):
+            merge_start_tier = 3
+        preserve_slot_indexing = bool(data.get("preserve_slot_indexing", True))
+
+        # Validate Simple/Advanced UI mode & geometric step ratios
+        raw_ui_mode = str(data.get("ui_mode", "SIMPLE")).strip().upper()
+        ui_mode = raw_ui_mode if raw_ui_mode in {"SIMPLE", "ADVANCED"} else "SIMPLE"
+        try:
+            simple_tris_ratio = max(0.10, min(0.95, round(float(data.get("simple_tris_ratio", 0.50)), 4)))
+        except (TypeError, ValueError):
+            simple_tris_ratio = 0.50
+        try:
+            simple_screen_ratio = max(0.10, min(0.95, round(float(data.get("simple_screen_ratio", 0.50)), 4)))
+        except (TypeError, ValueError):
+            simple_screen_ratio = 0.50
+
+        # Validate rigging options
+        raw_rig = data.get("rigging")
+        rig_dict = raw_rig if isinstance(raw_rig, dict) else {}
+        raw_max_bones = str(rig_dict.get("max_bone_influences", "4")).strip()
+        max_bone_influences = raw_max_bones if raw_max_bones in {"4", "8"} else "4"
+        validated_rig = {
+            "max_bone_influences": max_bone_influences,
+            "enable_bone_pruning": bool(rig_dict.get("enable_bone_pruning", True)),
+            "purge_shape_keys": bool(rig_dict.get("purge_shape_keys", True)),
+        }
 
         # Validate tau_sse / tau_sse_pct (screen-height percentage)
         if "tau_sse_pct" in data:
@@ -197,12 +227,19 @@ class LODPresetManager(BasePresetManager):
         validated["impostor"] = validated_imp
         validated["culling"] = validated_cull
         validated["pinning"] = validated_pin
+        validated["rigging"] = validated_rig
         validated["schema_type"] = cls.SCHEMA_TYPE
         validated["version"] = max(3, int(data.get("version", 2)))
         validated["tau_sse"] = validated_tau
         validated["tau_sse_pct"] = validated_tau
         validated["cull_screen_size_pct"] = validated_cull_screen
         validated["consolidate_hierarchy"] = consolidate_hier
+        validated["hierarchy_mode"] = hierarchy_mode
+        validated["merge_start_tier"] = merge_start_tier
+        validated["preserve_slot_indexing"] = preserve_slot_indexing
+        validated["ui_mode"] = ui_mode
+        validated["simple_tris_ratio"] = simple_tris_ratio
+        validated["simple_screen_ratio"] = simple_screen_ratio
         return validated
 
     @classmethod
@@ -240,8 +277,17 @@ class LODPresetManager(BasePresetManager):
             u_dir = cls.get_user_dir()
             if u_dir.is_dir():
                 for p in sorted(u_dir.glob("*.json")):
-                    val = cls._load_preset_entry(p, is_builtin=False)
+                    raw_is_override = False
+                    try:
+                        with open(p, "r", encoding="utf-8") as fh:
+                            raw_data = json.load(fh)
+                        raw_is_override = isinstance(raw_data, dict) and bool(raw_data.get("_is_builtin_override"))
+                    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+                        raw_is_override = False
+                    val = cls._load_preset_entry(p, is_builtin=raw_is_override)
                     if val:
+                        if raw_is_override:
+                            val["_has_user_override"] = True
                         loaded[p.stem.lower()] = val
 
             cache.clear()

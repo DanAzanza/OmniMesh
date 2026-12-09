@@ -96,6 +96,7 @@ class TestPopoversDeep:
             standalone_impostor_resolution="2048",
             enable_impostor_lod=True,
             lod_preset="standard_4tier",
+            lod_ui_mode="SIMPLE",
             lod_preset_budget_mode="SCREEN_SIZE",
             lod_preset_active_tiers=[],
             lod_preset_active_tier_index=0,
@@ -652,3 +653,98 @@ class TestExportOpsDeep:
             assert dx_file.is_file()
             assert png_writer.read_png_direct(str(dx_file))[0, 0, 1] == 55
             assert "T_Plane_Impostor_Normal_DirectX.png" in guide_file.read_text(encoding="utf-8")
+
+    def test_unlocked_builtin_popovers_consolidated_settings_and_reset_op(self) -> None:
+        """Verify all preset popovers are unlocked, LOD popover hosts rigging/hierarchy, and Reset op works."""
+        props = SimpleNamespace(
+            engine_import_preset="msfs_2024_aircraft",
+            pbr_import_preset="unreal_engine_5",
+            pbr_import_ao_mode="MULTIPLY",
+            pbr_active_maps=[],
+            pbr_active_map_index=0,
+            pbr_export_preset="unreal_engine_5",
+            pbr_export_texture_strategy="SMART_AUTO",
+            pbr_export_active_maps=[],
+            pbr_export_active_map_index=0,
+            target_engine="UE5",
+            lod_preset="standard_4tier",
+            lod_ui_mode="SIMPLE",
+            lod_simple_tris_ratio=0.5,
+            lod_simple_screen_ratio=0.5,
+            lod_preset_active_tiers=[],
+            lod_preset_active_tier_index=0,
+            hierarchy_mode="MERGE_AT_TIER",
+            merge_start_tier=2,
+            preserve_slot_indexing=True,
+            max_bone_influences="4",
+            enable_bone_pruning=True,
+            purge_shape_keys=True,
+            enable_occlusion_culling=True,
+            occlusion_lod_start=1,
+            occlusion_ray_density=16,
+            occlusion_evaluate_alpha=True,
+            enable_slender_culling=True,
+            enable_spatial_chunking=False,
+            enable_impostor_lod=False,
+            auto_lod_tier_count=False,
+            config_presets=SimpleNamespace(config_preset="plane_general_aviation"),
+        )
+        ctx: Any = SimpleNamespace(scene=SimpleNamespace(lod_tool=props), active_object=None)
+
+        builtin_classes = (
+            popover_presets.OMNIMESH_PT_popover_engine_import_preset,
+            popover_presets.OMNIMESH_PT_popover_import_preset,
+            popover_presets.OMNIMESH_PT_popover_config_preset,
+            popover_presets.OMNIMESH_PT_popover_lod_preset,
+            popover_presets.OMNIMESH_PT_popover_export_preset,
+        )
+        with (
+            patch.object(popover_presets, "bpy", MagicMock()),
+            patch.object(LODPresetManager, "has_user_override", return_value=True),
+        ):
+            for cls in builtin_classes:
+                panel: Any = cls.__new__(cls)
+                layout = _make_layout()
+                panel.layout = layout
+                panel.draw(ctx)
+                labels = [c.kwargs.get("text", "") for c in layout.label.call_args_list]
+                assert not any("Read-Only" in lbl for lbl in labels)
+                assert layout.enabled is not False
+                if cls == popover_presets.OMNIMESH_PT_popover_lod_preset:
+                    p_names = [c.args[1] for c in layout.prop.call_args_list if len(c.args) >= 2]
+                    assert "lod_ui_mode" in p_names
+                    assert "lod_simple_tris_ratio" in p_names
+                    assert "lod_simple_screen_ratio" in p_names
+                    assert "hierarchy_mode" in p_names
+                    assert "max_bone_influences" in p_names
+                    assert any("(Modified)" in lbl for lbl in labels)
+
+        import ui.panel as panel_mod
+
+        mock_sub = _make_layout()
+        mock_lay = MagicMock(box=MagicMock(return_value=mock_sub))
+        with (
+            patch.object(panel_mod, "bpy", MagicMock()),
+            patch.object(panel_mod, "_draw_selection_banners"),
+            patch.object(panel_mod.LODPresetManager, "is_user_preset", return_value=False),
+            patch.object(panel_mod.LODPresetManager, "has_user_override", return_value=True),
+        ):
+            panel_mod._draw_tab_lods(
+                mock_lay,
+                ctx,
+                SimpleNamespace(**vars(props), lods=[], is_simulator_running=False, is_side_by_side_active=False),
+            )
+            assert any(c.args and c.args[0] == "omnimesh.reset_lod_preset" for c in mock_sub.operator.call_args_list)
+
+        # LOD_OT_reset_lod_preset restores factory defaults cleanly
+        with (
+            patch.object(lod_preset_ops, "bpy", MagicMock()),
+            patch.object(lod_preset_ops, "resolve_lod_context", return_value=(props, None, None)),
+            patch.object(LODPresetManager, "reset_builtin_preset", return_value=True) as m_reset,
+            patch.object(LODPresetManager, "get_preset", return_value={"name": "Standard"}),
+            patch.object(lod_preset_ops, "sync_preset_tiers_from_preset") as m_sync,
+        ):
+            op_rst: Any = lod_preset_ops.LOD_OT_reset_lod_preset.__new__(lod_preset_ops.LOD_OT_reset_lod_preset)
+            assert op_rst.execute(ctx) == {"FINISHED"}
+            m_reset.assert_called_once_with("standard_4tier")
+            m_sync.assert_called_once()

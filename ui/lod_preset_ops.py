@@ -277,9 +277,7 @@ class LOD_OT_add_preset_tier(Operator):
 
         props.lod_preset_active_tier_index = count
         props.lod_preset_is_dirty = True
-        preset_id = getattr(props, "lod_preset", "") or DEFAULT_LOD_PRESET_ID
-        if not LODPresetManager.is_builtin(preset_id):
-            sync_preset_tiers_to_preset(props)
+        sync_preset_tiers_to_preset(props)
         safe_report(self, {"INFO"}, f"Added preset tier {item.name}.")
         return {"FINISHED"}
 
@@ -312,9 +310,7 @@ class LOD_OT_remove_preset_tier(Operator):
         props.lod_preset_active_tiers.remove(idx)
         props.lod_preset_active_tier_index = max(0, min(idx, len(props.lod_preset_active_tiers) - 1))
         props.lod_preset_is_dirty = True
-        preset_id = getattr(props, "lod_preset", "") or DEFAULT_LOD_PRESET_ID
-        if not LODPresetManager.is_builtin(preset_id):
-            sync_preset_tiers_to_preset(props)
+        sync_preset_tiers_to_preset(props)
         safe_report(self, {"INFO"}, f"Removed preset tier {deleted_name}.")
         return {"FINISHED"}
 
@@ -386,10 +382,34 @@ class LOD_OT_capture_scene_tiers(Operator):
             item.target_tris = tier.target_tris
 
         props.lod_preset_is_dirty = True
-        preset_id = getattr(props, "lod_preset", "") or DEFAULT_LOD_PRESET_ID
-        if not LODPresetManager.is_builtin(preset_id):
-            sync_preset_tiers_to_preset(props)
+        sync_preset_tiers_to_preset(props)
         safe_report(self, {"INFO"}, f"Captured {len(props.lods)} tiers from scene.")
+        return {"FINISHED"}
+
+
+class LOD_OT_reset_lod_preset(Operator):
+    """Reset a modified built-in LOD preset back to its shipped factory defaults."""
+
+    bl_idname = "omnimesh.reset_lod_preset"
+    bl_label = "Reset Preset to Default"
+    bl_description = "Discards local overrides on the active built-in LOD preset and restores factory defaults"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context: Any) -> set[Any]:
+        if not bpy or not context:
+            return {"FINISHED"}
+        props, _, _ = resolve_lod_context(context)
+        if not props:
+            props = context.scene.lod_tool
+
+        preset_id = props.lod_preset or DEFAULT_LOD_PRESET_ID
+        removed = LODPresetManager.reset_builtin_preset(preset_id)
+        restored = LODPresetManager.get_preset(preset_id)
+        sync_preset_tiers_from_preset(props, restored)
+        if removed:
+            safe_report(self, {"INFO"}, f"Reset LOD preset '{preset_id}' to factory defaults.")
+        else:
+            safe_report(self, {"INFO"}, f"LOD preset '{preset_id}' is already at factory defaults.")
         return {"FINISHED"}
 
 
@@ -397,6 +417,7 @@ LOD_PRESET_OPERATOR_CLASSES = (
     LOD_OT_create_lod_preset,
     LOD_OT_rename_lod_preset,
     LOD_OT_delete_lod_preset,
+    LOD_OT_reset_lod_preset,
     LOD_OT_add_preset_tier,
     LOD_OT_remove_preset_tier,
     LOD_OT_save_preset_tiers,
@@ -409,6 +430,7 @@ __all__ = [
     "LOD_OT_create_lod_preset",
     "LOD_OT_rename_lod_preset",
     "LOD_OT_delete_lod_preset",
+    "LOD_OT_reset_lod_preset",
     "LOD_OT_add_preset_tier",
     "LOD_OT_remove_preset_tier",
     "LOD_OT_save_preset_tiers",

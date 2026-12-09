@@ -29,5 +29,6 @@
       "screen_size_pct": 5.0,
       "target_tris_pct": 5.0
     }
-  ]
+  ],
+  "ui_mode": "ADVANCED"
 }

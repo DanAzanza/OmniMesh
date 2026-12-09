@@ -247,7 +247,16 @@ def _calculate_base_materials(context: Any, props: Any, active_obj: Any) -> int:
     return len(mats)
 
 
-def _draw_lod_card(box_lod: Any, tier: Any, idx: int, base_tris: int, base_mats: int, total_tiers: int) -> bool:
+def _draw_lod_card(
+    box_lod: Any,
+    tier: Any,
+    idx: int,
+    base_tris: int,
+    base_mats: int,
+    total_tiers: int,
+    *,
+    simple_mode: bool = False,
+) -> bool:
     card = box_lod.box()
     card.use_property_split = False
 
@@ -274,17 +283,11 @@ def _draw_lod_card(box_lod: Any, tier: Any, idx: int, base_tris: int, base_mats:
         if isinstance(raw_last_screen, (int, float)) and not isinstance(raw_last_screen, bool)
         else -1.0
     )
-    if idx == 0:
-        state = "SOURCE"
-    elif (last_target > 0.0 and abs(tier.target_tris_pct - last_target) > 0.01) or (
-        last_screen > 0.0 and abs(tier.screen_size_pct - last_screen) > 0.01
+    if idx > 0 and (
+        (last_target > 0.0 and abs(tier.target_tris_pct - last_target) > 0.01)
+        or (last_screen > 0.0 and abs(tier.screen_size_pct - last_screen) > 0.01)
     ):
-        state = "OUT_OF_SYNC"
         is_out_of_sync = True
-    elif actual_t > 0:
-        state = "BAKED"
-    else:
-        state = "PLANNED"
 
     if getattr(tier, "is_impostor", False):
         row_hdr.label(text=f"{tier_name} (Impostor){mat_suffix}", icon="IMAGE_DATA")
@@ -295,8 +298,8 @@ def _draw_lod_card(box_lod: Any, tier: Any, idx: int, base_tris: int, base_mats:
     else:
         row_hdr.label(text=f"{tier_name}{mat_suffix}", icon="MESH_DATA")
 
-    state_labels = {"SOURCE": "Source", "BAKED": "Baked", "OUT_OF_SYNC": "Out of Sync"}
-    row_hdr.label(text=state_labels.get(state, "Planned"))
+    status_text = "Existing" if (idx == 0 or (isinstance(actual_t, (int, float)) and actual_t > 0)) else "New"
+    row_hdr.label(text=status_text)
 
     if idx > 0 and total_tiers > 1:
         op_del = row_hdr.operator("omnimesh.remove_lod_tier", text="", icon="X", emboss=False)
@@ -306,9 +309,12 @@ def _draw_lod_card(box_lod: Any, tier: Any, idx: int, base_tris: int, base_mats:
         target_calc = (
             int(base_tris * (tier.target_tris_pct / 100.0)) if base_tris > 0 else getattr(tier, "target_tris", 0)
         )
-        card.row().prop(tier, "target_tris_pct", text=f"Tris (~{target_calc:,})", slider=True)
         dist_text = f"  ({tier.distance_m:.1f}m)" if tier.distance_m > 0 else ""
-        card.row().prop(tier, "screen_size_pct", text=f"Screen{dist_text}", slider=True)
+        if simple_mode:
+            card.row().label(text=f"~{target_calc:,} tris  •  Screen: {tier.screen_size_pct:.0f}%{dist_text}")
+        else:
+            card.row().prop(tier, "target_tris_pct", text=f"Tris (~{target_calc:,})", slider=True)
+            card.row().prop(tier, "screen_size_pct", text=f"Screen{dist_text}", slider=True)
 
     return is_out_of_sync
 
@@ -335,16 +341,27 @@ def _draw_tab_lods(layout: Any, context: Any, props: Any) -> None:
     op_dup_lod = row_preset.operator("omnimesh.duplicate_preset", text="", icon="DUPLICATE")
     if op_dup_lod is not None:
         op_dup_lod.preset_type = "LOD"
-    sub_del_lod = row_preset.row(align=True)
-    sub_del_lod.enabled = not is_builtin_lod
-    sub_del_lod.operator("omnimesh.delete_lod_preset", text="", icon="X")
+    if not is_builtin_lod:
+        row_preset.operator("omnimesh.delete_lod_preset", text="", icon="X")
+    elif LODPresetManager.has_user_override(lod_preset_id):
+        row_preset.operator("omnimesh.reset_lod_preset", text="", icon="LOOP_BACK")
+    else:
+        sub_del_lod = row_preset.row(align=True)
+        sub_del_lod.enabled = False
+        sub_del_lod.operator("omnimesh.reset_lod_preset", text="", icon="LOOP_BACK")
 
-    box_lod.prop(props, "tau_sse", text="Visual Stability (τ_sse)", slider=True)
+    box_lod.prop(props, "tau_sse", text="Visual Stability (τ_sse)", slider=False)
+    is_simple_mode = props.lod_ui_mode == "SIMPLE"
+    if is_simple_mode and props.lods:
+        row_ratios = box_lod.row(align=True)
+        row_ratios.prop(props, "lod_simple_tris_ratio", text="Tris Ratio", slider=False)
+        row_ratios.prop(props, "lod_simple_screen_ratio", text="Screen Ratio", slider=False)
 
     active_obj = getattr(context, "active_object", None)
     base_tris = _calculate_base_tris(context, props, active_obj)
     base_mats = _calculate_base_materials(context, props, active_obj)
 
+    box_lod.separator(factor=0.6)
     has_out_of_sync = False
     if props.lods:
         lod0_actual = props.lods[0].actual_tris
@@ -352,19 +369,29 @@ def _draw_tab_lods(layout: Any, context: Any, props: Any) -> None:
             int(lod0_actual) if isinstance(lod0_actual, (int, float)) and lod0_actual > 0 else base_tris
         )
         for idx, tier in enumerate(props.lods):
-            if _draw_lod_card(box_lod, tier, idx, effective_base_tris, base_mats, len(props.lods)):
+            if _draw_lod_card(
+                box_lod,
+                tier,
+                idx,
+                effective_base_tris,
+                base_mats,
+                len(props.lods),
+                simple_mode=is_simple_mode,
+            ):
                 has_out_of_sync = True
 
+        box_lod.separator(factor=0.6)
         row_add = box_lod.row(align=True)
         row_add.operator("omnimesh.add_lod_tier", text="Add LOD Tier", icon="ADD")
 
         row_cull = box_lod.row(align=True)
-        row_cull.prop(props, "cull_screen_size_pct", text="Cull at Screen Size", slider=True)
+        row_cull.prop(props, "cull_screen_size_pct", text="Cull at Screen Size", slider=False)
     else:
         box_info = box_lod.box()
         box_info.label(text="No LOD tiers projected.", icon="INFO")
         box_info.operator("omnimesh.reset_to_preset", text="Project From Preset", icon="FILE_REFRESH")
 
+    box_lod.separator(factor=0.8)
     row_act = box_lod.row(align=True)
     row_act.use_property_split = False
     row_act.scale_y = 1.35
@@ -372,9 +399,9 @@ def _draw_tab_lods(layout: Any, context: Any, props: Any) -> None:
     op_gen = row_act.operator("omnimesh.generate_all", text=action_text, icon="GEOMETRY_NODES")
     if op_gen is not None:
         op_gen.only_out_of_sync = has_out_of_sync
-    row_act.popover(panel="OMNIMESH_PT_popover_generate", icon="PREFERENCES", text="")
 
     # Interactive Simulation & Testing Section
+    layout.separator(factor=0.6)
     _draw_lods_testing_content(layout, context, props)
 
 

@@ -177,6 +177,11 @@ LOD_PRESET_BUDGET_MODE_ITEMS: list[tuple[str, str, str]] = [
     ("ABSOLUTE", "Absolute Tris", "Explicit absolute triangle budget per tier"),
 ]
 
+LOD_UI_MODE_ITEMS: list[tuple[str, str, str]] = [
+    ("SIMPLE", "Simple", "Control all tiers uniformly with Tris Ratio and Screen Ratio"),
+    ("ADVANCED", "Advanced", "Configure per-tier triangle budgets and screen coverage individually"),
+]
+
 ENGINE_IMPORT_MODEL_TARGET_ITEMS: list[tuple[str, str, str]] = [
     ("EXTERIOR_ONLY", "Exterior Only", "Import exterior airframe LODs (normal model)"),
     ("INTERIOR_ONLY", "Interior Only", "Import interior / cockpit flight deck LODs"),

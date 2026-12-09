@@ -1,5 +1,5 @@
 # OmniMesh 🚀
-### All-in-One 3D Mesh Optimization, Physics Collision, LOD Engine & Multi-Engine Export Pipeline for Blender (5.0+)
+### All-in-One 3D Mesh Optimization, Physics Collision, LOD & Multi-Engine Export Pipeline for Blender (5.0+)
 
 [![Blender 5.0+](https://img.shields.io/badge/Blender-5.0%2B-E87D0D?logo=blender&logoColor=white)](https://www.blender.org/)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE)
@@ -8,15 +8,15 @@
 
 > ⚠️ **Work in Progress (WIP):** This project is actively under development and may change significantly over time.
 
-**OmniMesh** is a deterministic, file-based 3D mesh optimization and multi-engine package pipeline for **Blender 5.0+**.
+**OmniMesh** is a deterministic, open-source 3D asset optimization and game-engine export pipeline built directly inside **Blender 5.0+**.
 
-It bridges the gap between raw, high-poly CAD, photogrammetry, and sculpted assets or kitbash models and ready-to-ship game assets. Instead of running destructive decimation scripts or switching to standalone commercial tools, OmniMesh provides a 4-tab pipeline directly inside Blender targeting **Unreal Engine 5 (5.4+)**, **Unity 6 (6000.x LTS)**, and **Microsoft Flight Simulator 2024**.
+Turn high-poly CAD models, photogrammetry scans, sculpts, and kitbash assets into clean, game-ready packages—without destructive modifier stacks or external commercial tools. OmniMesh guides your asset through a 4-tab workflow and exports ready-to-import packages for **Unreal Engine 5 (5.4+)**, **Unity 6 (6000.x LTS)**, and **Microsoft Flight Simulator 2024**.
 
 ---
 
 ## ⚡ Why OmniMesh?
 
-Preparing 3D assets for real-time engines inside Blender usually means chaining destructive built-in modifiers with manual Outliner work, or leaving Blender for heavy, standalone commercial suites whose specialized depth goes far beyond everyday production needs. OmniMesh takes a Swiss-army-knife approach: it brings the essential cleanup, optimization, collision, impostor, LOD, and packaging tools together in one native Blender pipeline—while leaving deep specialization to dedicated external tools when a project truly needs it.
+Preparing 3D assets for real-time engines in Blender usually means juggling destructive modifiers, manual Outliner organization, and repetitive export setups—or paying for external tools just to handle LODs, colliders, and texture packing. OmniMesh brings the entire asset-prep workflow together in one native Blender sidebar, tested end-to-end inside headless Blender.
 
 | Capability | Blender Standard | OmniMesh | Verified by |
 | :--- | :---: | :---: | :--- |
@@ -31,169 +31,119 @@ Preparing 3D assets for real-time engines inside Blender usually means chaining 
 | **Large Scene Assets** | Manual slicing | **Spatial grid chunking & seam-locking** | [test_spatial_chunking_pipeline.py](tests/in_blender/test_spatial_chunking_pipeline.py) |
 | **PBR Texture Packing** | Manual Shader Nodes | **Auto-packs ORM, MaskMap, COMP & Split** | [test_pbr_pipeline.py](tests/in_blender/test_pbr_pipeline.py) |
 | **Multi-Engine Packaging** | Manual folder & XML setup | **1-Click package export & shader guides (UE5, Unity, MSFS)** | [test_export_pipeline.py](tests/in_blender/test_export_pipeline.py) |
-| **Perceptual Error Metric** | Arbitrary % reduction | **Screen-Space Error Bound (SSE) in pixels** | [test_metrics.py](tests/test_metrics.py) |
-
-For depth beyond the essentials, dedicated specialized tools remain the right choice.
-
-> *Decimation Architecture Note:* OmniMesh orchestrates Blender's native Garland-Heckbert Quadric Error Metric (QEM) decimate solver non-destructively, steered by perceptual Screen-Space Error Bounds ($\tau_{\text{sse}}$), seam-locked vertex groups, and custom split normal transfer.
+| **LOD Quality Metric** | Arbitrary % reduction | **Screen-Space Error (pixel-accurate sizing)** | [test_metrics.py](tests/test_metrics.py) |
 
 ---
 
-## 🗂️ Collection-First Architecture (Variante A Multi-Model Standard)
+## 🔄 The 4-Tab Workflow
 
-Unlike traditional Blender add-ons that force artists to manually select objects or active meshes in the 3D viewport, OmniMesh operates entirely on an **Outliner Collection-First** paradigm.
-
-### Outliner Structure & Hierarchy Rules
-1. **Multi-Model Sibling Containers directly under `Scene Collection`**:
-   - `{AssetName}`: Primary exterior vehicle, airframe, or base model container (no suffix required).
-   - `{AssetName}_Interior`: Dedicated interior / cockpit model container.
-   - `{AssetName}_{Variant}`: Modular geometry variants (e.g. `{AssetName}_Cargo`, `{AssetName}_Floats`, `{AssetName}_Skis`).
-2. **Dedicated Technical Configuration Sibling (`_Config`)**:
-   - Technical configuration collections (`Spatial`, `Lights`, `Cameras`) reside strictly under each model's dedicated `{AssetName}_Config` sibling container, keeping `_LOD0` as 100% pure render geometry:
-     - **Exterior `_Config`**: `{AssetName}_Spatial` (Datum, CG, Wheels, Scrapes, Fuel), `{AssetName}_Lights` (Headlights, Taillights, Nav, Strobe, Landing), `{AssetName}_Cameras` (Exterior views: Chase, Bumper, Tail, Wing).
-     - **Interior `_Config`**: `{AssetName}_Interior_Cameras` (Driver, Pilot, CoPilot, Dashboard views), `{AssetName}_Interior_Lights` (Dash, Panel, Flood).
-     - **Variant `_Config`**: `{AssetName}_{Variant}_Spatial` (Variant contact points & scrapes).
-3. **Automated Non-Destructive Siblings**: OmniMesh generates all derivative tiers into dedicated sibling collections without ever modifying or overwriting your original LOD0 geometry:
-   - `{AssetName}_LOD1`, `{AssetName}_LOD2`, ... `{AssetName}_LODk`
-   - `{AssetName}_Colliders` (convex physics hulls)
-   - `{AssetName}_LOD_Impostor` (octahedral / billboard impostor)
-4. **Per-Asset LOD State Caching & Badged Dropdown**:
-   - Switching between models in the N-Panel Asset dropdown automatically saves and restores tuned screen sizes and triangle budgets without data loss.
-   - Dropdown options are badged clearly: `[Base / Exterior]`, `[Cockpit / Interior]`, `[Variant: Floats]`.
-5. **Instant Toggle via Shift+Click**:
-   - Holding Shift while clicking the eye icon on `{AssetName}` or `{AssetName}_Interior` toggles the entire model package on or off instantly.
-
-```text
-📁 Scene Collection
-   ├── 📁 {AssetName} (role: MODEL_ROOT)
-   │    ├── 📁 {AssetName}_Config (role: CONFIG)
-   │    │    ├── 📁 {AssetName}_Spatial (Datum, CG, Wheels, Fuel)
-   │    │    ├── 📁 {AssetName}_Lights (Headlights, Nav, Strobe, Landing)
-   │    │    └── 📁 {AssetName}_Cameras (Exterior views: Chase, Wing, Tail)
-   │    ├── 📁 {AssetName}_Helpers (role: HELPERS - Strictly Excluded from Engine Exports)
-   │    ├── 📁 {AssetName}_LOD0 (role: LOD0 - Pure Render Meshes)
-   │    ├── 📁 {AssetName}_LOD1
-   │    ├── 📁 {AssetName}_LOD2
-   │    └── 📁 {AssetName}_Colliders
-   ├── 📁 {AssetName}_Interior (role: INTERIOR)
-   │    ├── 📁 {AssetName}_Interior_Config (role: CONFIG)
-   │    │    ├── 📁 {AssetName}_Interior_Lights (Panel, Flood)
-   │    │    └── 📁 {AssetName}_Interior_Cameras (Driver, Pilot, Dashboard views)
-   │    ├── 📁 {AssetName}_Interior_Helpers (role: HELPERS)
-   │    ├── 📁 {AssetName}_Interior_LOD0 (role: LOD0 - Pure Render Meshes)
-   │    └── 📁 {AssetName}_Interior_LOD1
-   └── 📁 {AssetName}_{Variant} (role: VARIANT)
-        ├── 📁 {AssetName}_{Variant}_Config (role: CONFIG)
-        │    └── 📁 {AssetName}_{Variant}_Spatial (e.g. Float water contact points)
-        ├── 📁 {AssetName}_{Variant}_Helpers (role: HELPERS)
-        ├── 📁 {AssetName}_{Variant}_LOD0 (role: LOD0 - Pure Render Meshes)
-        └── 📁 {AssetName}_{Variant}_LOD1
-```
-
-> **No Viewport Selection Needed**: You never have to select objects in the 3D viewport before clicking operators. OmniMesh automatically resolves the active asset collection from the Outliner or property dropdown across multi-part vehicles, multi-model aircraft, and complex hierarchies.
-
----
-
-## 🔄 The 4-Tab Unified Pipeline
-
-OmniMesh organizes your asset pipeline into four sequential, ergonomic tabs inside a single unified N-Panel (`OMNIMESH_PT_main`):
+OmniMesh organizes asset preparation into four clear tabs in the Blender 3D Viewport sidebar (`N` panel):
 
 ```mermaid
 graph LR
     A["1. Import<br/>Engine Projects & PBR"] --> B["2. Modify<br/>Cleanup, Physics & Config"]
-    B --> C["3. LODs<br/>SSE, Cards & Live Sim"]
+    B --> C["3. LODs<br/>Visual Sizing & Live Sim"]
     C --> D["4. Export<br/>Packages & Shaders"]
 ```
 
-### 1. 📥 Import (Engine Project & PBR Texture Set Importer)
-* **Engine Project Import**: One-click package ingestion (`MSFS 2024`) importing multi-LOD glTF hierarchies (exterior, interior, and variants), spatial markers, lights, cameras, and attachments with automatic texture relinking.
-* **PBR Texture Set Import**: Drop a texture folder into Blender; OmniMesh inspects filenames, resolves color spaces (`sRGB` vs. `Non-Color`), demuxes/repacks ORM/MaskMap/COMP channels, handles DirectX (`-Y`) to OpenGL (`+Y`) normal conversion, and wires Principled BSDF shader networks.
+### 1. 📥 Import (Engine Projects & PBR Textures)
+* **Engine Project Import**: Import complete `MSFS 2024` glTF hierarchies (exterior, interior, and variants) including markers, lights, cameras, and attachments with automatic texture relinking.
+* **PBR Texture Set Import**: Point OmniMesh at a texture folder—it detects map types from filenames, assigns the right color spaces (`sRGB` / `Non-Color`), unpacks or repacks ORM/MaskMap/COMP textures, converts DirectX/OpenGL normals, and wires up Principled BSDF materials automatically.
 
-### 2. 🛡️ Modify (Cleanup, Chunking, Physics, Impostors & Configurator)
-* **Mesh Sanitization & Interior Removal**: Eliminates zero-length edges, zero-area faces, duplicate faces, and non-manifold bowties, and supports interior face culling (`LOD_OT_cull_interior_faces`) and slender/sub-pixel feature culling ($t = 4V/A$).
-* **Material Cleanup**: AST-hashes shader node networks to merge duplicate material slots (`.001`, `.002`), strip orphaned nodes, consolidate micro-slots, and repair missing textures.
-* **Spatial Chunking & Voxel Reconstruction**: Slices large assets into seam-locked 2.5D grid or adaptive poly clusters (`Partition & Chunk LOD0`) and supports voxel reconstruction cleanup.
-* **Physics Colliders & Impostors**: Generates Automatic Convex Decomposition (`ACD / UCX`) collision hulls with vertex-budget clamping, plus 8-way and octahedral billboard impostors with tangent-space normals and morphological gutter dilation.
-* **Interaction Triggers & Vehicle/Asset Configurator**: Spawns scaled spatial markers, lights, cameras, exits, engines, clickspots/trigger volumes, and vehicle/MSFS `.cfg` helpers directly into `{AssetName}_Config`.
+### 2. 🛡️ Modify (Cleanup, Chunking, Physics & Impostors)
+* **Mesh & Material Cleanup**: Remove zero-length edges, degenerate faces, duplicate geometry, hidden interior faces, and tiny sub-pixel details. Merge duplicate material slots (`.001`, `.002`), strip unused shader nodes, and repair missing texture paths.
+* **Spatial Chunking & Voxel Cleanup**: Split large environments or structures into seam-locked grid chunks or adaptive poly clusters for smoother streaming and LODs.
+* **Physics Colliders & Impostors**: Generate convex collision hulls (`ACD / UCX`) within your vertex budget, plus 8-way and octahedral billboard impostors with normal maps and clean mipmap edges.
+* **Asset Configurator**: Spawn properly scaled spatial markers, lights, cameras, exits, clickspots, and vehicle/aircraft helpers cleanly outside your render geometry.
 
-### 3. 📐 LODs (Perceptual SSE, Compact Cards & Live Testing)
-* **Perceptual SSE LOD Generation**: Computes decimation tolerances from viewport pixel resolution and viewing distance via Visual Stability ($\tau_{\text{sse}}$)—not arbitrary reduction percentages—while preserving custom split normals, UV seams, and GPU-clamped skeletal rigs (4 or 8 weights with recursive leaf-bone pruning).
-* **Compact Collapsible LOD Cards**: Displays per-tier triangle counts, material slot counts, sync state (`Source`, `Planned`, `Baked`, `Out of Sync`), and expandable per-tier triangle % / screen-size sliders.
-* **Side-by-Side Preview & Live Testing**: Includes a 25 Hz Live Viewport Simulator, a Virtual Distance scrubber, and X-axis Side-by-Side LOD layout inspection.
+### 3. 📐 LODs (Smart Sizing, Cards & Live Preview)
+* **Screen-Space LOD Generation**: Instead of guessing decimation percentages, set a **Visual Stability** target and let OmniMesh calculate triangle reduction per distance tier while preserving custom split normals, UV seams, and rigged bone weights.
+* **Interactive LOD Cards**: Review triangle counts, material slots, and sync status (`Source`, `Planned`, `Baked`, `Out of Sync`) per tier, with expandable sliders for fine-tuning.
+* **Live Testing Tools**: Inspect LOD transitions in real time using the 25 Hz **Live Simulator**, a **Distance (m)** scrubber, or a **Side-by-Side** viewport comparison.
 
-### 4. 📦 Export (Deterministic File-Based Packaging)
-* **Target-Engine Packages**:
-  * **Microsoft Flight Simulator 2024**: Multi-model glTF 2.0 export, SDK-compliant `ModelInfo` XML with `<LOD minSize="...">`, and lossless `.cfg` roundtrip sync.
-  * **Unity 6 LTS**: Exports FBX meshes with URP Metallic / HDRP MaskMaps and octahedral impostor HLSL shader code.
-  * **Unreal Engine 5**: Exports skinned (`SK_`) and non-Nanite (`SM_`) FBX meshes, `UCX_` collision hulls, packed ORM textures, HLSL/Material setup instructions, and an auto-generated UE5 Editor Python import script (`{AssetName}_ue5_import.py`).
+### 4. 📦 Export (1-Click Engine Packages)
+* **Microsoft Flight Simulator 2024**: Multi-model glTF 2.0 export, SDK-compliant `ModelInfo` XML with `<LOD minSize="...">`, and lossless `.cfg` sync.
+* **Unity 6 LTS**: FBX meshes with URP Metallic / HDRP MaskMap textures and octahedral impostor HLSL shaders.
+* **Unreal Engine 5**: Skinned (`SK_`) and static (`SM_`) FBX meshes, `UCX_` collision hulls, packed ORM textures, material setup guides, and an auto-generated UE5 Python import script (`{AssetName}_ue5_import.py`).
 
 ---
 
-## 🧠 Deep-Dive Architecture & Core Technologies
+## 🗂️ Collection-First Workflow
 
-### 1. 📐 Screen-Space Error Bound (SSE)
-Instead of guessing decimation percentages (e.g. "reduce by 50%"), OmniMesh derives world-space error bounds from the target on-screen size fraction ($S_{\text{frac}}$) and the screen-height tolerance $\tau_{\text{sse}}$ (in `%` of viewport height, where $H$ cancels out):
+You never have to manually select objects in the 3D Viewport before running an operation. OmniMesh works **Collection-First**: organize your meshes in the Outliner, pick your asset from the sidebar dropdown, and every generated LOD, collider, or impostor goes into its own non-destructive sibling collection. Your original `LOD0` stays completely untouched.
 
-$$\delta_{\text{world}} = \frac{2 \cdot (\tau_{\text{sse}} / 100) \cdot r_{\text{bound}}}{S_{\text{frac}}}$$
+```text
+📁 Scene Collection
+   ├── 📁 {AssetName}
+   │    ├── 📁 {AssetName}_Config      (Spatial markers, Lights, Cameras)
+   │    ├── 📁 {AssetName}_Helpers     (Excluded from engine exports)
+   │    ├── 📁 {AssetName}_LOD0        (Your untouched source meshes)
+   │    ├── 📁 {AssetName}_LOD1 / LOD2
+   │    └── 📁 {AssetName}_Colliders   (Auto-generated physics hulls)
+   ├── 📁 {AssetName}_Interior         (Optional cockpit / interior model)
+   └── 📁 {AssetName}_{Variant}        (Optional modular variants, e.g. Cargo, Floats)
+```
 
-* **Coupled Tolerances**: Merge distance $\epsilon$, feature dissolution $w_{\text{crit}}$, planar angle $\theta_{\text{limit}}$, and QEM ratio are derived deterministically from $\tau_{\text{sse}}$ (0.01% to 2.0% of viewport height).
-* **Logarithmic Tier Progression**: Automatically generates geometrically distributed screen-size tiers from 100% down to the cull threshold.
+<details>
+<summary>Detailed Multi-Model & Config Hierarchy Rules</summary>
 
-### 2. 🦴 Skeletal Rigging, GPU Clamping & Bone Pruning
-* **GPU 4/8-Influence Clamping**: Restricts active bone weights per vertex to **4** (glTF/Mobile/Unity) or **8** (Unreal Engine 5) and normalizes $\sum w = 1.0$.
-* **Zero-Sum Singularity Guard**: Eliminates shader NaN / GPU crash vectors by falling back to the parent anchor bone if micro-weights are stripped.
-* **Recursive Kinematic Leaf-Bone Pruning**: Measures projected screen diameter of vertices assigned to leaf bones (fingers, facial bones, jewelry). If $< 1.5\text{px}$, weights collapse recursively into parent bones, stripping unused vertex groups from distance LODs.
-* **Rest-Pose Coordinate Inversion**: Merges bone-parented static props into skinned meshes without pose baking distortion:
+1. **Multi-Model Sibling Containers under `Scene Collection`**:
+   - `{AssetName}`: Primary exterior vehicle, airframe, or base model container.
+   - `{AssetName}_Interior`: Dedicated interior / cockpit model container.
+   - `{AssetName}_{Variant}`: Modular geometry variants (e.g. `{AssetName}_Cargo`, `{AssetName}_Floats`, `{AssetName}_Skis`).
+2. **Dedicated Configuration Sibling (`_Config`)**:
+   - Technical configuration collections (`Spatial`, `Lights`, `Cameras`) live under `{AssetName}_Config`, keeping `_LOD0` strictly for render meshes:
+     - **Exterior `_Config`**: `{AssetName}_Spatial` (Datum, CG, Wheels, Scrapes, Fuel), `{AssetName}_Lights` (Headlights, Taillights, Nav, Strobe, Landing), `{AssetName}_Cameras` (Chase, Bumper, Tail, Wing).
+     - **Interior `_Config`**: `{AssetName}_Interior_Cameras` (Driver, Pilot, CoPilot, Dashboard views), `{AssetName}_Interior_Lights` (Dash, Panel, Flood).
+     - **Variant `_Config`**: `{AssetName}_{Variant}_Spatial` (Variant contact points & scrapes).
+3. **Automated Non-Destructive Output Collections**:
+   - `{AssetName}_LOD1`, `{AssetName}_LOD2`, ... `{AssetName}_LODk`
+   - `{AssetName}_Colliders` (convex physics hulls)
+   - `{AssetName}_LOD_Impostor` (octahedral / billboard impostor)
+4. **Per-Asset State Caching & Badged Dropdown**:
+   - Switching between models in the Asset dropdown saves and restores tuned screen sizes and triangle budgets automatically.
+   - Dropdown options are clearly badged: `[Base / Exterior]`, `[Cockpit / Interior]`, `[Variant: Floats]`.
+5. **Quick Visibility Toggle**:
+   - `Shift+Click` the eye icon on `{AssetName}` or `{AssetName}_Interior` to toggle the entire model package at once.
 
-$$\mathbf{M}_{S \to M_{\text{rest}}} = \mathbf{M}_{M_{\text{rest\_world}}}^{-1} \cdot \mathbf{M}_{\text{Arm\_world}} \cdot \mathbf{M}_{B_{\text{bone\_local}}} \cdot \mathbf{M}_{S_{\text{parent\_inv}}} \cdot \mathbf{M}_{S_{\text{basis}}}$$
-
-### 3. 🗺️ Spatial Chunking & HLOD
-* **2.5D AABB Grid & Adaptive Poly Clustering**: Slices massive architectural scenes, terrain, or open-world assets into uniform or density-adaptive spatial cells.
-* **Seam-Pinning Engine**: Boundary vertices on cut planes are locked into `OMNIMESH_SEAM_LOCKED` vertex groups, preventing cracks and light leaks between adjacent chunks when decimated.
-* **HLOD Merging**: Consolidates distant chunk clusters into unified draw-call meshes with merged material palettes.
-
-### 4. 🌲 Octahedral & 8-Way Billboard Impostors
-* **Hemispherical & Full-Sphere Mapping**: Renders 8-way planar cards or octahedral projected surfaces.
-* **Tangent-Space Normal Encoding**: Full normal-mapped depth with OpenGL (+Y) and DirectX (-Y) channel routing.
-* **Morphological Gutter Dilation**: Vectorized pixel dilation eliminates dark fringe mipmap bleeding at extreme camera angles.
+</details>
 
 ---
 
-## 📊 Empirical Benchmarks & Architectural Verification
+## 🛠️ Engineering Highlights & Performance
 
-OmniMesh provides a reproducible headless benchmark harness (`scripts/run_benchmarks.py`) profiling decimation, planar dissolve, bone weight clamping, and normal reprojection across multi-feature procedural meshes in headless Blender:
+* **Screen-Space LODs**: Derives world-space decimation tolerances, merge distances, and planar dissolve angles from viewport pixel thresholds and bounding radius, producing consistent visual quality across assets of any scale.
+* **Game-Engine-Safe Rigging**: Automatically clamps vertex bone weights to **4** (Unity / glTF / Mobile) or **8** (Unreal Engine 5), normalizes weights, falls back safely to parent bones to prevent GPU NaN artifacts, prunes sub-pixel leaf bones (fingers, accessories) in distant LODs, and converts bone-parented props cleanly into skinned rest-pose space.
+* **Seamless Spatial Chunking & HLOD**: Splits massive meshes using 2.5D grids or adaptive density clusters while pinning cut-boundary vertices so adjacent chunks decimate without cracks or light leaks, and merges distant clusters into HLODs.
+* **Billboard & Octahedral Impostors**: Bakes multi-view 8-way and octahedral impostor atlases with tangent-space normal maps (OpenGL/DirectX) and edge pixel dilation to prevent dark mipmap fringes.
 
-### Reproducible Performance Metrics (Blender 5.2 LTS, Windows x64)
+### Performance Benchmarks (Blender 5.2 LTS, Windows x64)
+
+Measured with the built-in headless benchmark suite ([scripts/run_benchmarks.py](scripts/run_benchmarks.py)):
 
 | Poly Tier | Input Triangles | Planar Dissolve | Bone Weight Clamping | QEM LOD1 (50%) | QEM LOD3 (10%) | Split Normal Reprojection |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **10k** | 10,200 | 11.1 ms | 90.6 ms | 57.7 ms | 67.8 ms | 97.0 ms |
 | **100k** | 101,108 | 404.1 ms | 884.3 ms | 706.2 ms | 981.8 ms | 1,191.3 ms |
 
-> *Reproducible via `python scripts/run_benchmarks.py --quick` (or `--full` for 500k poly tier), which generates local raw JSON metrics in `benchmark_results.json`.*
+> Reproduce locally via `python scripts/run_benchmarks.py --quick` (or `--full` to include the 500k tier), which writes raw JSON metrics to `benchmark_results.json`.
 
-### Architectural Verification Matrix
-
-| Verification Scope | Methodology & Guarantees |
-| :--- | :--- |
-| **In-Blender Headless Suite** | Automated test suite running inside headless Blender 5.0+ via `--python-exit-code 1` |
-| **Normal & Shading Integrity** | High-precision custom split normal reprojection via `DATA_TRANSFER` and KDTree spatial fallback |
-| **Perceptual Error Metric** | Screen-Space Error Bound (SSE) pixel-accuracy projection based on distance, FOV, and AABB radius |
-| **Skeletal Rig Safety** | Normalized bone weight clamping (4 for mobile/glTF/Unity, 8 for UE5) and anchor bone singularity guards |
-| **Multi-Engine Package Export** | Automated export artifact verification (FBX & glTF/XML) for Unreal Engine 5, Unity 6, and MSFS 2024 |
+### Tech Stack & Quality Assurance
+* **Core Stack**: Python, Blender 5.0+ Python API (`bpy`, `bmesh`), glTF 2.0, FBX, XML, HLSL shader templates.
+* **Code Quality & Testing**: Static type checking with **Pyright**, linting & formatting with **Ruff**, unit tests with **Pytest**, and automated end-to-end integration tests running directly inside **headless Blender** in CI.
 
 ---
 
 ## 📥 Installation
 
 ### Method A: Blender 5.0+ Extension (Recommended)
-1. Download a Zip of the Code. When the plugin reaches a finished state, there will be a release at [Releases](https://github.com/DanAzanza/OmniMesh/releases).
-2. In Blender, navigate to `Edit` > `Preferences` > `Get Extensions` (or `Add-ons`).
+1. Download a Zip of the code (once stable releases are published, they will appear on [Releases](https://github.com/DanAzanza/OmniMesh/releases)).
+2. In Blender, open `Edit` > `Preferences` > `Get Extensions` (or `Add-ons`).
 3. Click the **Repositories** / gear icon (top right) > **Install from Disk...**
-4. Select the Zip file. OmniMesh will install and enable automatically.
+4. Select the Zip file. OmniMesh installs and enables automatically.
 
 ### Method B: Manual Installation
-Clone or copy the repository into your Blender user extensions folder:
+Clone or copy this repository into your Blender user extensions directory:
 * **Windows**: `%APPDATA%\Blender Foundation\Blender\5.0\extensions\user_default\omnimesh`
 * **Linux**: `~/.config/blender/5.0/extensions/user_default/omnimesh`
 * **macOS**: `~/Library/Application Support/Blender/5.0/extensions/user_default/omnimesh`
@@ -202,21 +152,19 @@ Clone or copy the repository into your Blender user extensions folder:
 
 ## 🚀 Quickstart Guide
 
-1. **Collection-First Setup (No Selection Needed)**: Group your asset into a root collection named `{Asset}_LOD0` (e.g. `Vehicle_LOD0`). Any sub-collections inside `{Asset}_LOD0` are automatically treated and exported as separate modular objects. No viewport selection is required!
-2. **Open OmniMesh**: Press `N` in the 3D Viewport to open the sidebar and switch to the **OmniMesh** tab. Select your target scope from the asset dropdown.
-3. **Tab 1 - Import (Optional)**: Import an existing engine project package (**"Import Model"**) or point to a texture folder and click **"Import PBR Textures"** to auto-wire your shader graph.
-4. **Tab 2 - Modify**: Click **"Clean Mesh"** and **"Clean Materials"** to repair topology and materials, generate **"Colliders"** or **"Impostor"** assets, partition large meshes with **"Partition & Chunk LOD0"**, or spawn markers, clickspots, and vehicle helpers via the **Vehicle & Asset Configurator**.
-5. **Tab 3 - LODs**: Select an LOD preset, tune **Visual Stability (τ_sse)** or expand individual LOD cards, and click **"Generate All LODs"**—then inspect with **"Live Simulator"**, the **Distance (m)** slider, or **"Side-by-Side"** alignment.
-6. **Tab 4 - Export**: Choose your target export preset (*MSFS 2024, Unity 6, Unreal Engine 5*), set your export path, and click **"Export"** to generate ready-to-import engine packages.
+1. **Set Up Collections**: Place your source meshes in a collection named `{Asset}_LOD0` (e.g., `Vehicle_LOD0`). Sub-collections inside `{Asset}_LOD0` are automatically treated as modular parts—no viewport selection required.
+2. **Open OmniMesh**: Press `N` in the 3D Viewport, open the **OmniMesh** tab, and choose your asset from the dropdown.
+3. **Tab 1 — Import (Optional)**: Click **Import Model** to load an existing engine project, or **Import PBR Textures** to wire up a texture folder automatically.
+4. **Tab 2 — Modify**: Run **Clean Mesh** and **Clean Materials**, create **Colliders** or an **Impostor**, slice large assets with **Partition & Chunk LOD0**, or add markers and helpers in the **Vehicle & Asset Configurator**.
+5. **Tab 3 — LODs**: Pick a preset, adjust **Visual Stability** or per-tier cards, and click **Generate All LODs**—then verify results with **Live Simulator**, **Distance (m)**, or **Side-by-Side**.
+6. **Tab 4 — Export**: Select your target engine (*MSFS 2024*, *Unity 6*, or *Unreal Engine 5*), pick an output folder, and click **Export**.
 
 ---
 
-## 🛠️ Automated Testing & Quality Gate
-
-OmniMesh maintains a deterministic, strict CI quality gate covering automated unit tests and headless in-Blender integration tests across all core algorithms, exporters, and UI operators:
+## 🧪 Development & Testing
 
 ```bash
-# Run CI verification (dependencies, linter, formatter, type checker, unit tests with coverage)
+# Run full CI verification (dependencies, Ruff lint & format, Pyright, pytest with coverage)
 python scripts/verify_ci.py
 
 # Run headless In-Blender integration tests (Blender 5.0+)

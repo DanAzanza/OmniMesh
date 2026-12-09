@@ -378,3 +378,88 @@ def test_project_preset_tiers_auto_tier_count_respects_msfs_presets(monkeypatch:
     props.lod_preset = "msfs_2024"
     cb_mod.project_preset_tiers(props, ctx, asset_name="SmallProp", ignore_cache=True)
     assert len(props.lods) == 5
+
+
+def test_simple_ratios_and_clean_panel_ui_labels(monkeypatch: Any) -> None:
+    """Verify dual Simple ratios, New/Existing card labels, numeric tau/cull, and spacing."""
+    import ui.panel as panel_mod
+    import ui.properties.callbacks as cb_mod
+    from types import SimpleNamespace
+
+    # 1. Dual independent ratios (Tris vs Screen) preserve LOD0 and impostors
+    tiers = [
+        SimpleNamespace(target_tris_pct=100.0, screen_size_pct=100.0, target_tris=1000, is_impostor=False),
+        SimpleNamespace(target_tris_pct=50.0, screen_size_pct=50.0, target_tris=500, is_impostor=False),
+        SimpleNamespace(target_tris_pct=25.0, screen_size_pct=25.0, target_tris=250, is_impostor=False),
+        SimpleNamespace(target_tris_pct=1.0, screen_size_pct=2.0, target_tris=10, is_impostor=True),
+    ]
+    cb_mod.apply_simple_ratios_to_tiers(tiers, 0.25, 0.50, base_tris=1000)
+    assert tiers[0].target_tris_pct == 100.0 and tiers[0].screen_size_pct == 100.0
+    assert tiers[1].target_tris_pct == 25.0 and tiers[1].screen_size_pct == 50.0
+    assert tiers[2].target_tris_pct == 6.25 and tiers[2].screen_size_pct == 25.0
+    assert tiers[3].target_tris_pct == 1.0 and tiers[3].screen_size_pct == 2.0
+
+    # 2. Boundary clamping on extreme ratios
+    cb_mod.apply_simple_ratios_to_tiers(tiers[:2], 0.01, 2.0, base_tris=1000)
+    assert tiers[1].target_tris_pct == 10.0 and tiers[1].screen_size_pct == 95.0
+
+    # 3. _draw_lod_card uses Existing/New instead of Source/Baked/Planned and compact line in simple_mode
+    monkeypatch.setattr(panel_mod, "bpy", MagicMock())
+    mock_box = MagicMock()
+    mock_card = MagicMock()
+    mock_row = MagicMock()
+    mock_box.box.return_value = mock_card
+    mock_card.row.return_value = mock_row
+
+    tier_new = MagicMock(
+        actual_tris=0,
+        mat_slots_count=2,
+        is_impostor=False,
+        target_tris_pct=25.0,
+        screen_size_pct=50.0,
+        distance_m=10.0,
+        last_baked_target_pct=-1.0,
+        last_baked_screen_pct=-1.0,
+    )
+    tier_new.name = "LOD1"
+    panel_mod._draw_lod_card(mock_box, tier_new, 1, 1000, 2, 2, simple_mode=True)
+    labels = [c.kwargs.get("text", "") for c in mock_row.label.call_args_list]
+    assert "New" in labels
+    assert not any(bad in labels for bad in ("Source", "Baked", "Planned"))
+    assert any("~250 tris" in lbl and "50%" in lbl for lbl in labels)
+    assert mock_row.prop.call_count == 0
+
+    tier0 = MagicMock(actual_tris=1000, mat_slots_count=2, is_impostor=False)
+    tier0.name = "LOD0"
+    mock_row.reset_mock()
+    panel_mod._draw_lod_card(mock_box, tier0, 0, 1000, 2, 2, simple_mode=True)
+    labels0 = [c.kwargs.get("text", "") for c in mock_row.label.call_args_list]
+    assert "Existing" in labels0
+
+    # 4. _draw_tab_lods renders tau_sse and cull_screen_size_pct with slider=False + spacing + no generate popover
+    mock_layout = MagicMock()
+    mock_sub = MagicMock()
+    mock_layout.box.return_value = mock_sub
+    mock_sub.row.return_value = mock_sub
+    mock_sub.box.return_value = mock_sub
+    props = SimpleNamespace(
+        lod_preset="standard_4tier",
+        lod_ui_mode="SIMPLE",
+        lod_simple_tris_ratio=0.5,
+        lod_simple_screen_ratio=0.5,
+        lods=[tier0, tier_new],
+        cull_screen_size_pct=0.5,
+        is_simulator_running=False,
+        is_side_by_side_active=False,
+    )
+    ctx = SimpleNamespace(active_object=None, scene=SimpleNamespace(lod_tool=props))
+    monkeypatch.setattr(panel_mod, "_draw_selection_banners", lambda *a: None)
+    monkeypatch.setattr(panel_mod, "resolve_effective_asset_name", lambda *a: "Prop")
+    monkeypatch.setattr(panel_mod, "get_asset_base_meshes", lambda *a: [])
+    panel_mod._draw_tab_lods(mock_layout, ctx, props)
+
+    prop_calls = {c.args[1]: c.kwargs for c in mock_sub.prop.call_args_list if len(c.args) >= 2}
+    assert prop_calls["tau_sse"].get("slider") is False
+    assert prop_calls["cull_screen_size_pct"].get("slider") is False
+    assert mock_sub.separator.call_count >= 3
+    assert not any(c.kwargs.get("panel") == "OMNIMESH_PT_popover_generate" for c in mock_sub.popover.call_args_list)

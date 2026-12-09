@@ -8,7 +8,11 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from .guards import MapSyncGuard, PresetSyncGuard, StateRestorationGuard
-from .lod_properties import _set_if_present, sync_preset_tiers_from_preset
+from .lod_properties import (
+    _set_if_present,
+    on_lod_preset_property_modified,
+    sync_preset_tiers_from_preset,
+)
 from .pbr_properties import sync_export_maps_from_preset, sync_maps_from_preset
 
 try:
@@ -450,6 +454,56 @@ def project_preset_tiers(props: Any, context: Any = None, asset_name: str = "", 
     props.active_lod_index = 0
 
 
+def apply_simple_ratios_to_tiers(
+    lods: Any,
+    tris_ratio: float,
+    screen_ratio: float,
+    *,
+    base_tris: int = 0,
+) -> None:
+    """Applies independent geometric step ratios to LOD1..N non-impostor tiers."""
+    if not lods:
+        return
+    r_tris = max(0.10, min(0.95, float(tris_ratio)))
+    r_screen = max(0.10, min(0.95, float(screen_ratio)))
+    for i, tier in enumerate(lods):
+        try:
+            is_imp = bool(tier.is_impostor)
+        except AttributeError:
+            is_imp = False
+        if i == 0 or is_imp:
+            continue
+        t_pct = round(max(0.01, min(100.0, 100.0 * (r_tris**i))), 2)
+        s_pct = round(max(0.01, min(100.0, 100.0 * (r_screen**i))), 2)
+        tier.target_tris_pct = t_pct
+        tier.screen_size_pct = s_pct
+        if base_tris > 0:
+            try:
+                tier.target_tris = max(12, int(base_tris * (t_pct / 100.0)))
+            except AttributeError:
+                pass
+
+
+def on_lod_simple_ratios_updated(self: Any, context: Any) -> None:
+    """Recomputes tier budgets, screen percentages, and switch distances when Simple mode ratios change."""
+    if StateRestorationGuard.is_active() or PresetSyncGuard.is_locked():
+        return
+    with PresetSyncGuard():
+        if self.lod_ui_mode == "SIMPLE":
+            base_tris = int(self.base_triangles or 0)
+            r_tris = float(self.lod_simple_tris_ratio)
+            r_screen = float(self.lod_simple_screen_ratio)
+            apply_simple_ratios_to_tiers(self.lods, r_tris, r_screen, base_tris=base_tris)
+            if len(self.lod_preset_active_tiers) > 0:
+                apply_simple_ratios_to_tiers(self.lod_preset_active_tiers, r_tris, r_screen, base_tris=base_tris)
+
+            radius = float(self.bounding_radius or 1.0)
+            fov_v = compute_vertical_fov(1.0471975511965976, 16.0 / 9.0, "AUTO")
+            for tier in self.lods:
+                tier.distance_m = compute_distance_from_screen_size(radius, tier.screen_size_pct / 100.0, fov_v)
+    on_lod_preset_property_modified(self, context)
+
+
 def on_lod_preset_updated(self: Any, context: Any) -> None:
     """Synchronizes active LOD preset choice and projects tiers onto current asset."""
     if StateRestorationGuard.is_active() or PresetSyncGuard.is_locked():
@@ -619,6 +673,8 @@ __all__ = [
     "restore_preset_state_on_load",
     "get_lod_preset_items",
     "project_preset_tiers",
+    "apply_simple_ratios_to_tiers",
+    "on_lod_simple_ratios_updated",
     "on_lod_preset_updated",
     "on_lod_budget_mode_updated",
     "get_pbr_import_preset_items",

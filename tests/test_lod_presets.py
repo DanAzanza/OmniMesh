@@ -365,3 +365,73 @@ def test_delete_custom_preset_raises_on_unlink_error() -> None:
                 pytest.raises(OmniMeshError, match="Failed deleting LOD preset"),
             ):
                 LODPresetManager.delete_custom_preset(custom_id)
+
+
+def test_builtin_preset_user_override_and_reset_cycle() -> None:
+    """Verify BasePresetManager saves built-in overrides cleanly and restores factory defaults on reset."""
+    with tempfile.TemporaryDirectory() as tmp_user_dir:
+        tmp_path = Path(tmp_user_dir)
+        with patch.object(LODPresetManager, "get_user_dir", return_value=tmp_path):
+            LODPresetManager.load_presets(force_reload=True)
+            assert LODPresetManager.has_user_override(DEFAULT_LOD_PRESET_ID) is False
+            assert LODPresetManager.reset_builtin_preset(DEFAULT_LOD_PRESET_ID) is False
+            assert LODPresetManager.reset_builtin_preset("nonexistent_custom_id") is False
+
+            orig = dict(LODPresetManager.get_preset(DEFAULT_LOD_PRESET_ID))
+            orig_tau = float(orig["tau_sse"])
+            modified = dict(orig)
+            modified["tau_sse"] = 0.25
+            modified["tau_sse_pct"] = 0.25
+            modified["ui_mode"] = "ADVANCED"
+            modified["simple_tris_ratio"] = 0.35
+
+            saved_id = LODPresetManager.save_user_override(modified, DEFAULT_LOD_PRESET_ID)
+            assert saved_id == DEFAULT_LOD_PRESET_ID
+            assert LODPresetManager.is_builtin(DEFAULT_LOD_PRESET_ID) is True
+            assert LODPresetManager.has_user_override(DEFAULT_LOD_PRESET_ID) is True
+            overlaid = LODPresetManager.get_preset(DEFAULT_LOD_PRESET_ID)
+            assert overlaid["tau_sse"] == 0.25
+            assert overlaid["ui_mode"] == "ADVANCED"
+
+            assert LODPresetManager.reset_builtin_preset(DEFAULT_LOD_PRESET_ID) is True
+            assert LODPresetManager.has_user_override(DEFAULT_LOD_PRESET_ID) is False
+            restored = LODPresetManager.get_preset(DEFAULT_LOD_PRESET_ID)
+            assert restored["tau_sse"] == orig_tau
+            assert restored["ui_mode"] == "SIMPLE"
+
+
+def test_shipped_presets_ui_mode_and_ratio_validation() -> None:
+    """Verify MSFS presets use ADVANCED while generic presets use SIMPLE with clamped dual ratios."""
+    LODPresetManager.load_presets(force_reload=True)
+    presets = LODPresetManager.load_presets()
+    for pid, pdata in presets.items():
+        if not pdata.get("_is_builtin"):
+            continue
+        if pid.startswith("msfs_"):
+            assert pdata["ui_mode"] == "ADVANCED", f"{pid} must default to ADVANCED mode"
+        else:
+            assert pdata["ui_mode"] == "SIMPLE", f"{pid} must default to SIMPLE mode"
+            assert pdata["simple_tris_ratio"] == 0.5
+            assert pdata["simple_screen_ratio"] == 0.5
+
+    # Schema boundary validation clamps ratios and invalid enum strings safely
+    clamped = LODPresetManager.validate_preset_schema(
+        {
+            "name": "Clamped Ratio",
+            "ui_mode": "BOGUS",
+            "simple_tris_ratio": 0.01,
+            "simple_screen_ratio": 5.0,
+            "hierarchy_mode": "UNKNOWN",
+            "merge_start_tier": 99,
+            "rigging": {"max_bone_influences": "16", "enable_bone_pruning": False},
+            "tiers": [{"name": "LOD0", "screen_size_pct": 100.0, "target_tris_pct": 100.0}],
+        }
+    )
+    assert clamped is not None
+    assert clamped["ui_mode"] == "SIMPLE"
+    assert clamped["simple_tris_ratio"] == 0.10
+    assert clamped["simple_screen_ratio"] == 0.95
+    assert clamped["hierarchy_mode"] == "PRESERVE"
+    assert clamped["merge_start_tier"] == 6
+    assert clamped["rigging"]["max_bone_influences"] == "4"
+    assert clamped["rigging"]["enable_bone_pruning"] is False

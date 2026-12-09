@@ -328,15 +328,25 @@ class BasePresetManager:
                         loaded[pid] = val
                         builtin_ids.add(pid)
 
-            # 2. Load user custom presets
+            # 2. Load user custom presets (or user overrides for built-in factory presets)
             u_dir = cls.get_user_dir()
             if u_dir.is_dir():
                 for p in sorted(u_dir.glob("*.json")):
                     pid = p.stem.lower()
+                    raw_is_override = False
                     if pid in builtin_ids:
-                        pid = f"user_{pid}"
-                    val = cls._load_preset_entry(p, is_builtin=False)
+                        try:
+                            with open(p, "r", encoding="utf-8") as fh:
+                                raw_data = json.load(fh)
+                            raw_is_override = isinstance(raw_data, dict) and bool(raw_data.get("_is_builtin_override"))
+                        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+                            raw_is_override = False
+                        if not raw_is_override:
+                            pid = f"user_{pid}"
+                    val = cls._load_preset_entry(p, is_builtin=raw_is_override)
                     if val:
+                        if raw_is_override:
+                            val["_has_user_override"] = True
                         loaded[pid] = val
 
             cache.clear()
@@ -445,6 +455,53 @@ class BasePresetManager:
 
         cls.load_presets(force_reload=True)
         return pid
+
+    @classmethod
+    def has_user_override(cls, preset_id: str) -> bool:
+        """Returns True if a built-in factory preset currently has a saved user override."""
+        if not preset_id:
+            return False
+        presets = cls.load_presets()
+        preset = presets.get(preset_id)
+        return bool(preset and preset.get("_has_user_override", False))
+
+    @classmethod
+    def save_user_override(cls, preset_data: dict[str, Any], preset_id: str) -> str:
+        """Atomically saves a user override for a built-in preset without modifying factory files."""
+        validated = cls.validate_preset_schema(preset_data)
+        if not validated:
+            raise ValueError("Invalid preset schema. Ensure valid preset fields before saving.")
+
+        for transient_key in ("description", "_is_builtin", "_has_user_override", "_filepath"):
+            validated.pop(transient_key, None)
+
+        pid = cls.sanitize_id(preset_id)
+        if not pid:
+            raise ValueError("Preset ID cannot be empty.")
+
+        validated["_is_builtin_override"] = True
+        target_path = cls.get_user_dir() / f"{pid}.json"
+        atomic_write_text(
+            target_path,
+            json.dumps(validated, indent=2),
+            prefix="om_pre_",
+            retry_delays=(0.05, 0.1, 0.2, 0.4, 0.8),
+        )
+        cls.load_presets(force_reload=True)
+        return pid
+
+    @classmethod
+    def reset_builtin_preset(cls, preset_id: str) -> bool:
+        """Removes any user override for a built-in preset and restores factory defaults."""
+        pid = cls.sanitize_id(preset_id)
+        if not pid or pid not in cls.get_builtin_preset_ids():
+            return False
+        override_path = cls.get_user_dir() / f"{pid}.json"
+        if not override_path.is_file():
+            return False
+        override_path.unlink()
+        cls.load_presets(force_reload=True)
+        return True
 
     @classmethod
     def is_user_preset(cls, preset_id: str) -> bool:

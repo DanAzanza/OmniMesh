@@ -253,9 +253,15 @@ class LOD_OT_add_lod_tier(Operator):
 
         new_idx = len(props.lods)
         if new_idx > 0:
-            prev = props.lods[new_idx - 1]
-            s_pct = max(1.0, round(prev.screen_size_pct * 0.5, 1))
-            tris_pct = max(2.0, round(prev.target_tris_pct * 0.5, 1))
+            if props.lod_ui_mode == "SIMPLE":
+                r_tris = float(props.lod_simple_tris_ratio)
+                r_screen = float(props.lod_simple_screen_ratio)
+                s_pct = round(max(0.01, min(100.0, 100.0 * (r_screen**new_idx))), 2)
+                tris_pct = round(max(0.01, min(100.0, 100.0 * (r_tris**new_idx))), 2)
+            else:
+                prev = props.lods[new_idx - 1]
+                s_pct = max(1.0, round(prev.screen_size_pct * 0.5, 1))
+                tris_pct = max(2.0, round(prev.target_tris_pct * 0.5, 1))
         else:
             s_pct = 100.0
             tris_pct = 100.0

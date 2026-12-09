@@ -160,6 +160,7 @@ class LODToolSettings(LODToolCleanupSettingsMixin, LODToolEngineSettingsMixin, P
         name="Preserve Slot Indices",
         default=True,
         description="Retain existing material slot order during LOD generation instead of compacting slots",
+        update=on_lod_preset_property_modified,
     )
 
     # Error Metrics and Screen Parameters
@@ -382,9 +383,15 @@ class LODToolSettings(LODToolCleanupSettingsMixin, LODToolEngineSettingsMixin, P
         items=enums.HIERARCHY_MODE_ITEMS,
         default="PRESERVE",
         description="How multi-mesh hierarchies and accessories are structured across LOD tiers",
+        update=on_lod_preset_property_modified,
     )
     merge_start_tier: IntProperty(
-        name="Merge Start Tier", default=3, min=1, max=6, description="LOD tier at which submeshes are merged"
+        name="Merge Start Tier",
+        default=3,
+        min=1,
+        max=6,
+        description="LOD tier at which submeshes are merged",
+        update=on_lod_preset_property_modified,
     )
     merge_lod_start: IntProperty(
         name="Merge From LOD", default=2, min=1, max=6, description="LOD tier at which submeshes are merged"
@@ -496,16 +503,19 @@ class LODToolSettings(LODToolCleanupSettingsMixin, LODToolEngineSettingsMixin, P
         items=enums.MAX_BONE_INFLUENCES_ITEMS,
         default="4",
         description="Maximum number of skinning bone weights retained per vertex on generated LODs",
+        update=on_lod_preset_property_modified,
     )
     enable_bone_pruning: BoolProperty(
         name="Prune Sub-Pixel Bones",
         default=True,
         description="Recursively collapse sub-pixel leaf bones into parent bones on distant LODs",
+        update=on_lod_preset_property_modified,
     )
     purge_shape_keys: BoolProperty(
         name="Purge Shape Keys on Distance LODs",
         default=True,
         description="Strip facial blendshapes / shape keys on derivative LODs (LOD >= 1)",
+        update=on_lod_preset_property_modified,
     )
     prune_micro_weights: BoolProperty(
         name="Prune Micro-Weights (< 0.01)",
@@ -626,6 +636,31 @@ class LODToolSettings(LODToolCleanupSettingsMixin, LODToolEngineSettingsMixin, P
         default="PERCENTAGE",
         description="Whether target budgets are specified as relative percentages or absolute triangle counts",
         update=callbacks.on_lod_budget_mode_updated,
+    )
+    lod_ui_mode: EnumProperty(
+        name="LOD Mode",
+        items=enums.LOD_UI_MODE_ITEMS,
+        default="SIMPLE",
+        description="Use shared Tris/Screen Ratios (Simple) or per-tier controls (Advanced)",
+        update=callbacks.on_lod_simple_ratios_updated,
+    )
+    lod_simple_tris_ratio: FloatProperty(
+        name="Tris Ratio",
+        default=0.50,
+        min=0.10,
+        max=0.95,
+        precision=2,
+        description="Geometric reduction ratio per LOD step for triangle count (LODi = 100% * r^i)",
+        update=callbacks.on_lod_simple_ratios_updated,
+    )
+    lod_simple_screen_ratio: FloatProperty(
+        name="Screen Ratio",
+        default=0.50,
+        min=0.10,
+        max=0.95,
+        precision=2,
+        description="Geometric reduction ratio per LOD step for screen-height threshold (LODi = 100% * r^i)",
+        update=callbacks.on_lod_simple_ratios_updated,
     )
     lod_preset_active_tiers: CollectionProperty(type=LODPresetTierItem)
     lod_preset_active_tier_index: IntProperty(name="Active Preset Tier Index", default=0, min=0)

@@ -99,14 +99,9 @@ class OMNIMESH_PT_popover_engine_import_preset(Panel):
 
         preset_id = getattr(props, "engine_import_preset", "") or DEFAULT_ENGINE_IMPORT_PRESET_ID
         preset = EngineImportPresetManager.get_preset(preset_id)
-        is_builtin = EngineImportPresetManager.is_builtin(preset_id)
 
         row_title = layout.row(align=True)
         row_title.label(text=preset.get("name", preset_id), icon="PRESET")
-
-        if is_builtin:
-            box_badge = layout.box()
-            box_badge.label(text="Built-in Preset (Duplicate to save as custom)", icon="INFO")
 
         layout.separator()
         layout.label(text="Package Components to Ingest", icon="CHECKBOX_HLT")
@@ -155,15 +150,10 @@ class OMNIMESH_PT_popover_import_preset(Panel):
 
         preset_id = getattr(props, "pbr_import_preset", "") or DEFAULT_PRESET_ID
         preset = PBRImportPresetManager.get_preset(preset_id)
-        is_builtin = PBRImportPresetManager.is_builtin(preset_id)
 
         # Header: Preset name
         row_title = layout.row(align=True)
         row_title.label(text=preset.get("name", preset_id), icon="PRESET")
-
-        if is_builtin:
-            box_badge = layout.box()
-            box_badge.label(text="Built-in Template (Read-Only)", icon="LOCKED")
 
         layout.separator()
         layout.prop(props, "pbr_import_ao_mode", text="AO Routing")
@@ -195,7 +185,6 @@ class OMNIMESH_PT_popover_import_preset(Panel):
         if 0 <= idx < len(maps):
             active_map = maps[idx]
             box_detail = layout.box()
-            box_detail.enabled = not is_builtin
             col = box_detail.column(align=True)
             col.prop(active_map, "name", text="Map Name")
             col.prop(active_map, "suffixes_str", text="Suffixes")
@@ -249,19 +238,13 @@ class OMNIMESH_PT_popover_config_preset(Panel):
 
         preset_id = getattr(cfg_props, "config_preset", "") or DEFAULT_CONFIG_PRESET_ID
         preset = ConfigPresetManager.get_preset(preset_id)
-        is_builtin = ConfigPresetManager.is_builtin(preset_id)
 
         row_title = layout.row(align=True)
         row_title.label(text=preset.get("name", preset_id), icon="PRESET")
 
-        if is_builtin:
-            box_badge = layout.box()
-            box_badge.label(text="Built-in Template (Read-Only)", icon="LOCKED")
-
         layout.separator()
         layout.label(text="Categories to Include", icon="CHECKBOX_HLT")
         box_comp = layout.box()
-        box_comp.enabled = not is_builtin
         box_comp.prop(cfg_props, "include_spatial", text="Spatial & Wheels")
         box_comp.prop(cfg_props, "include_lights", text="Aviation Lights")
         box_comp.prop(cfg_props, "include_cameras", text="Cockpit & Cameras")
@@ -297,18 +280,21 @@ class OMNIMESH_PT_popover_lod_preset(Panel):
 
         preset_id = getattr(props, "lod_preset", "") or DEFAULT_LOD_PRESET_ID
         preset = LODPresetManager.get_preset(preset_id)
-        is_builtin = LODPresetManager.is_builtin(preset_id)
 
         # 1. Header & Preset Management
         row_title = layout.row(align=True)
         row_title.label(text=preset.get("name", preset_id), icon="PRESET")
-
-        if is_builtin:
-            box_badge = layout.box()
-            box_badge.label(text="Built-in Template (Read-Only)", icon="LOCKED")
+        if LODPresetManager.has_user_override(preset_id):
+            row_title.label(text="(Modified)", icon="MODIFIER")
 
         layout.separator()
-        layout.prop(props, "tau_sse", slider=True, text="Visual Stability (τ)")
+        row_mode = layout.row(align=True)
+        row_mode.prop(props, "lod_ui_mode", expand=True)
+        if props.lod_ui_mode == "SIMPLE":
+            row_ratios = layout.row(align=True)
+            row_ratios.prop(props, "lod_simple_tris_ratio", text="Tris Ratio", slider=False)
+            row_ratios.prop(props, "lod_simple_screen_ratio", text="Screen Ratio", slider=False)
+        layout.prop(props, "tau_sse", slider=False, text="Visual Stability (τ)")
 
         layout.separator()
 
@@ -317,7 +303,6 @@ class OMNIMESH_PT_popover_lod_preset(Panel):
         row_hdr.label(text="Preset Tiers & Budgets", icon="MESH_DATA")
 
         row = layout.row()
-        row.enabled = not is_builtin
         active_count = len(props.lod_preset_active_tiers)
         list_rows = max(3, min(active_count, 5))
         row.template_list(
@@ -333,24 +318,35 @@ class OMNIMESH_PT_popover_lod_preset(Panel):
 
         # Cull Screen Size threshold immediately beneath the tiers
         row_cull = layout.row(align=True)
-        row_cull.enabled = not is_builtin
-        row_cull.prop(props, "cull_screen_size_pct", slider=True, text="Cull at Screen Size")
+        row_cull.prop(props, "cull_screen_size_pct", slider=False, text="Cull at Screen Size")
 
         row_auto = layout.row(align=True)
         row_auto.prop(props, "auto_lod_tier_count", text="Auto Tier Count (from Tris)")
 
         layout.separator()
 
-        # 3. Hierarchy & Draw-Calls
+        # 3. Hierarchy & Draw-Calls (consolidated with generation options)
         box_hier = layout.box()
-        box_hier.enabled = not is_builtin
         box_hier.use_property_split = True
         box_hier.use_property_decorate = False
+        box_hier.label(text="Hierarchy & Draw-Calls", icon="OUTLINER_OB_GROUP_INSTANCE")
+        box_hier.prop(props, "hierarchy_mode", text="Mode")
+        if props.hierarchy_mode == "MERGE_AT_TIER":
+            box_hier.prop(props, "merge_start_tier", text="Merge From Tier")
+        box_hier.prop(props, "preserve_slot_indexing", text="Preserve Slot Indexing")
         box_hier.prop(props, "consolidate_hierarchy", text="Consolidate Hierarchy")
 
-        # 4. Occlusion & Slender Culling
+        # 4. Rigging & Deform Kinematics (consolidated from Generate popover)
+        box_rig = layout.box()
+        box_rig.use_property_split = True
+        box_rig.use_property_decorate = False
+        box_rig.label(text="Rigging & Deform Kinematics", icon="ARMATURE_DATA")
+        box_rig.prop(props, "max_bone_influences", text="Max Bone Influences")
+        box_rig.prop(props, "enable_bone_pruning", text="Leaf Bone Pruning")
+        box_rig.prop(props, "purge_shape_keys", text="Purge Distant Shape Keys")
+
+        # 5. Occlusion & Slender Culling
         box_cull = layout.box()
-        box_cull.enabled = not is_builtin
         box_cull.use_property_split = True
         box_cull.use_property_decorate = False
         box_cull.label(text="Occlusion & Slender Culling", icon="HIDE_OFF")
@@ -361,9 +357,8 @@ class OMNIMESH_PT_popover_lod_preset(Panel):
             box_cull.prop(props, "occlusion_evaluate_alpha", text="Eval Alpha")
         box_cull.prop(props, "enable_slender_culling", text="Slender Culling")
 
-        # 5. Spatial Chunking & HLOD
+        # 6. Spatial Chunking & HLOD
         box_chunk = layout.box()
-        box_chunk.enabled = not is_builtin
         box_chunk.use_property_split = True
         box_chunk.use_property_decorate = False
         box_chunk.label(text="Spatial Chunking & HLOD", icon="MESH_GRID")
@@ -384,9 +379,8 @@ class OMNIMESH_PT_popover_lod_preset(Panel):
                 if props.hlod_proxy_remesh:
                     box_chunk.prop(props, "hlod_proxy_voxel_size", text="Voxel Shell Size (m)")
 
-        # 6. Billboard Impostor
+        # 7. Billboard Impostor
         box_imp = layout.box()
-        box_imp.enabled = not is_builtin
         box_imp.use_property_split = True
         box_imp.use_property_decorate = False
         box_imp.label(text="Billboard Impostor", icon="IMAGE_PLANE")
@@ -485,19 +479,13 @@ class OMNIMESH_PT_popover_export_preset(Panel):
 
         preset_id = getattr(props, "pbr_export_preset", "") or DEFAULT_PRESET_ID
         preset = PBRExportPresetManager.get_preset(preset_id)
-        is_builtin = PBRExportPresetManager.is_builtin(preset_id)
 
         row_title = layout.row(align=True)
         row_title.label(text=preset.get("name", preset_id), icon="PRESET")
 
-        if is_builtin:
-            box_badge = layout.box()
-            box_badge.label(text="Built-in Template (Read-Only)", icon="LOCKED")
-
         layout.separator()
         layout.label(text="Preset Configuration", icon="SETTINGS")
         col_cfg = layout.column(align=True)
-        col_cfg.enabled = not is_builtin
         col_cfg.prop(props, "target_engine", text="Target Engine")
         col_cfg.prop(props, "pbr_export_texture_strategy", text="Strategy")
         if props.pbr_export_texture_strategy in {"SMART_AUTO", "BAKE"}:
@@ -551,7 +539,6 @@ class OMNIMESH_PT_popover_export_preset(Panel):
         if 0 <= idx < len(props.pbr_export_active_maps):
             active_map = props.pbr_export_active_maps[idx]
             box = layout.box()
-            box.enabled = not is_builtin
             box.use_property_split = True
             box.use_property_decorate = False
 

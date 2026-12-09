@@ -40,5 +40,6 @@
       "target_tris": 6,
       "target_tris_pct": 0.0015
     }
-  ]
+  ],
+  "ui_mode": "ADVANCED"
 }

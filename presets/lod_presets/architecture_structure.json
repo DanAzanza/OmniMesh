@@ -31,5 +31,8 @@
       "screen_size_pct": 12.0,
       "target_tris_pct": 10.0
     }
-  ]
+  ],
+  "ui_mode": "SIMPLE",
+  "simple_tris_ratio": 0.5,
+  "simple_screen_ratio": 0.5
 }

@@ -220,13 +220,12 @@ class LODLevelItem(PropertyGroup):
 
 
 def _auto_save_custom_lod_preset(props: Any) -> None:
-    """Persists LOD preset properties and tiers to disk when active preset is a custom user preset."""
+    """Persists LOD preset properties and tiers (custom file or built-in user override)."""
     preset_id = getattr(props, "lod_preset", "") or DEFAULT_LOD_PRESET_ID
-    if not LODPresetManager.is_builtin(preset_id):
-        try:
-            sync_preset_tiers_to_preset(props, preset_id=preset_id)
-        except Exception as exc:
-            logger.debug("Auto-save custom LOD preset skipped: %s", exc)
+    try:
+        sync_preset_tiers_to_preset(props, preset_id=preset_id)
+    except Exception as exc:
+        logger.debug("Auto-save LOD preset skipped: %s", exc)
 
 
 def on_preset_tier_item_updated(self: Any, context: Any) -> None:
@@ -384,30 +383,72 @@ def sync_preset_tiers_from_preset(props: Any, preset: dict[str, Any]) -> None:
         _apply_cfg_table(props, preset.get("culling", {}), _CULLING_HYDRATE_SPECS)
         _apply_cfg_table(props, preset.get("pinning", {}), _PINNING_HYDRATE_SPECS)
 
-        # Hydrate tau_sse, cull_screen_size_pct, and consolidate_hierarchy
+        # Hydrate tau_sse, cull_screen_size_pct, UI mode, ratios, hierarchy, and rigging settings
         _set_if_present(props, "tau_sse", float(preset.get("tau_sse_pct", preset.get("tau_sse", 0.08))))
         if "cull_screen_size_pct" in preset:
             _set_if_present(props, "cull_screen_size_pct", float(preset["cull_screen_size_pct"]))
         _set_if_present(props, "consolidate_hierarchy", bool(preset.get("consolidate_hierarchy", False)))
+        default_hmode = "MERGE_AT_TIER" if preset.get("consolidate_hierarchy", False) else "PRESERVE"
+        _set_if_present(props, "hierarchy_mode", str(preset.get("hierarchy_mode", default_hmode)))
+        _set_if_present(props, "merge_start_tier", int(preset.get("merge_start_tier", 3)))
+        _set_if_present(props, "preserve_slot_indexing", bool(preset.get("preserve_slot_indexing", True)))
+        _set_if_present(props, "lod_ui_mode", str(preset.get("ui_mode", "SIMPLE")))
+        _set_if_present(props, "lod_simple_tris_ratio", float(preset.get("simple_tris_ratio", 0.50)))
+        _set_if_present(props, "lod_simple_screen_ratio", float(preset.get("simple_screen_ratio", 0.50)))
+        rig_cfg = preset.get("rigging", {})
+        if isinstance(rig_cfg, dict):
+            _set_if_present(props, "max_bone_influences", str(rig_cfg.get("max_bone_influences", "4")))
+            _set_if_present(props, "enable_bone_pruning", bool(rig_cfg.get("enable_bone_pruning", True)))
+            _set_if_present(props, "purge_shape_keys", bool(rig_cfg.get("purge_shape_keys", True)))
 
         # Guarantee pristine dirty state at end of hydration
         props.lod_preset_is_dirty = False
 
 
+_PRESET_TOPLEVEL_SERIALIZE_SPECS: tuple[tuple[str, str, Any], ...] = (
+    ("consolidate_hierarchy", "consolidate_hierarchy", bool),
+    ("hierarchy_mode", "hierarchy_mode", str),
+    ("merge_start_tier", "merge_start_tier", int),
+    ("preserve_slot_indexing", "preserve_slot_indexing", bool),
+    ("lod_ui_mode", "ui_mode", str),
+    ("lod_simple_tris_ratio", "simple_tris_ratio", lambda v: round(float(v), 4)),
+    ("lod_simple_screen_ratio", "simple_screen_ratio", lambda v: round(float(v), 4)),
+)
+
+
+def _serialize_opt_attrs(props: Any, target: dict[str, Any], specs: tuple[tuple[str, str, Any], ...]) -> None:
+    """Copies present settings from props into target dict using (prop_attr, json_key, caster)."""
+    for attr, key, caster in specs:
+        val = getattr(props, attr, None)
+        if val is not None:
+            target[key] = caster(val)
+
+
 def sync_preset_tiers_to_preset(props: Any, preset_id: str | None = None) -> str:
     """Serializes active LOD preset tiers, chunking, impostor, culling, and pinning to JSON on disk."""
-    target_id: str = str(preset_id or getattr(props, "lod_preset", "") or DEFAULT_LOD_PRESET_ID)
+    target_id: str = str(preset_id or props.lod_preset or DEFAULT_LOD_PRESET_ID)
 
     preset_data = copy.deepcopy(LODPresetManager.get_preset(target_id))
-    preset_data["budget_mode"] = getattr(props, "lod_preset_budget_mode", "PERCENTAGE")
+    preset_data["budget_mode"] = props.lod_preset_budget_mode
     preset_data["version"] = 3
-    if hasattr(props, "tau_sse"):
+    try:
         preset_data["tau_sse"] = round(float(props.tau_sse), 3)
         preset_data["tau_sse_pct"] = round(float(props.tau_sse), 3)
-    if hasattr(props, "cull_screen_size_pct"):
+    except AttributeError:
+        pass
+    try:
         preset_data["cull_screen_size_pct"] = round(float(props.cull_screen_size_pct), 2)
-    if hasattr(props, "consolidate_hierarchy"):
-        preset_data["consolidate_hierarchy"] = bool(props.consolidate_hierarchy)
+    except AttributeError:
+        pass
+    _serialize_opt_attrs(props, preset_data, _PRESET_TOPLEVEL_SERIALIZE_SPECS)
+    try:
+        preset_data["rigging"] = {
+            "max_bone_influences": str(props.max_bone_influences),
+            "enable_bone_pruning": bool(props.enable_bone_pruning),
+            "purge_shape_keys": bool(props.purge_shape_keys),
+        }
+    except AttributeError:
+        pass
 
     new_tiers: list[dict[str, Any]] = []
     budget_mode = getattr(props, "lod_preset_budget_mode", "PERCENTAGE")
@@ -467,8 +508,11 @@ def sync_preset_tiers_to_preset(props: Any, preset_id: str | None = None) -> str
         "pin_material_borders": bool(getattr(props, "pin_material_borders", True)),
     }
 
-    # Direct unrestricted save to preset
-    LODPresetManager.save_custom_preset(preset_data, custom_id=target_id)
+    # Save to user override for built-in factory presets, or standard custom preset file
+    if target_id in LODPresetManager.get_builtin_preset_ids():
+        LODPresetManager.save_user_override(preset_data, target_id)
+    else:
+        LODPresetManager.save_custom_preset(preset_data, custom_id=target_id)
     props.lod_preset_active_id = target_id
     props.lod_preset_is_dirty = False
     return target_id
