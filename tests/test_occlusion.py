@@ -179,3 +179,86 @@ def test_transparency_evaluator_alpha_sample_raises_material_error(monkeypatch):
     bad_img.pixels.foreach_get.side_effect = RuntimeError("no pixels")
     with pytest.raises(MaterialError):
         RobustTransparencyEvaluator.fast_sample_image_alpha(bad_img)
+
+
+def test_high_poly_sampled_island_quorum_bounds_raycasts(monkeypatch):
+    """Verify high-poly meshes use bounded per-island strided sampling and cull only occluded islands."""
+    ext_island = []
+    for idx in range(6):
+        f = MagicMock()
+        f.index = idx
+        f.material_index = 0
+        f.edges = []
+        f.calc_center_median.return_value = Vector((0.0, 0.0, 2.0))
+        f.normal = Vector((0.0, 0.0, 1.0))
+        f.calc_area.return_value = 1.0
+        ext_island.append(f)
+
+    int_island = []
+    for idx in range(6, 12):
+        f = MagicMock()
+        f.index = idx
+        f.material_index = 0
+        f.edges = []
+        f.calc_center_median.return_value = Vector((0.0, 0.0, 0.0))
+        f.normal = Vector((0.0, 0.0, 1.0))
+        f.calc_area.return_value = 1.0
+        int_island.append(f)
+
+    v1 = MagicMock(co=Vector((-2.0, -2.0, -2.0)))
+    v2 = MagicMock(co=Vector((2.0, 2.0, 2.0)))
+
+    class _BMSeq(list):
+        def ensure_lookup_table(self) -> None:
+            pass
+
+        def index_update(self) -> None:
+            pass
+
+    bm = MagicMock()
+    bm.faces = _BMSeq(ext_island + int_island)
+    bm.verts = _BMSeq([v1, v2])
+    bm.edges = _BMSeq([])
+
+    def _ray_cast(origin, _direction):
+        # Rays aimed at exterior island (z=2) escape or hit exterior faces; rays from interior hit exterior shell
+        if origin.z > 0.5:
+            # Ingress ray from outer sphere hits ext_island[0]
+            return (Vector((0.0, 0.0, 2.0)), Vector((0.0, 0.0, 1.0)), 0, 0.1)
+        # Egress ray from interior island hits outer wall at distance 1.0 (< 2*radius)
+        return (Vector((0.0, 0.0, 1.5)), Vector((0.0, 0.0, -1.0)), 0, 1.5)
+
+    bvh_mock = MagicMock()
+    bvh_mock.ray_cast.side_effect = _ray_cast
+    bvh_cls = MagicMock()
+    bvh_cls.FromBMesh.return_value = bvh_mock
+    mock_bmesh = MagicMock()
+
+    monkeypatch.setattr("core.occlusion.bmesh", mock_bmesh)
+    monkeypatch.setattr("core.occlusion.BVHTree", bvh_cls)
+    monkeypatch.setattr(HardenedOcclusionCuller, "_HIGH_POLY_FACE_THRESHOLD", 4)
+    monkeypatch.setattr(HardenedOcclusionCuller, "_MAX_SAMPLED_FACES", 8)
+    monkeypatch.setattr(
+        HardenedOcclusionCuller,
+        "_find_connected_islands",
+        staticmethod(lambda _bm: [ext_island, int_island]),
+    )
+    mock_fill_holes = MagicMock()
+    monkeypatch.setattr("core.topology_repair.TopologyRepairEngine.fill_small_boundary_holes", mock_fill_holes)
+    monkeypatch.setattr("core.occlusion.MeshSanitizer.clean_loose_and_degenerates", MagicMock())
+
+    res = HardenedOcclusionCuller.cull_interior_faces(
+        None,
+        bm,
+        ray_density=32,
+        evaluate_alpha=False,
+        mode="FACE_LEVEL",
+    )
+
+    assert res == {"culled_faces": 6, "culled_islands": 1}
+    deleted = mock_bmesh.ops.delete.call_args.kwargs["geom"]
+    assert all(f in deleted for f in int_island)
+    assert not any(f in deleted for f in ext_island)
+    mock_fill_holes.assert_not_called()
+    # High-poly caps: max 8 sampled faces (4 per island) * 24 views + <=4*8 egress = bounded raycasts
+    assert bvh_mock.ray_cast.call_count <= (8 * 24 + 8 * 8)

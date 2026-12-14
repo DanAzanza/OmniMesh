@@ -156,6 +156,9 @@ class HardenedOcclusionCuller:
     Fibonacci sphere ingress screening, adaptive crease egress, and topological hole sealing.
     """
 
+    _HIGH_POLY_FACE_THRESHOLD = 25_000
+    _MAX_SAMPLED_FACES = 16_000
+
     @classmethod
     def cull_interior_faces(
         cls,
@@ -190,7 +193,7 @@ class HardenedOcclusionCuller:
         # 2. Island-Level Decomposition (Connected Components)
         islands = cls._find_connected_islands(bm)
 
-        # 3. Build Dual BVH: Opaque vs Transparent
+        # 3. Build BVH over opaque geometry
         opaque_faces = [f for f in bm.faces if not trans_slots.get(f.material_index, False)]
 
         # If all faces are transparent, nothing is occluded
@@ -230,82 +233,62 @@ class HardenedOcclusionCuller:
         if radius < 1e-6:
             return {"culled_faces": 0, "culled_islands": 0}
 
-        # 5. Dual-Pass Visibility Marking
-        visible_face_indices: Set[int] = set()
+        # 5. Select Candidate Faces (Strided Per-Island Sampling on High-Poly Meshes)
+        candidate_faces, is_high_poly = cls._select_candidate_faces(
+            islands,
+            total_initial_faces,
+            cls._HIGH_POLY_FACE_THRESHOLD,
+            cls._MAX_SAMPLED_FACES,
+        )
 
-        # Pass A: Fibonacci Exterior Ingress (Backface-Filtered)
+        # 6. Dual-Pass Visibility Marking
         num_views = max(16, min(64, ray_density * 2))
-        center_v = Vector((center[0], center[1], center[2]))
+        num_egress_rays = max(8, min(32, ray_density))
+        if is_high_poly:
+            num_views = min(num_views, 24)
+            num_egress_rays = min(num_egress_rays, 8)
 
+        center_v = Vector((center[0], center[1], center[2]))
         viewpoints = cls._generate_fibonacci_sphere(center_v, radius * 1.6, num_views)
 
-        ray_eps = max(1e-4, min(float(delta_world) * 0.25, 0.01 * radius))
-        for view_pos in viewpoints:
-            for face in bm.faces:
-                if face.index in visible_face_indices:
-                    continue
+        visible_face_indices = cls._mark_exterior_visibility(
+            candidate_faces,
+            viewpoints,
+            bvh_opaque,
+            opaque_face_map,
+            trans_slots,
+            delta_world,
+            radius,
+        )
+        cls._mark_egress_visibility(
+            candidate_faces,
+            bvh_opaque,
+            visible_face_indices,
+            num_egress_rays,
+            radius,
+        )
 
-                face_center = face.calc_center_median()
-                to_cam = view_pos - face_center
-                is_transparent = trans_slots.get(face.material_index, False)
-
-                # Backface culling optimization for opaque surfaces
-                if not is_transparent and to_cam.dot(face.normal) <= 0.0:
-                    continue
-
-                ray_vec = face_center - view_pos
-                dist_to_face = ray_vec.length
-                if dist_to_face < 1e-8:
-                    continue
-                ray_dir = ray_vec / dist_to_face
-                hit_loc, _, hit_idx, _ = bvh_opaque.ray_cast(view_pos, ray_dir)
-                if is_transparent:
-                    if hit_idx is None or hit_loc is None or (hit_loc - view_pos).length >= dist_to_face - ray_eps:
-                        visible_face_indices.add(face.index)
-                elif hit_idx is not None and hit_idx < len(opaque_face_map):
-                    visible_face_indices.add(opaque_face_map[hit_idx])
-
-        # Pass B: Candidate Centroid Egress
-        num_egress_rays = max(8, min(32, ray_density))
-        for face in bm.faces:
-            if face.index in visible_face_indices:
-                continue
-
-            if face.normal.length_squared < 1e-8:
-                continue
-
-            c = face.calc_center_median()
-            n = face.normal
-            eps = min(1e-4 * radius, 0.02 * math.sqrt(max(1e-9, face.calc_area())))
-
-            ray_dirs = cls._stratified_hemisphere_dirs(n, num_egress_rays)
-            for r_dir in ray_dirs:
-                origin = c + (r_dir * eps)
-                hit_loc, _, hit_idx, _ = bvh_opaque.ray_cast(origin, r_dir)
-
-                # If ray escapes past bounding sphere without hitting opaque geometry
-                if hit_idx is None or hit_loc is None or (hit_loc - origin).length > (2.0 * radius):
-                    visible_face_indices.add(face.index)
-                    break
-
-        # 6. Island Quorum & Clean Removal
+        # 7. Island Quorum & Clean Removal (enforce island-only in high-poly sampled mode)
+        effective_mode = "ISLAND_ONLY" if is_high_poly else mode
+        candidate_set = {f.index for f in candidate_faces} if is_high_poly else None
         faces_to_delete: List[bmesh.types.BMVert | bmesh.types.BMEdge | bmesh.types.BMFace] = []
         culled_islands_count = 0
 
         for island in islands:
-            total_island_area = sum(f.calc_area() for f in island)
-            vis_island_area = sum(f.calc_area() for f in island if f.index in visible_face_indices)
-            vis_ratio = vis_island_area / max(1e-9, total_island_area)
+            eval_faces = [f for f in island if f.index in candidate_set] if candidate_set is not None else island
+            if not eval_faces:
+                continue
+            total_eval_area = sum(f.calc_area() for f in eval_faces)
+            vis_eval_area = sum(f.calc_area() for f in eval_faces if f.index in visible_face_indices)
+            vis_ratio = vis_eval_area / max(1e-9, total_eval_area)
 
             if vis_ratio < 0.02:  # Less than 2% visible -> Purge entire island cleanly
                 faces_to_delete.extend(island)
                 culled_islands_count += 1
-            elif mode != "ISLAND_ONLY":
-                for f in island:
-                    if f.index not in visible_face_indices:
-                        faces_to_delete.append(f)
+            elif effective_mode != "ISLAND_ONLY":
+                faces_to_delete.extend(f for f in island if f.index not in visible_face_indices)
 
-        # 7. Execute Deletion & Post-Cull Hole Sealing
+        # 8. Execute Deletion & Post-Cull Hole Sealing
         culled_count = len(faces_to_delete)
         if culled_count > 0 and culled_count < total_initial_faces:
             bmesh.ops.delete(bm, geom=faces_to_delete, context="FACES")
@@ -313,14 +296,107 @@ class HardenedOcclusionCuller:
             bm.edges.ensure_lookup_table()
             bm.verts.ensure_lookup_table()
 
-            # Seal severed boundary holes with small loop threshold to avoid capping natural openings
-            from .topology_repair import TopologyRepairEngine
+            if effective_mode != "ISLAND_ONLY":
+                # Seal severed boundary holes only when face-level culling can open interior seams
+                from .topology_repair import TopologyRepairEngine
 
-            TopologyRepairEngine.fill_small_boundary_holes(bm, max_edges=6)
+                TopologyRepairEngine.fill_small_boundary_holes(bm, max_edges=6)
 
             MeshSanitizer.clean_loose_and_degenerates(bm)
 
         return {"culled_faces": culled_count, "culled_islands": culled_islands_count}
+
+    @staticmethod
+    def _select_candidate_faces(
+        islands: Sequence[Sequence[bmesh.types.BMFace]],
+        total_initial_faces: int,
+        high_poly_threshold: int,
+        max_sampled_faces: int,
+    ) -> tuple[List[bmesh.types.BMFace], bool]:
+        """Selects all faces below threshold, or a bounded per-island strided sample for high-poly meshes."""
+        if total_initial_faces <= high_poly_threshold:
+            return [f for island in islands for f in island], False
+
+        per_island_cap = max(4, max_sampled_faces // max(1, len(islands)))
+        sampled_faces: List[bmesh.types.BMFace] = []
+        for island in islands:
+            if len(island) <= per_island_cap:
+                sampled_faces.extend(island)
+                continue
+            step = len(island) / per_island_cap
+            sampled_faces.extend(island[int(k * step)] for k in range(per_island_cap))
+        return sampled_faces, True
+
+    @staticmethod
+    def _mark_exterior_visibility(
+        candidate_faces: Sequence[bmesh.types.BMFace],
+        viewpoints: Sequence[Vector],
+        bvh_opaque: BVHTree,
+        opaque_face_map: Sequence[int],
+        trans_slots: Dict[int, bool],
+        delta_world: float,
+        radius: float,
+    ) -> Set[int]:
+        """Pass A: Fibonacci exterior raycast visibility with early candidate pruning."""
+        visible_face_indices: Set[int] = set()
+        ray_eps = max(1e-4, min(float(delta_world) * 0.25, 0.01 * radius))
+        candidates = [
+            (
+                face.index,
+                face.calc_center_median(),
+                face.normal,
+                trans_slots.get(face.material_index, False),
+            )
+            for face in candidate_faces
+        ]
+
+        for view_pos in viewpoints:
+            for f_idx, face_center, face_normal, is_transparent in candidates:
+                if f_idx in visible_face_indices:
+                    continue
+                if not is_transparent and (view_pos - face_center).dot(face_normal) <= 0.0:
+                    continue
+
+                ray_vec = face_center - view_pos
+                dist_to_face = ray_vec.length
+                if dist_to_face < 1e-8:
+                    continue
+
+                hit_loc, _, hit_idx, _ = bvh_opaque.ray_cast(view_pos, ray_vec / dist_to_face)
+                if is_transparent:
+                    if hit_idx is None or hit_loc is None or (hit_loc - view_pos).length >= dist_to_face - ray_eps:
+                        visible_face_indices.add(f_idx)
+                elif hit_idx is not None and hit_idx < len(opaque_face_map):
+                    visible_face_indices.add(opaque_face_map[hit_idx])
+
+            candidates = [c for c in candidates if c[0] not in visible_face_indices]
+            if not candidates:
+                break
+
+        return visible_face_indices
+
+    @classmethod
+    def _mark_egress_visibility(
+        cls,
+        candidate_faces: Sequence[bmesh.types.BMFace],
+        bvh_opaque: BVHTree,
+        visible_face_indices: Set[int],
+        num_egress_rays: int,
+        radius: float,
+    ) -> None:
+        """Pass B: Stratified hemisphere egress checks from candidate faces not yet marked visible."""
+        for face in candidate_faces:
+            if face.index in visible_face_indices or face.normal.length_squared < 1e-8:
+                continue
+
+            c = face.calc_center_median()
+            eps = min(1e-4 * radius, 0.02 * math.sqrt(max(1e-9, face.calc_area())))
+            for r_dir in cls._stratified_hemisphere_dirs(face.normal, num_egress_rays):
+                origin = c + (r_dir * eps)
+                hit_loc, _, hit_idx, _ = bvh_opaque.ray_cast(origin, r_dir)
+                if hit_idx is None or hit_loc is None or (hit_loc - origin).length > (2.0 * radius):
+                    visible_face_indices.add(face.index)
+                    break
 
     @staticmethod
     def _find_connected_islands(bm: bmesh.types.BMesh) -> List[List[bmesh.types.BMFace]]:
