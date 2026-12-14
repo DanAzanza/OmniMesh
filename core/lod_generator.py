@@ -21,11 +21,12 @@ from .lod_setup import (
     compute_scene_camera_fov_and_bounds,
     mark_lod_metadata,
     remove_existing_tier_object,
+    resolve_impostor_slot_index,
     resolve_source_collection_and_pivot,
     update_lod_summary_metrics,
 )
 from .lod_stats import _compute_lod0_stats, _count_triangles
-from .material_analyzer import MSFSMaterialAnalyzer, MSFSMaterialKind
+from .material_analyzer import MSFSMaterialAnalyzer
 from .materials import MaterialOptimizer
 from .metrics import CoupledTolerances, compute_coupled_tolerances, compute_distance_from_screen_size
 from .modifiers import ModifierManager
@@ -125,7 +126,6 @@ def _sanitize_and_decimate_tier_mesh(
                 resolution_y=run_ctx.render.resolution_y,
                 root_radius_m=root_radius_bu,
                 tau_sse=float(props.tau_sse),
-                protect_silhouettes=bool(props.preserve_silhouette),
                 world_matrix=target_obj.matrix_world,
             )
             culled_slender_count += res_slender.get("culled_islands", 0)
@@ -170,7 +170,7 @@ def _sanitize_and_decimate_tier_mesh(
     use_absolute = str(props.lod_preset_budget_mode) == "ABSOLUTE" and int(tier.target_tris) > 0
     if use_absolute:
         total_tris = run_ctx.total_lod0_tris
-        share = lod0_source_tris / float(total_tris) if (total_tris > 0 and lod0_source_tris > 0) else 1.0
+        share = (lod0_source_tris / float(total_tris)) if total_tris > 0 else 1.0
         target_tris = max(1, int(round(int(tier.target_tris) * share)))
     else:
         target_tris = max(1, int(round(lod0_source_tris * desired_lod0_ratio))) if lod0_source_tris > 0 else 0
@@ -452,12 +452,11 @@ def generate_all_lods(
                 logger.warning("Automatic impostor generation failed: %s", exc)
                 msg += f" (Note: Impostor generation skipped: {exc})"
 
-        impostor_skip_idx: int | None = None
-        if bool(props.enable_impostor_lod):
-            geom_count = sum(1 for t in lods_list if not bool(t.is_impostor))
-            if geom_count == len(lods_list) and bool(props.impostor_replace_last_lod) and len(lods_list) > 1:
-                geom_count -= 1
-            impostor_skip_idx = max(1, geom_count)
+        impostor_skip_idx = (
+            resolve_impostor_slot_index(lods_list, replace_last_lod=bool(props.impostor_replace_last_lod))
+            if bool(props.enable_impostor_lod)
+            else None
+        )
         cleanup_stale_lod_collections(
             base_name,
             len(lods_list),
@@ -506,5 +505,4 @@ __all__ = [
     "LayerCollectionGuard",
     "ModifierManager",
     "MSFSMaterialAnalyzer",
-    "MSFSMaterialKind",
 ]

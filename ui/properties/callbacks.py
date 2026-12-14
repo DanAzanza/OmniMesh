@@ -30,6 +30,7 @@ try:
         get_pipeline_state,
         set_pipeline_setting,
     )
+    from ...core.units import bu_to_meters, get_scene_unit_scale
     from ..utils import get_asset_base_meshes, get_asset_existing_lods, resolve_effective_asset_name
 except (ImportError, ValueError):
     from core.engine_import_presets import DEFAULT_ENGINE_IMPORT_PRESET_ID, EngineImportPresetManager
@@ -46,6 +47,7 @@ except (ImportError, ValueError):
         get_pipeline_state,
         set_pipeline_setting,
     )
+    from core.units import bu_to_meters, get_scene_unit_scale
     from ui.utils import get_asset_base_meshes, get_asset_existing_lods, resolve_effective_asset_name
 
 if TYPE_CHECKING:
@@ -348,6 +350,8 @@ def project_preset_tiers(props: Any, context: Any = None, asset_name: str = "", 
     center = (0.0, 0.0, 0.0)
     if all_coords:
         center, radius = compute_bounding_sphere(all_coords)
+        unit_scale = get_scene_unit_scale(ctx.scene if ctx else None)
+        radius = bu_to_meters(radius, unit_scale)
 
     cam_angle = 1.0471975511965976  # 60 deg
     sensor_fit = "AUTO"

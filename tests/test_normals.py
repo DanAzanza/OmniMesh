@@ -79,9 +79,17 @@ def test_reproject_custom_split_normals_configures_zero_ray_radius(monkeypatch):
     ok = NormalManager.reproject_custom_split_normals(mock_tgt, mock_src, delta_world=0.25, context=ctx)
     assert ok is True
     assert dt_mod.loop_mapping == "POLYINTERP_LNORPROJ"
+    assert dt_mod.use_max_distance is True
     assert dt_mod.ray_radius == 0.0
     assert dt_mod.max_distance >= 0.5
     mock_bpy.ops.object.modifier_apply.assert_called_once_with(modifier="__LOD_NORMAL_TRANSFER__")
+
+    # High-poly source switches to fast POLYINTERP_NEAREST while keeping use_max_distance=True
+    monkeypatch.setattr(NormalManager, "_HIGH_POLY_NORMAL_THRESHOLD", 2)
+    mock_src.data.polygons = [MagicMock(loop_indices=[0])] * 3
+    assert NormalManager.reproject_custom_split_normals(mock_tgt, mock_src, delta_world=0.25, context=ctx) is True
+    assert dt_mod.loop_mapping == "POLYINTERP_NEAREST"
+    assert dt_mod.use_max_distance is True
 
 
 def test_kdtree_normal_transfer_fallback_guards_and_singular_matrix(monkeypatch):

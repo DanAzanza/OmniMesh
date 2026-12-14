@@ -43,6 +43,7 @@ try:
         normalize_impostor_grid_size,
         resolve_effective_impostor_mode,
     )
+    from ..core.lod_setup import resolve_impostor_slot_index
     from ..exporters.shaders import export_companion_shaders
     from .impostor_viewport_ops import start_impostor_viewport_timer
     from .utils import (
@@ -71,6 +72,7 @@ except (ImportError, ValueError):
         normalize_impostor_grid_size,
         resolve_effective_impostor_mode,
     )
+    from core.lod_setup import resolve_impostor_slot_index
     from exporters.shaders import export_companion_shaders
     from ui.impostor_viewport_ops import start_impostor_viewport_timer
     from ui.utils import (
@@ -95,10 +97,10 @@ def _resolve_impostor_tier_index(
     """Returns the sequential LODn tier index for the asset's impostor (right after geometry LODs)."""
     lods = props.lods if props is not None else None
     if use_lod_settings and props is not None and lods and len(lods) > 0:
-        geom_count = sum(1 for tier in lods if not bool(tier.is_impostor))
-        if geom_count == len(lods) and bool(getattr(props, "impostor_replace_last_lod", False)) and len(lods) > 1:
-            geom_count -= 1
-        return max(1, geom_count)
+        return resolve_impostor_slot_index(
+            lods,
+            replace_last_lod=bool(getattr(props, "impostor_replace_last_lod", False)),
+        )
 
     max_mesh_tier = 0
     bdata_cols = bdata.collections if bdata is not None else None

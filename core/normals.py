@@ -31,6 +31,8 @@ logger = logging.getLogger(__name__)
 
 
 class NormalManager:
+    _HIGH_POLY_NORMAL_THRESHOLD = 100_000
+
     @staticmethod
     def ensure_sharp_edge_attribute(mesh: bpy.types.Mesh | None) -> bpy.types.Attribute | None:
         """
@@ -113,8 +115,11 @@ class NormalManager:
                 dt_mod.object = source_lod0
                 dt_mod.use_loop_data = True
                 dt_mod.data_types_loops = {"CUSTOM_NORMAL"}
-                dt_mod.loop_mapping = "POLYINTERP_LNORPROJ"
+                dt_mod.loop_mapping = (
+                    "POLYINTERP_NEAREST" if len(src_polys) > cls._HIGH_POLY_NORMAL_THRESHOLD else "POLYINTERP_LNORPROJ"
+                )
                 d = max(1e-4, delta_world)
+                dt_mod.use_max_distance = True
                 dt_mod.max_distance = max(2.0 * d, 0.05)
                 dt_mod.ray_radius = 0.0
             except (RuntimeError, ValueError, AttributeError) as exc:

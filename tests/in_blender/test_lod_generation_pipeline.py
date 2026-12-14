@@ -460,7 +460,6 @@ class TestLODGenerationPipeline(unittest.TestCase):
                     resolution_y=1080,
                     root_radius_m=5.0,
                     tau_sse=0.5,
-                    protect_silhouettes=True,
                 )
                 self.assertEqual(res["culled_islands"], 2)
                 self.assertGreater(res["culled_faces"], 1)

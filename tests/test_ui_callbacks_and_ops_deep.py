@@ -171,6 +171,14 @@ def test_callbacks_asset_state_and_tiers_deep() -> None:
         assert len(props.lods) > 0
         callbacks.on_active_asset_updated(props, ctx)
 
+        # Millimeter scene converts 1000 BU bounding sphere radius to 1.0 physical meter
+        ctx.scene.unit_settings.scale_length = 0.001
+        v_neg = MagicMock(co=(-1000.0, 0.0, 0.0))
+        v_pos = MagicMock(co=(1000.0, 0.0, 0.0))
+        base_obj.data.vertices = [v_neg, v_pos]
+        callbacks.project_preset_tiers(props, ctx, asset_name="HeroAssetMM", ignore_cache=True)
+        assert abs(float(props.bounding_radius) - 1.0) < 1e-4
+
     # on_lod_preset_updated & on_lod_budget_mode_updated & on_active_lod_index_updated & on_virtual_distance_updated
     with (
         patch("core.lod_presets.LODPresetManager.set_last_active_preset"),

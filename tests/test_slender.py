@@ -279,7 +279,7 @@ def test_flat_sheet_preserved_while_thin_ribbon_and_open_tube_culled():
     assert deg_res["thickness"] == 0.0
     assert deg_res["aspect_ratio"] == 0.0
 
-    # 5. End-to-end cull check with all 3 non-degenerate islands in one BMesh and protect_silhouettes=True
+    # 5. End-to-end cull check with all 3 non-degenerate islands in one BMesh
     bm = MagicMock()
     bm.faces = flat_quad + thin_ribbon + open_tube
     mock_bmesh_mod = MagicMock()
@@ -294,7 +294,6 @@ def test_flat_sheet_preserved_while_thin_ribbon_and_open_tube_culled():
             resolution_y=1080,
             root_radius_m=5.0,
             tau_sse=0.5,
-            protect_silhouettes=True,
         )
 
     assert res["culled_islands"] == 2

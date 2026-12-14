@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 import logging
 import math
 from typing import TYPE_CHECKING, cast
@@ -132,6 +133,14 @@ def cleanup_stale_lod_collections(
         removed_count += 1
 
     return removed_count
+
+
+def resolve_impostor_slot_index(lods: Sequence[LODTierProtocol], *, replace_last_lod: bool) -> int:
+    """Returns the sequential LODn tier index reserved for the asset's impostor."""
+    geom_count = sum(1 for tier in lods if not bool(tier.is_impostor))
+    if geom_count == len(lods) and replace_last_lod and len(lods) > 1:
+        geom_count -= 1
+    return max(1, geom_count)
 
 
 def update_lod_summary_metrics(

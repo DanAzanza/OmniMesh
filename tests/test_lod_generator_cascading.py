@@ -164,7 +164,6 @@ def test_cascading_pipeline_occlusion_once_lod0_normals_and_count_reset() -> Non
         assert m_norm.call_args_list[0].args[:2] == (lod1_obj, lod0_obj)
         assert m_norm.call_args_list[1].args[:2] == (lod2_obj, lod0_obj)
         assert props.last_culled_slender_count == 4
-        assert m_sl.call_args_list[0].kwargs["protect_silhouettes"] is True
         assert m_sl.call_args_list[0].kwargs["world_matrix"] is lod1_obj.matrix_world
 
 
@@ -573,6 +572,8 @@ def test_unit_scale_bounds_and_absolute_budget_and_impostor_skip() -> None:
         impostor_replace_last_lod=True,
     )
     assert _resolve_impostor_tier_index("Plane", imp_props, None, use_lod_settings=True) == 2
+    assert lod_setup_mod.resolve_impostor_slot_index(imp_props.lods, replace_last_lod=False) == 3
+    assert lod_setup_mod.resolve_impostor_slot_index([imp_props.lods[0]], replace_last_lod=True) == 1
 
     # 4. ABSOLUTE mode proportional multi-mesh split & boundary no-reduction floor (target_tris >= total_lod0_tris)
     bdata_mm = MagicMock()

@@ -241,7 +241,6 @@ class SlenderFeatureCuller:
         resolution_y: int = 1080,
         root_radius_m: float = 1.0,
         tau_sse: float = 0.08,
-        protect_silhouettes: bool = False,
         world_matrix: Matrix | None = None,
     ) -> dict[str, int]:
         """
@@ -253,7 +252,6 @@ class SlenderFeatureCuller:
         if not bm or bm.faces is None or len(bm.faces) == 0:
             return {"culled_islands": 0, "culled_faces": 0}
 
-        del protect_silhouettes
         delta_world = cls.compute_world_tolerance(
             tau_sse=tau_sse,
             screen_size_pct=screen_size_pct,
