@@ -40,6 +40,7 @@ class SlenderFeatureCuller:
     """
 
     MIN_ASPECT_RATIO = 4.0  # Length-to-thickness ratio for slender rods/wires
+    MAX_RELATIVE_CULL_FRACTION = 0.03  # Never cull parts thicker than 3% of asset radius on far LODs
 
     @staticmethod
     def compute_hydraulic_thickness(volume: float, surface_area: float) -> float:
@@ -210,15 +211,17 @@ class SlenderFeatureCuller:
                 total_b_len = sum(math.dist(vert_coords[e.verts[0]], vert_coords[e.verts[1]]) for e in boundary_edges)
             else:
                 total_b_len = sum(e.calc_length() for e in boundary_edges)
-            # Typically 2 end rings for an open tube
+            # Typically 2 end rings for an open tube; floor by surface-area width so tiny pinholes never mimic tubes
             num_rings = 2 if len(boundary_edges) >= 6 else 1
             avg_ring_circ = total_b_len / num_rings
             d_ring = avg_ring_circ / math.pi
-            if 1e-5 < d_ring < max_dim:
-                ar_tube = max_dim / max(1e-6, d_ring)
+            t_area = total_area / (math.pi * max_dim) if max_dim > 1e-6 else d_ring
+            t_tube = max(d_ring, t_area)
+            if 1e-5 < t_tube < max_dim:
+                ar_tube = max_dim / max(1e-6, t_tube)
                 if ar_tube >= cls.MIN_ASPECT_RATIO:
                     return {
-                        "thickness": d_ring,
+                        "thickness": t_tube,
                         "aspect_ratio": ar_tube,
                         "volume": abs_vol,
                         "area": total_area,
@@ -261,6 +264,8 @@ class SlenderFeatureCuller:
             resolution_y=resolution_y,
             root_radius_m=root_radius_m,
         )
+        max_cull_delta = max(1e-4, float(root_radius_m) * cls.MAX_RELATIVE_CULL_FRACTION)
+        delta_world = min(delta_world, max_cull_delta)
 
         # 1. Extract connected face islands
         visited_faces: set[bmesh.types.BMFace] = set()

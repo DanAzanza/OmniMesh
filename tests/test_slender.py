@@ -366,3 +366,78 @@ def test_watertight_glass_sheet_preserved_while_closed_wire_culled():
     deleted = mock_bmesh_mod.ops.delete.call_args.kwargs["geom"]
     assert all(f in deleted for f in closed_wire)
     assert all(f not in deleted for f in glass_sheet)
+
+
+def test_pinhole_body_panel_and_far_lod_structural_parts_preserved():
+    """Verify pinholes in large panels do not trigger Case 2 and far LODs cap delta_world at 3% of radius."""
+    # 1. Large panel (1.5m x 1.0m) with a 2-edge tiny pinhole (omitted top cap face leaving 1 open tri cutout)
+    # Build two stacked faces with an internal tiny slit so total_area ~= 3.0 m2 and boundary perimeter ~= 0.04 m
+    pinhole_panel = _make_mock_island(
+        [
+            (0.0, 0.0, 0.0),
+            (1.5, 0.0, 0.0),
+            (1.5, 1.0, 0.0),
+            (0.0, 1.0, 0.0),
+            (0.75, 0.5, 0.01),
+            (0.76, 0.5, 0.01),
+        ],
+        [
+            (0, 1, 2, 3),
+            (0, 1, 4),
+            (1, 2, 4),
+            (2, 3, 5),
+            (3, 0, 5),
+        ],
+    )
+    panel_res = SlenderFeatureCuller.analyze_island_geometry(pinhole_panel)
+    assert panel_res["thickness"] > 0.3
+    assert panel_res["aspect_ratio"] < SlenderFeatureCuller.MIN_ASPECT_RATIO
+
+    # 2. Structural side skirt (2.0m x 0.12m x 0.12m) at extreme far screen 1.56% (radius 2.75m -> cap ~0.0825m)
+    sx, sy, sz = 2.0, 0.12, 0.12
+    box_faces = [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]
+    skirt_coords = [
+        (0.0, 0.0, 0.0),
+        (sx, 0.0, 0.0),
+        (sx, sy, 0.0),
+        (0.0, sy, 0.0),
+        (0.0, 0.0, sz),
+        (sx, 0.0, sz),
+        (sx, sy, sz),
+        (0.0, sy, sz),
+    ]
+    side_skirt = _make_mock_island(skirt_coords, box_faces)
+
+    # Thin trim wire (2.0m x 0.01m x 0.01m) IS below 0.0825m cap and MUST still be culled
+    wx, wy, wz = 2.0, 0.01, 0.01
+    wire_coords = [
+        (0.0, 0.0, 0.0),
+        (wx, 0.0, 0.0),
+        (wx, wy, 0.0),
+        (0.0, wy, 0.0),
+        (0.0, 0.0, wz),
+        (wx, 0.0, wz),
+        (wx, wy, wz),
+        (0.0, wy, wz),
+    ]
+    thin_wire = _make_mock_island(wire_coords, box_faces)
+
+    bm = MagicMock()
+    bm.faces = side_skirt + thin_wire
+    mock_bmesh_mod = MagicMock()
+    with (
+        patch("core.slender.bmesh", mock_bmesh_mod),
+        patch("core.sanitizer.MeshSanitizer.clean_loose_and_degenerates"),
+    ):
+        res = SlenderFeatureCuller.cull_slender_features(
+            bm,
+            screen_size_pct=1.56,
+            resolution_y=1080,
+            root_radius_m=2.75,
+            tau_sse=0.08,
+        )
+
+    assert res["culled_islands"] == 1
+    deleted = mock_bmesh_mod.ops.delete.call_args.kwargs["geom"]
+    assert all(f in deleted for f in thin_wire)
+    assert all(f not in deleted for f in side_skirt)
