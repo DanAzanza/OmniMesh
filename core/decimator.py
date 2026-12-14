@@ -138,7 +138,11 @@ class MeshDecimator:
         return pinned_vert_indices
 
     @staticmethod
-    def apply_planar_limited_dissolve(bm: bmesh.types.BMesh | None, angle_limit_rad: float):
+    def apply_planar_limited_dissolve(
+        bm: bmesh.types.BMesh | None,
+        angle_limit_rad: float,
+        delimit: set[DecimateDelimit] | None = None,
+    ):
         """
         Executes coplanar face decimation up to angle_limit_rad, preserving seams, sharp marks,
         and material boundaries.
@@ -150,6 +154,10 @@ class MeshDecimator:
         if len(bm.faces) <= 1 or len(bm.edges) == 0:
             return
 
+        active_delimit: set[DecimateDelimit] = (
+            set(delimit) if delimit is not None else {"SEAM", "SHARP", "MATERIAL", "UV"}
+        )
+
         try:
             bm.verts.ensure_lookup_table()
             bm.edges.ensure_lookup_table()
@@ -159,7 +167,7 @@ class MeshDecimator:
                 bm,
                 angle_limit=min(math.radians(89.0), max(1e-4, angle_limit_rad)),
                 use_dissolve_boundaries=False,
-                delimit={"SEAM", "SHARP", "MATERIAL", "UV"},
+                delimit=active_delimit,
                 edges=bm.edges[:],
                 verts=bm.verts[:],
             )

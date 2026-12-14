@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 import logging
+import math
 from typing import TYPE_CHECKING, cast
 
 from .decimator import DecimateDelimit, MeshDecimator
@@ -73,20 +74,6 @@ class _LODRunContext:
     total_lod0_tris: int = 0
 
 
-def _compute_local_merge_dist(obj: bpy.types.Object, world_dist: float) -> float:
-    """Converts a world-space merge threshold into object-local space using mean world scale."""
-    if world_dist <= 1e-8:
-        return 0.0
-    if obj.matrix_world is None:
-        return world_dist
-    try:
-        scale = obj.matrix_world.to_scale()
-        avg_scale = (abs(float(scale[0])) + abs(float(scale[1])) + abs(float(scale[2]))) / 3.0
-    except (AttributeError, TypeError, ValueError, IndexError):
-        return world_dist
-    return world_dist / avg_scale if avg_scale > 1e-6 else world_dist
-
-
 def _sanitize_and_decimate_tier_mesh(
     target_obj: bpy.types.Object,
     target_mesh: bpy.types.Mesh,
@@ -99,11 +86,13 @@ def _sanitize_and_decimate_tier_mesh(
     *,
     is_from_lod0: bool = True,
 ) -> tuple[int, bool]:
-    """Runs sanitize, occlusion, slender culling, welding, pruning, and QEM; returns (culled_count, needs_normals)."""
+    """Runs sanitize, occlusion, slender culling, planar pre-dissolve, pruning, and QEM Collapse."""
     props = run_ctx.props
     bm = bmesh.new()
     culled_slender_count = 0
-    merged_verts = 0
+    planar_applied = False
+    screen_pct = float(tier.screen_size_pct)
+    pin_uv = bool(props.pin_uv_seams) and screen_pct >= 10.0
     try:
         bm.from_mesh(target_mesh)
         if is_from_lod0:
@@ -123,7 +112,7 @@ def _sanitize_and_decimate_tier_mesh(
             root_radius_bu = meters_to_bu(run_ctx.radius, run_ctx.unit_scale)
             res_slender = SlenderFeatureCuller.cull_slender_features(
                 bm,
-                screen_size_pct=float(tier.screen_size_pct),
+                screen_size_pct=screen_pct,
                 resolution_y=run_ctx.render.resolution_y,
                 root_radius_m=root_radius_bu,
                 tau_sse=float(props.tau_sse),
@@ -131,12 +120,13 @@ def _sanitize_and_decimate_tier_mesh(
             )
             culled_slender_count += res_slender.get("culled_islands", 0)
 
-        epsilon_merge_bu = meters_to_bu(tolerances.epsilon_merge, run_ctx.unit_scale)
-        local_merge_dist = _compute_local_merge_dist(target_obj, epsilon_merge_bu)
-        if local_merge_dist > 1e-8:
-            merged_verts = MeshSanitizer.merge_doubles_boundary_safe(bm, dist=local_merge_dist)
-            if merged_verts > 0:
-                MeshSanitizer.clean_loose_and_degenerates(bm)
+        if screen_pct < 15.0 and desired_lod0_ratio < 0.999:
+            planar_deg = min(5.0, max(1.0, tolerances.planar_angle_deg * 0.25))
+            planar_delimit: set[DecimateDelimit] = {"SEAM", "SHARP", "MATERIAL"}
+            if pin_uv:
+                planar_delimit.add("UV")
+            MeshDecimator.apply_planar_limited_dissolve(bm, math.radians(planar_deg), delimit=planar_delimit)
+            planar_applied = True
 
         bm.to_mesh(target_mesh)
     finally:
@@ -185,7 +175,7 @@ def _sanitize_and_decimate_tier_mesh(
         effective_qem_ratio = max(0.001, min(1.0, effective_qem_ratio))
 
         delimit: set[DecimateDelimit] = set()
-        if bool(props.pin_uv_seams):
+        if pin_uv:
             delimit.add("UV")
         if bool(props.pin_material_borders):
             delimit.add("MATERIAL")
@@ -198,7 +188,7 @@ def _sanitize_and_decimate_tier_mesh(
             context=run_ctx.context,
         )
 
-    return culled_slender_count, bool(needs_reduction or merged_verts > 0)
+    return culled_slender_count, bool(needs_reduction or planar_applied)
 
 
 def _finalize_tier_armature_and_metrics(

@@ -3,7 +3,7 @@ Unit tests for OmniMesh Decimation & Simplification Engine.
 """
 
 from __future__ import annotations
-from typing import TYPE_CHECKING as _TC, Any as _Any
+from typing import TYPE_CHECKING as _TC, Any as _Any, cast
 
 if _TC:
     _MockBase: type[_Any] = object
@@ -313,3 +313,140 @@ def test_lod_generator_pure_di_with_mock_blend_data(monkeypatch):
     success, msg = generate_all_lods(context=mock_ctx, props=None, mesh_objs=[], blend_data=bdata)
     assert success is False
     assert "no mesh objects" in msg.lower()
+
+
+def test_apply_planar_limited_dissolve_forwards_custom_delimit(monkeypatch):
+    """Verify apply_planar_limited_dissolve passes custom delimit sets cleanly to bmesh.ops.dissolve_limit."""
+    import math
+
+    class _BMSeq(list):
+        def ensure_lookup_table(self) -> None:
+            pass
+
+        def index_update(self) -> None:
+            pass
+
+    mock_bmesh = MagicMock()
+    monkeypatch.setattr("core.decimator.bmesh", mock_bmesh)
+    bm = MagicMock()
+    bm.verts = _BMSeq([MagicMock()])
+    bm.faces = _BMSeq([MagicMock(), MagicMock()])
+    bm.edges = _BMSeq([MagicMock()])
+
+    MeshDecimator.apply_planar_limited_dissolve(bm, math.radians(3.0), delimit={"SEAM", "SHARP", "MATERIAL"})
+    mock_bmesh.ops.dissolve_limit.assert_called_once()
+    assert mock_bmesh.ops.dissolve_limit.call_args.kwargs["delimit"] == {"SEAM", "SHARP", "MATERIAL"}
+
+
+def test_far_tier_applies_planar_dissolve_and_relaxes_uv_delimit(monkeypatch):
+    """Verify tiers below 15% screen run gentle planar dissolve and drop UV delimit below 10%."""
+    import math
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    import core.lod_generator as lg_mod
+    import core.lod_setup as lod_setup_mod
+
+    class _Vec3:
+        def __init__(self, x: float, y: float, z: float) -> None:
+            self.x, self.y, self.z = x, y, z
+
+        def __getitem__(self, idx: int) -> float:
+            return (self.x, self.y, self.z)[idx]
+
+    def _mk_mesh(name: str, poly_count: int) -> MagicMock:
+        p = MagicMock(vertices=(0, 1, 2))
+        data = MagicMock(polygons=[p] * poly_count, vertices=[MagicMock(co=(0.0, 0.0, 0.0))], shape_keys=None)
+        return MagicMock(
+            name=name,
+            type="MESH",
+            data=data,
+            users_collection=[],
+            modifiers=[],
+            material_slots=[],
+            vertex_groups=[],
+            bound_box=[(-1.0, -1.0, -1.0), (1.0, 1.0, 1.0)],
+            lod_tool=MagicMock(),
+            matrix_world=MagicMock(to_scale=MagicMock(return_value=(1.0, 1.0, 1.0))),
+        )
+
+    lod0_obj = _mk_mesh("Camaro", 1000)
+    lod1_obj = _mk_mesh("Camaro_LOD1", 1000)
+    lod2_obj = _mk_mesh("Camaro_LOD2", 1000)
+    lod0_obj.copy.return_value, lod0_obj.data.copy.return_value = lod1_obj, lod1_obj.data
+    lod1_obj.copy.return_value, lod1_obj.data.copy.return_value = lod2_obj, lod2_obj.data
+
+    def _mk_tier(s: float, t: float) -> SimpleNamespace:
+        return SimpleNamespace(
+            screen_size_pct=s,
+            target_tris_pct=t,
+            distance_m=15.0,
+            actual_tris=0,
+            actual_triangles=0,
+            mat_slots_count=0,
+            generated_obj=None,
+            state="PLANNED",
+            target_tris=0,
+            is_impostor=False,
+        )
+
+    props = SimpleNamespace(
+        lods=[_mk_tier(100.0, 100.0), _mk_tier(50.0, 50.0), _mk_tier(6.25, 6.25)],
+        tau_sse=0.08,
+        enable_occlusion_culling=False,
+        occlusion_lod_start=1,
+        occlusion_ray_density=16,
+        occlusion_evaluate_alpha=False,
+        enable_slender_culling=True,
+        preserve_silhouette=True,
+        preserve_slot_indexing=True,
+        enable_bone_pruning=False,
+        max_bone_influences=4,
+        purge_shape_keys=False,
+        pin_uv_seams=True,
+        pin_material_borders=True,
+        msfs_preserve_decals=False,
+        enable_impostor_lod=False,
+        impostor_replace_last_lod=False,
+        lod_preset_budget_mode="PERCENTAGE",
+        last_culled_slender_count=0,
+        last_generated_base_tris=0,
+        last_generated_final_tris=0,
+        last_generated_reduction_pct=0.0,
+        last_generated_tier_count=0,
+    )
+    ctx = MagicMock()
+    ctx.scene.camera = None
+    ctx.scene.render.resolution_x = 1920
+    ctx.scene.render.resolution_y = 1080
+    ctx.scene.unit_settings.scale_length = 1.0
+    fake_bm = MagicMock()
+    fake_bm.new.return_value = MagicMock()
+
+    with (
+        patch.object(lg_mod, "bpy", MagicMock()),
+        patch.object(lg_mod, "bmesh", fake_bm),
+        patch.object(lod_setup_mod, "Vector", lambda b: _Vec3(b[0], b[1], b[2])),
+        patch.object(
+            lg_mod.CollectionCloneDAG,
+            "wrap_loose_objects_into_root_collection",
+            return_value=(MagicMock(), MagicMock()),
+        ),
+        patch.object(lg_mod.CollectionCloneDAG, "get_or_create_sibling_collection", return_value=MagicMock()),
+        patch.object(lg_mod.CollectionCloneDAG, "clone_collection_hierarchy", return_value={"pivot": MagicMock()}),
+        patch.object(lg_mod.MeshSanitizer, "sanitize_mesh_full"),
+        patch.object(lg_mod.SlenderFeatureCuller, "cull_slender_features", return_value={"culled_islands": 0}),
+        patch.object(lg_mod.MeshDecimator, "apply_planar_limited_dissolve") as m_planar,
+        patch.object(lg_mod.MeshDecimator, "execute_decimate_qem") as m_qem,
+        patch.object(lg_mod.MaterialOptimizer, "consolidate_micro_materials"),
+        patch.object(lg_mod.NormalManager, "reproject_custom_split_normals"),
+    ):
+        ok, _ = generate_all_lods(ctx, cast(_Any, props), [lod0_obj], base_name="Camaro", blend_data=MagicMock())
+        assert ok is True
+        m_planar.assert_called_once()
+        angle_rad = m_planar.call_args.args[1]
+        assert math.radians(1.0) - 1e-5 <= angle_rad <= math.radians(5.0) + 1e-5
+        assert m_planar.call_args.kwargs["delimit"] == {"SEAM", "SHARP", "MATERIAL"}
+        assert m_qem.call_count == 2
+        assert m_qem.call_args_list[0].kwargs["delimit"] == {"UV", "MATERIAL"}
+        assert m_qem.call_args_list[1].kwargs["delimit"] == {"MATERIAL"}
