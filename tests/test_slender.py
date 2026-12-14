@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import math
 from typing import Any, cast
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from core.slender import SlenderFeatureCuller
 
@@ -196,3 +196,109 @@ def test_analyze_island_geometry_world_matrix_scaling():
     assert math.isclose(small_res["area"], 6.0 * (0.01**2), rel_tol=1e-4)
     assert math.isclose(large_res["area"], 6.0 * (10.0**2), rel_tol=1e-4)
     assert math.isclose(large_res["volume"], 1000.0, rel_tol=1e-4)
+
+
+def _make_mock_island(coords: list[tuple[float, float, float]], face_defs: list[tuple[int, ...]]) -> list[MagicMock]:
+    """Build a connected mock BMFace island with realistic vertices, edges, and areas."""
+    verts = [MagicMock(co=c) for c in coords]
+    faces: list[MagicMock] = []
+    edge_map: dict[tuple[int, int], MagicMock] = {}
+
+    for idxs in face_defs:
+        f = MagicMock()
+        f.verts = [verts[i] for i in idxs]
+        f.edges = []
+        p0 = coords[idxs[0]]
+        area = 0.0
+        for i in range(1, len(idxs) - 1):
+            p1, p2 = coords[idxs[i]], coords[idxs[i + 1]]
+            ax = (p1[1] - p0[1]) * (p2[2] - p0[2]) - (p1[2] - p0[2]) * (p2[1] - p0[1])
+            ay = (p1[2] - p0[2]) * (p2[0] - p0[0]) - (p1[0] - p0[0]) * (p2[2] - p0[2])
+            az = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p1[1] - p0[1]) * (p2[0] - p0[0])
+            area += 0.5 * math.sqrt(ax * ax + ay * ay + az * az)
+        f.calc_area.return_value = area
+        faces.append(f)
+
+    for fi, idxs in enumerate(face_defs):
+        f_edges = []
+        for k in range(len(idxs)):
+            a, b = idxs[k], idxs[(k + 1) % len(idxs)]
+            key = (min(a, b), max(a, b))
+            if key not in edge_map:
+                e = MagicMock()
+                e.link_faces = []
+                e.calc_length.return_value = math.dist(coords[a], coords[b])
+                edge_map[key] = e
+            edge_map[key].link_faces.append(faces[fi])
+            f_edges.append(edge_map[key])
+        faces[fi].edges = f_edges
+
+    return faces
+
+
+def test_flat_sheet_preserved_while_thin_ribbon_and_open_tube_culled():
+    """Verify Case 3 preserves large flat single-sided panels while culling thin ribbons and open tubes."""
+    # 1. Large flat single-sided quad (2.0m x 1.0m x 0.0m) -> mid_dim = 1.0, AR = 2.0 (must NOT cull)
+    flat_quad = _make_mock_island(
+        [(0.0, 0.0, 0.0), (2.0, 0.0, 0.0), (2.0, 1.0, 0.0), (0.0, 1.0, 0.0)],
+        [(0, 1, 2, 3)],
+    )
+    quad_res = SlenderFeatureCuller.analyze_island_geometry(flat_quad)
+    assert math.isclose(quad_res["thickness"], 1.0, rel_tol=1e-5)
+    assert math.isclose(quad_res["aspect_ratio"], 2.0, rel_tol=1e-5)
+
+    # 2. Thin flat single-sided ribbon (2.0m x 0.01m x 0.0m) -> mid_dim = 0.01, AR = 200.0 (MUST cull)
+    thin_ribbon = _make_mock_island(
+        [(0.0, 0.0, 0.0), (2.0, 0.0, 0.0), (2.0, 0.01, 0.0), (0.0, 0.01, 0.0)],
+        [(0, 1, 2, 3)],
+    )
+    ribbon_res = SlenderFeatureCuller.analyze_island_geometry(thin_ribbon)
+    assert math.isclose(ribbon_res["thickness"], 0.01, rel_tol=1e-5)
+    assert math.isclose(ribbon_res["aspect_ratio"], 200.0, rel_tol=1e-5)
+
+    # 3. Thin open-ended 8-sided tube (radius=0.005m, length=2.0m, uncapped) -> diameter ~= 0.01 (MUST cull)
+    sides = 8
+    radius = 0.005
+    tube_coords = []
+    for z in (0.0, 2.0):
+        for s in range(sides):
+            ang = 2.0 * math.pi * s / sides
+            tube_coords.append((radius * math.cos(ang), radius * math.sin(ang), z))
+    tube_faces = [(s, (s + 1) % sides, sides + ((s + 1) % sides), sides + s) for s in range(sides)]
+    open_tube = _make_mock_island(tube_coords, tube_faces)
+    tube_res = SlenderFeatureCuller.analyze_island_geometry(open_tube)
+    assert math.isclose(tube_res["thickness"], 0.01, rel_tol=0.05)
+    assert tube_res["aspect_ratio"] > 150.0
+
+    # 4. Degenerate zero-width line triangle (2.0m x 0.0m x 0.0m) -> thickness = 0.0, AR = 0.0
+    degenerate_island = _make_mock_island(
+        [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (2.0, 0.0, 0.0)],
+        [(0, 1, 2)],
+    )
+    deg_res = SlenderFeatureCuller.analyze_island_geometry(degenerate_island)
+    assert deg_res["thickness"] == 0.0
+    assert deg_res["aspect_ratio"] == 0.0
+
+    # 5. End-to-end cull check with all 3 non-degenerate islands in one BMesh and protect_silhouettes=True
+    bm = MagicMock()
+    bm.faces = flat_quad + thin_ribbon + open_tube
+    mock_bmesh_mod = MagicMock()
+
+    with (
+        patch("core.slender.bmesh", mock_bmesh_mod),
+        patch("core.sanitizer.MeshSanitizer.clean_loose_and_degenerates"),
+    ):
+        res = SlenderFeatureCuller.cull_slender_features(
+            bm,
+            screen_size_pct=10.0,
+            resolution_y=1080,
+            root_radius_m=5.0,
+            tau_sse=0.5,
+            protect_silhouettes=True,
+        )
+
+    assert res["culled_islands"] == 2
+    deleted_geom = mock_bmesh_mod.ops.delete.call_args.kwargs["geom"]
+    assert flat_quad[0] not in deleted_geom
+    assert all(f in deleted_geom for f in thin_ribbon)
+    assert all(f in deleted_geom for f in open_tube)

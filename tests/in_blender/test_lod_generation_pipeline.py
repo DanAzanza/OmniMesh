@@ -437,8 +437,23 @@ class TestLODGenerationPipeline(unittest.TestCase):
             try:
                 bm.from_mesh(cast(Any, cable.data))
                 self.assertTrue(any(e.is_boundary for e in bm.edges))
-                # Include a solid main hull island so total-extinction protection preserves the hull and culls the cable
+                # Include a solid main hull island, a large 2m x 1m flat sheet, and a thin 2m x 0.01m ribbon
                 bmesh.ops.create_cube(bm, size=4.0)
+                flat_v = [
+                    bm.verts.new((10.0, 0.0, 0.0)),
+                    bm.verts.new((12.0, 0.0, 0.0)),
+                    bm.verts.new((12.0, 1.0, 0.0)),
+                    bm.verts.new((10.0, 1.0, 0.0)),
+                ]
+                flat_face = bm.faces.new(flat_v)
+                rib_v = [
+                    bm.verts.new((20.0, 0.0, 0.0)),
+                    bm.verts.new((22.0, 0.0, 0.0)),
+                    bm.verts.new((22.0, 0.01, 0.0)),
+                    bm.verts.new((20.0, 0.01, 0.0)),
+                ]
+                rib_face = bm.faces.new(rib_v)
+                bm.faces.ensure_lookup_table()
                 res = SlenderFeatureCuller.cull_slender_features(
                     bm,
                     screen_size_pct=10.0,
@@ -447,8 +462,10 @@ class TestLODGenerationPipeline(unittest.TestCase):
                     tau_sse=0.5,
                     protect_silhouettes=True,
                 )
-                self.assertEqual(res["culled_islands"], 1)
-                self.assertGreater(res["culled_faces"], 0)
+                self.assertEqual(res["culled_islands"], 2)
+                self.assertGreater(res["culled_faces"], 1)
+                self.assertTrue(flat_face.is_valid)
+                self.assertFalse(rib_face.is_valid)
             finally:
                 bm.free()
 

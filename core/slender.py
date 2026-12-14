@@ -172,7 +172,6 @@ class SlenderFeatureCuller:
         dz = max(0.0, max_co[2] - min_co[2])
         dims = sorted([dx, dy, dz])
         max_dim = dims[2]
-        min_dim = dims[0]
         mid_dim = dims[1]
 
         abs_vol = abs(signed_volume)
@@ -223,9 +222,9 @@ class SlenderFeatureCuller:
                         "max_dim": max_dim,
                     }
 
-        # 3. Open ribbon / flat sheet fallback: use bounding extents
-        t_obb = min(mid_dim, max(1e-6, min_dim))
-        ar_obb = max_dim / max(1e-6, t_obb)
+        # 3. Open ribbon / flat sheet fallback: use visible width (mid_dim), never zero-thickness min_dim
+        t_obb = mid_dim
+        ar_obb = max_dim / t_obb if t_obb > 1e-9 else 0.0
         return {
             "thickness": t_obb,
             "aspect_ratio": ar_obb,
