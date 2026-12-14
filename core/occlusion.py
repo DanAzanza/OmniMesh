@@ -15,6 +15,7 @@ import numpy as np
 
 from .compat import Vector, free_image_buffers
 from .exceptions import MaterialError
+from .gpu_occlusion import GPUOcclusionRenderer
 
 logger = logging.getLogger(__name__)
 
@@ -193,62 +194,121 @@ class HardenedOcclusionCuller:
         # 2. Island-Level Decomposition (Connected Components)
         islands = cls._find_connected_islands(bm)
 
-        # 3. Build BVH over opaque geometry
-        opaque_faces = [f for f in bm.faces if not trans_slots.get(f.material_index, False)]
-
-        # If all faces are transparent, nothing is occluded
-        if not opaque_faces or not BVHTree:
+        # 3. Compute Bounding Sphere & Verify Opaque Geometry
+        center, radius = compute_bounding_sphere([v.co for v in bm.verts])
+        if radius < 1e-6 or not any(not trans_slots.get(f.material_index, False) for f in bm.faces):
             return {"culled_faces": 0, "culled_islands": 0}
 
-        # Build BVH tree strictly over opaque geometry with explicit face index mapping
+        # 4. Primary Hardware GPUOffScreen Icosahedron Pass (falls back cleanly to BVH in headless mode)
+        gpu_visible: Set[int] | None = None
+        try:
+            gpu_visible = GPUOcclusionRenderer.render_visible_face_indices(
+                bm,
+                (float(center[0]), float(center[1]), float(center[2])),
+                radius,
+                trans_slots,
+                num_views=32 if ray_density >= 12 else 12,
+            )
+        except (RuntimeError, OSError) as exc:
+            logger.warning("GPUOffScreen occlusion unavailable (%s); using BVH fallback", exc)
+            gpu_visible = None
+        if gpu_visible is not None:
+            visible_face_indices = gpu_visible
+            candidate_set: Set[int] | None = None
+            is_high_poly = False
+        else:
+            bvh_res = cls._compute_bvh_visibility(
+                bm,
+                islands,
+                trans_slots,
+                (float(center[0]), float(center[1]), float(center[2])),
+                radius,
+                ray_density,
+                delta_world,
+            )
+            if bvh_res is None:
+                return {"culled_faces": 0, "culled_islands": 0}
+            visible_face_indices, candidate_set, is_high_poly = bvh_res
+
+        # 5. Island Quorum & Clean Removal (enforce island-only in high-poly sampled mode)
+        effective_mode = "ISLAND_ONLY" if is_high_poly else mode
+        faces_to_delete: List[bmesh.types.BMVert | bmesh.types.BMEdge | bmesh.types.BMFace] = []
+        culled_islands_count = 0
+
+        for island in islands:
+            eval_faces = [f for f in island if f.index in candidate_set] if candidate_set is not None else island
+            if not eval_faces:
+                continue
+            total_eval_area = sum(f.calc_area() for f in eval_faces)
+            vis_eval_area = sum(f.calc_area() for f in eval_faces if f.index in visible_face_indices)
+            vis_ratio = vis_eval_area / max(1e-9, total_eval_area)
+
+            if vis_ratio < 0.02:  # Less than 2% visible -> Purge entire island cleanly
+                faces_to_delete.extend(island)
+                culled_islands_count += 1
+            elif effective_mode != "ISLAND_ONLY":
+                faces_to_delete.extend(f for f in island if f.index not in visible_face_indices)
+
+        # 6. Execute Deletion & Post-Cull Hole Sealing
+        culled_count = len(faces_to_delete)
+        if culled_count > 0 and culled_count < total_initial_faces:
+            bmesh.ops.delete(bm, geom=faces_to_delete, context="FACES")
+            bm.faces.ensure_lookup_table()
+            bm.edges.ensure_lookup_table()
+            bm.verts.ensure_lookup_table()
+
+            if effective_mode != "ISLAND_ONLY":
+                # Seal severed boundary holes only when face-level culling can open interior seams
+                from .topology_repair import TopologyRepairEngine
+
+                TopologyRepairEngine.fill_small_boundary_holes(bm, max_edges=6)
+
+            MeshSanitizer.clean_loose_and_degenerates(bm)
+
+        return {"culled_faces": culled_count, "culled_islands": culled_islands_count}
+
+    @classmethod
+    def _compute_bvh_visibility(
+        cls,
+        bm: bmesh.types.BMesh,
+        islands: Sequence[Sequence[bmesh.types.BMFace]],
+        trans_slots: Dict[int, bool],
+        center: tuple[float, float, float],
+        radius: float,
+        ray_density: int,
+        delta_world: float,
+    ) -> tuple[Set[int], Set[int] | None, bool] | None:
+        """Dual-BVH CPU raycast fallback when GPU offscreen rendering is unavailable."""
+        if not BVHTree:
+            return None
+
+        opaque_faces = [f for f in bm.faces if not trans_slots.get(f.material_index, False)]
+        if not opaque_faces:
+            return None
+
         if len(opaque_faces) == len(bm.faces):
             bvh_opaque = BVHTree.FromBMesh(bm, epsilon=0.0)
             opaque_face_map: list[int] = [f.index for f in bm.faces]
         else:
-            # Construct isolated BMesh of opaque faces only for accurate raycasts
-            temp_bm = bmesh.new()
-            try:
-                vert_map: dict[bmesh.types.BMVert, bmesh.types.BMVert] = {}
-                opaque_face_map = []
-                for f in opaque_faces:
-                    new_verts = []
-                    for v in f.verts:
-                        if v not in vert_map:
-                            vert_map[v] = temp_bm.verts.new(v.co)
-                        new_verts.append(vert_map[v])
-                    if len(set(new_verts)) >= 3 and temp_bm.faces.get(new_verts) is None:
-                        temp_bm.faces.new(new_verts)
-                        opaque_face_map.append(f.index)
-                temp_bm.faces.ensure_lookup_table()
-                temp_bm.faces.index_update()
-                bvh_opaque = BVHTree.FromBMesh(temp_bm, epsilon=0.0)
-            finally:
-                temp_bm.free()
+            bvh_opaque, opaque_face_map = cls._build_opaque_subset_bvh(opaque_faces)
 
         if not bvh_opaque:
-            return {"culled_faces": 0, "culled_islands": 0}
+            return None
 
-        # 4. Compute Bounding Sphere
-        center, radius = compute_bounding_sphere([v.co for v in bm.verts])
-        if radius < 1e-6:
-            return {"culled_faces": 0, "culled_islands": 0}
-
-        # 5. Select Candidate Faces (Strided Per-Island Sampling on High-Poly Meshes)
         candidate_faces, is_high_poly = cls._select_candidate_faces(
             islands,
-            total_initial_faces,
+            len(bm.faces),
             cls._HIGH_POLY_FACE_THRESHOLD,
             cls._MAX_SAMPLED_FACES,
         )
 
-        # 6. Dual-Pass Visibility Marking
         num_views = max(16, min(64, ray_density * 2))
         num_egress_rays = max(8, min(32, ray_density))
         if is_high_poly:
             num_views = min(num_views, 24)
             num_egress_rays = min(num_egress_rays, 8)
 
-        center_v = Vector((center[0], center[1], center[2]))
+        center_v = Vector(center)
         viewpoints = cls._generate_fibonacci_sphere(center_v, radius * 1.6, num_views)
 
         visible_face_indices = cls._mark_exterior_visibility(
@@ -267,44 +327,30 @@ class HardenedOcclusionCuller:
             num_egress_rays,
             radius,
         )
-
-        # 7. Island Quorum & Clean Removal (enforce island-only in high-poly sampled mode)
-        effective_mode = "ISLAND_ONLY" if is_high_poly else mode
         candidate_set = {f.index for f in candidate_faces} if is_high_poly else None
-        faces_to_delete: List[bmesh.types.BMVert | bmesh.types.BMEdge | bmesh.types.BMFace] = []
-        culled_islands_count = 0
+        return visible_face_indices, candidate_set, is_high_poly
 
-        for island in islands:
-            eval_faces = [f for f in island if f.index in candidate_set] if candidate_set is not None else island
-            if not eval_faces:
-                continue
-            total_eval_area = sum(f.calc_area() for f in eval_faces)
-            vis_eval_area = sum(f.calc_area() for f in eval_faces if f.index in visible_face_indices)
-            vis_ratio = vis_eval_area / max(1e-9, total_eval_area)
-
-            if vis_ratio < 0.02:  # Less than 2% visible -> Purge entire island cleanly
-                faces_to_delete.extend(island)
-                culled_islands_count += 1
-            elif effective_mode != "ISLAND_ONLY":
-                faces_to_delete.extend(f for f in island if f.index not in visible_face_indices)
-
-        # 8. Execute Deletion & Post-Cull Hole Sealing
-        culled_count = len(faces_to_delete)
-        if culled_count > 0 and culled_count < total_initial_faces:
-            bmesh.ops.delete(bm, geom=faces_to_delete, context="FACES")
-            bm.faces.ensure_lookup_table()
-            bm.edges.ensure_lookup_table()
-            bm.verts.ensure_lookup_table()
-
-            if effective_mode != "ISLAND_ONLY":
-                # Seal severed boundary holes only when face-level culling can open interior seams
-                from .topology_repair import TopologyRepairEngine
-
-                TopologyRepairEngine.fill_small_boundary_holes(bm, max_edges=6)
-
-            MeshSanitizer.clean_loose_and_degenerates(bm)
-
-        return {"culled_faces": culled_count, "culled_islands": culled_islands_count}
+    @staticmethod
+    def _build_opaque_subset_bvh(opaque_faces: Sequence[bmesh.types.BMFace]) -> tuple[BVHTree, list[int]]:
+        """Builds an isolated BVHTree over opaque faces while preserving original face indices."""
+        temp_bm = bmesh.new()
+        try:
+            vert_map: dict[bmesh.types.BMVert, bmesh.types.BMVert] = {}
+            opaque_face_map: list[int] = []
+            for f in opaque_faces:
+                new_verts = []
+                for v in f.verts:
+                    if v not in vert_map:
+                        vert_map[v] = temp_bm.verts.new(v.co)
+                    new_verts.append(vert_map[v])
+                if len(set(new_verts)) >= 3 and temp_bm.faces.get(new_verts) is None:
+                    temp_bm.faces.new(new_verts)
+                    opaque_face_map.append(f.index)
+            temp_bm.faces.ensure_lookup_table()
+            temp_bm.faces.index_update()
+            return BVHTree.FromBMesh(temp_bm, epsilon=0.0), opaque_face_map
+        finally:
+            temp_bm.free()
 
     @staticmethod
     def _select_candidate_faces(

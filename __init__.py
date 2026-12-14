@@ -33,6 +33,7 @@ _SUBMODULE_NAMES: tuple[str, ...] = (
     # 2. Core mesh processing & optimization
     "core.decimator",
     "core.sanitizer",
+    "core.gpu_occlusion",
     "core.occlusion",
     "core.collision",
     "core.collision_decomposer",
