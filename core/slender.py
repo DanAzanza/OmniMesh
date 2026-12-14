@@ -188,14 +188,17 @@ class SlenderFeatureCuller:
 
         is_closed = len(boundary_edges) == 0
 
-        # 1. Watertight closed volume (e.g. capped cylinder): use exact hydraulic caliper
+        # 1. Watertight closed volume: use max(hydraulic thickness, perimeter-equivalent plate width)
+        # For 1D wires/cables t_area == d == t_hydro; for 2D solidified glass/plates t_area prevents false wire culling
         if is_closed and abs_vol > 1e-8 and total_area > 1e-8:
             t_hydro = cls.compute_hydraulic_thickness(abs_vol, total_area)
-            ar_hydro = cls.compute_slenderness_aspect_ratio(total_area, abs_vol, max_dim=max_dim)
-            if t_hydro > 0 and ar_hydro > 0:
+            t_area = total_area / (math.pi * max_dim) if max_dim > 1e-6 else t_hydro
+            t_eff = max(t_hydro, t_area)
+            ar_eff = max_dim / t_eff if t_eff > 1e-9 else 0.0
+            if t_eff > 0.0 and ar_eff > 0.0:
                 return {
-                    "thickness": t_hydro,
-                    "aspect_ratio": ar_hydro,
+                    "thickness": t_eff,
+                    "aspect_ratio": ar_eff,
                     "volume": abs_vol,
                     "area": total_area,
                     "max_dim": max_dim,

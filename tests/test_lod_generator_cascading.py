@@ -198,11 +198,12 @@ def test_conditional_qem_skips_within_budget_and_adjusts_ratio() -> None:
         patch.object(lg_mod.HardenedOcclusionCuller, "cull_interior_faces"),
         patch.object(lg_mod.MeshDecimator, "execute_decimate_qem") as m_qem,
         patch.object(lg_mod.MaterialOptimizer, "consolidate_micro_materials"),
-        patch.object(lg_mod.NormalManager, "reproject_custom_split_normals"),
+        patch.object(lg_mod.NormalManager, "reproject_custom_split_normals") as m_norm_a,
     ):
         ok, _ = generate_all_lods(ctx, props_a, [lod0_obj], base_name="Chair", blend_data=bdata)
         assert ok is True
         m_qem.assert_not_called()
+        m_norm_a.assert_not_called()
 
     # Case B: Mesh stays at 50 tris after culling, target is 25 tris (25%) -> QEM ratio = 25/50 = 0.5 with native delimit
     lod1_over = _make_mesh_obj_mock("Chair_LOD1", 50)
@@ -226,11 +227,12 @@ def test_conditional_qem_skips_within_budget_and_adjusts_ratio() -> None:
         patch.object(lg_mod.HardenedOcclusionCuller, "cull_interior_faces"),
         patch.object(lg_mod.MeshDecimator, "execute_decimate_qem") as m_qem_b,
         patch.object(lg_mod.MaterialOptimizer, "consolidate_micro_materials"),
-        patch.object(lg_mod.NormalManager, "reproject_custom_split_normals"),
+        patch.object(lg_mod.NormalManager, "reproject_custom_split_normals") as m_norm_b,
     ):
         ok, _ = generate_all_lods(ctx, props_b, [lod0_obj], base_name="Chair", blend_data=bdata)
         assert ok is True
         m_qem_b.assert_called_once()
+        m_norm_b.assert_called_once()
         assert math.isclose(m_qem_b.call_args.args[1], 0.5, rel_tol=1e-4)
         assert m_qem_b.call_args.kwargs["use_curvature_weight"] is False
         assert m_qem_b.call_args.kwargs["delimit"] == {"UV", "MATERIAL"}

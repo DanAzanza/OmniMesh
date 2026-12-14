@@ -4,8 +4,11 @@ Blender 5.2+ Normal Management Module.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 import logging
 from typing import TYPE_CHECKING, Any, cast
+
+import numpy as np
 
 from .compat import ensure_unique_mesh_data
 from .exceptions import TopologyError
@@ -86,6 +89,10 @@ class NormalManager:
         if len(src_polys) == 0 or len(tgt_polys) == 0:
             return False
 
+        # Pure flat-shaded sources without custom normals should keep crisp geometric face normals
+        if not bool(src_mesh.has_custom_normals) and not cls._has_any_smooth_polygon(src_mesh):
+            return False
+
         ensure_unique_mesh_data(lod_obj)
 
         # Detect armature if not explicitly passed
@@ -151,6 +158,7 @@ class NormalManager:
             else:
                 bpy.ops.object.modifier_apply(modifier=dt_mod.name)
             lod_data = cast("bpy.types.Mesh | None", lod_obj.data)
+            cls._sanitize_transferred_normals(lod_data)
             cls.ensure_sharp_edge_attribute(lod_data)
             if lod_data:
                 lod_data.update()
@@ -165,6 +173,62 @@ class NormalManager:
         finally:
             if arm_data and orig_pose_pos is not None:
                 arm_data.pose_position = orig_pose_pos
+
+    @staticmethod
+    def _has_any_smooth_polygon(mesh: bpy.types.Mesh) -> bool:
+        """Returns True if at least one polygon uses smooth shading."""
+        polys = mesh.polygons
+        n_polys = len(polys)
+        if n_polys == 0:
+            return False
+        if isinstance(polys, (list, tuple)):
+            return any(bool(p.use_smooth) for p in polys)
+        smooth_buf = np.empty(n_polys, dtype=bool)
+        polys.foreach_get("use_smooth", smooth_buf)
+        return bool(np.any(smooth_buf))
+
+    @staticmethod
+    def _sanitize_transferred_normals(mesh: bpy.types.Mesh | None) -> None:
+        """Restores flat geometric normals on non-smooth faces and fixes inverted loops after DATA_TRANSFER."""
+        if mesh is None:
+            return
+        polys = mesh.polygons
+        loops = mesh.loops
+        if isinstance(polys, (list, tuple)) or len(polys) == 0 or len(loops) == 0:
+            return
+        if len(mesh.corner_normals) != len(loops):
+            return
+
+        n_polys = len(polys)
+        n_loops = len(loops)
+
+        ln = np.empty(n_loops * 3, dtype=np.float32)
+        mesh.corner_normals.foreach_get("vector", ln)
+        ln = ln.reshape(n_loops, 3)
+
+        pn = np.empty(n_polys * 3, dtype=np.float32)
+        polys.foreach_get("normal", pn)
+        pn = pn.reshape(n_polys, 3)
+
+        smooth = np.empty(n_polys, dtype=bool)
+        polys.foreach_get("use_smooth", smooth)
+
+        ltot = np.empty(n_polys, dtype=np.int32)
+        polys.foreach_get("loop_total", ltot)
+
+        poly_idx = np.repeat(np.arange(n_polys, dtype=np.int32), ltot)
+        if poly_idx.size != n_loops:
+            return
+
+        geom_ln = pn[poly_idx]
+        dots = np.einsum("ij,ij->i", ln, geom_ln)
+        bad_mask = (~smooth[poly_idx]) | (dots < 0.1)
+        if not np.any(bad_mask):
+            return
+
+        fixed = ln.copy()
+        fixed[bad_mask] = geom_ln[bad_mask]
+        mesh.normals_split_custom_set(cast("Sequence[Sequence[float]]", fixed))
 
     @classmethod
     def _kdtree_normal_transfer_fallback(

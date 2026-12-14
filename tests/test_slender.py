@@ -301,3 +301,68 @@ def test_flat_sheet_preserved_while_thin_ribbon_and_open_tube_culled():
     assert flat_quad[0] not in deleted_geom
     assert all(f in deleted_geom for f in thin_ribbon)
     assert all(f in deleted_geom for f in open_tube)
+
+
+def test_watertight_glass_sheet_preserved_while_closed_wire_culled():
+    """Verify watertight 2D thin plates (windshields) are preserved while closed 1D wires are culled."""
+    # Closed 2D solidified glass sheet: 1.5m x 0.8m x 0.004m (t_hydro ~= 0.008m, t_area ~= 0.51m)
+    gx, gy, gz = 1.5, 0.8, 0.004
+    box_coords = [
+        (0.0, 0.0, 0.0),
+        (gx, 0.0, 0.0),
+        (gx, gy, 0.0),
+        (0.0, gy, 0.0),
+        (0.0, 0.0, gz),
+        (gx, 0.0, gz),
+        (gx, gy, gz),
+        (0.0, gy, gz),
+    ]
+    box_faces = [
+        (0, 3, 2, 1),
+        (4, 5, 6, 7),
+        (0, 1, 5, 4),
+        (1, 2, 6, 5),
+        (2, 3, 7, 6),
+        (3, 0, 4, 7),
+    ]
+    glass_sheet = _make_mock_island(box_coords, box_faces)
+    glass_res = SlenderFeatureCuller.analyze_island_geometry(glass_sheet)
+    assert glass_res["thickness"] > 0.3
+    assert glass_res["aspect_ratio"] < SlenderFeatureCuller.MIN_ASPECT_RATIO
+
+    # Closed 1D thin bar/wire: 2.0m x 0.008m x 0.008m (t_eff ~= 0.01m, AR ~= 200)
+    wx, wy, wz = 2.0, 0.008, 0.008
+    wire_coords = [
+        (0.0, 0.0, 0.0),
+        (wx, 0.0, 0.0),
+        (wx, wy, 0.0),
+        (0.0, wy, 0.0),
+        (0.0, 0.0, wz),
+        (wx, 0.0, wz),
+        (wx, wy, wz),
+        (0.0, wy, wz),
+    ]
+    closed_wire = _make_mock_island(wire_coords, box_faces)
+    wire_res = SlenderFeatureCuller.analyze_island_geometry(closed_wire)
+    assert wire_res["thickness"] < 0.02
+    assert wire_res["aspect_ratio"] >= 100.0
+
+    bm = MagicMock()
+    bm.faces = glass_sheet + closed_wire
+    mock_bmesh_mod = MagicMock()
+    with (
+        patch("core.slender.bmesh", mock_bmesh_mod),
+        patch("core.sanitizer.MeshSanitizer.clean_loose_and_degenerates"),
+    ):
+        res = SlenderFeatureCuller.cull_slender_features(
+            bm,
+            screen_size_pct=10.0,
+            resolution_y=1080,
+            root_radius_m=5.0,
+            tau_sse=0.5,
+        )
+
+    assert res["culled_islands"] == 1
+    deleted = mock_bmesh_mod.ops.delete.call_args.kwargs["geom"]
+    assert all(f in deleted for f in closed_wire)
+    assert all(f not in deleted for f in glass_sheet)

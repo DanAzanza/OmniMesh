@@ -80,9 +80,11 @@ class TestNormalsPipeline(unittest.TestCase):
             scene.view_layers[0].objects.active = lod1_obj
             lod1_obj.select_set(True)
 
-            # Mark top and bottom cap edges as sharp
+            # Shade cylinder faces smooth and mark top/bottom cap edges sharp
             bm0 = bmesh.new()
             bm0.from_mesh(lod0_obj.data)
+            for face in bm0.faces:
+                face.smooth = True
             for edge in bm0.edges:
                 if len(edge.link_faces) == 2:
                     dot = edge.link_faces[0].normal.dot(edge.link_faces[1].normal)
@@ -90,6 +92,7 @@ class TestNormalsPipeline(unittest.TestCase):
                         edge.smooth = False
             bm0.to_mesh(lod0_obj.data)
             bm0.free()
+            lod1_obj.data.polygons.foreach_set("use_smooth", [True] * len(lod1_obj.data.polygons))
 
             # Execute normal transfer
             success = NormalManager.reproject_custom_split_normals(lod1_obj, lod0_obj)

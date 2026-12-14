@@ -176,3 +176,61 @@ def test_normal_manager_raises_topology_error_on_failures(monkeypatch):
     monkeypatch.setattr("core.normals.KDTree", lambda _n: mock_kd)
     with pytest.raises(TopologyError):
         NormalManager._kdtree_normal_transfer_fallback(mock_tgt, mock_src)
+
+
+def test_pure_flat_source_skips_transfer_and_sanitizer_fixes_flat_and_inverted(monkeypatch):
+    """Verify pure flat sources skip DATA_TRANSFER and sanitizer fixes flat/inverted transferred loops."""
+    import numpy as np
+
+    monkeypatch.setattr("core.normals.bpy", MagicMock())
+    mock_src = MagicMock(type="MESH")
+    mock_tgt = MagicMock(type="MESH")
+    mock_src.data.vertices = [MagicMock(co=(0, 0, 0), normal=(0, 0, 1))]
+    mock_tgt.data.vertices = [MagicMock(co=(0, 0, 0), normal=(0, 0, 1))]
+    mock_src.data.has_custom_normals = False
+    mock_src.data.polygons = [MagicMock(use_smooth=False)]
+    mock_tgt.data.polygons = [MagicMock(use_smooth=False)]
+
+    ok_flat = NormalManager.reproject_custom_split_normals(mock_tgt, mock_src, context=MagicMock())
+    assert ok_flat is False
+    mock_tgt.modifiers.new.assert_not_called()
+
+    # Vectorized sanitizer test using array-backed fake Mesh sequences
+    class _FakeSeq:
+        def __init__(self, cols: dict[str, np.ndarray], length: int) -> None:
+            self._cols = cols
+            self._len = length
+
+        def __len__(self) -> int:
+            return self._len
+
+        def foreach_get(self, attr: str, dest: np.ndarray) -> None:
+            dest[...] = self._cols[attr].reshape(-1)
+
+    poly_normals = np.array([[0.0, 0.0, 1.0], [0.0, 1.0, 0.0]], dtype=np.float32)
+    loop_normals = np.array(
+        [
+            [0.7, 0.0, 0.7],  # poly 0 (flat -> must reset to [0, 0, 1])
+            [0.0, -1.0, 0.0],  # poly 1 (smooth, inverted dot=-1 -> must reset to [0, 1, 0])
+            [0.1, 0.99, 0.0],  # poly 1 (smooth, valid dot=0.99 -> must keep [0.1, 0.99, 0])
+        ],
+        dtype=np.float32,
+    )
+    fake_mesh = MagicMock()
+    fake_mesh.polygons = _FakeSeq(
+        {
+            "normal": poly_normals,
+            "use_smooth": np.array([False, True], dtype=bool),
+            "loop_total": np.array([1, 2], dtype=np.int32),
+        },
+        length=2,
+    )
+    fake_mesh.loops = _FakeSeq({}, length=3)
+    fake_mesh.corner_normals = _FakeSeq({"vector": loop_normals}, length=3)
+
+    NormalManager._sanitize_transferred_normals(fake_mesh)
+    fake_mesh.normals_split_custom_set.assert_called_once()
+    fixed = fake_mesh.normals_split_custom_set.call_args.args[0]
+    assert np.allclose(fixed[0], [0.0, 0.0, 1.0], atol=1e-5)
+    assert np.allclose(fixed[1], [0.0, 1.0, 0.0], atol=1e-5)
+    assert np.allclose(fixed[2], [0.1, 0.99, 0.0], atol=1e-5)

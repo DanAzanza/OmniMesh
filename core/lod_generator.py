@@ -98,11 +98,12 @@ def _sanitize_and_decimate_tier_mesh(
     run_ctx: _LODRunContext,
     *,
     is_from_lod0: bool = True,
-) -> int:
-    """Runs one-time sanitize & occlusion, world-space slender culling, SSE vertex welding, pruning, and Collapse QEM."""
+) -> tuple[int, bool]:
+    """Runs sanitize, occlusion, slender culling, welding, pruning, and QEM; returns (culled_count, needs_normals)."""
     props = run_ctx.props
     bm = bmesh.new()
     culled_slender_count = 0
+    merged_verts = 0
     try:
         bm.from_mesh(target_mesh)
         if is_from_lod0:
@@ -197,7 +198,7 @@ def _sanitize_and_decimate_tier_mesh(
             context=run_ctx.context,
         )
 
-    return culled_slender_count
+    return culled_slender_count, bool(needs_reduction or merged_verts > 0)
 
 
 def _finalize_tier_armature_and_metrics(
@@ -274,7 +275,7 @@ def _process_tier(
         desired_ratio = _resolve_desired_ratio(tier, tier_idx, tolerances, props, is_decal=is_decal)
         obj_lod0_tris = run_ctx.lod0_tris_per_obj[obj_idx] if obj_idx < len(run_ctx.lod0_tris_per_obj) else 0
 
-        culled_slender_count += _sanitize_and_decimate_tier_mesh(
+        culled_count, needs_normal_reprojection = _sanitize_and_decimate_tier_mesh(
             lod_obj,
             lod_mesh,
             tier,
@@ -285,10 +286,12 @@ def _process_tier(
             run_ctx,
             is_from_lod0=is_from_lod0,
         )
+        culled_slender_count += culled_count
 
-        # Always reproject normals from LOD0 to prevent generational shading drift
-        delta_world_bu = meters_to_bu(tolerances.delta_world, run_ctx.unit_scale)
-        NormalManager.reproject_custom_split_normals(lod_obj, lod0_obj, delta_world_bu, context=run_ctx.context)
+        # Reproject normals from LOD0 only when geometry topology was altered by QEM or welding
+        if needs_normal_reprojection:
+            delta_world_bu = meters_to_bu(tolerances.delta_world, run_ctx.unit_scale)
+            NormalManager.reproject_custom_split_normals(lod_obj, lod0_obj, delta_world_bu, context=run_ctx.context)
 
         obj_tris, obj_mats = _finalize_tier_armature_and_metrics(
             lod_obj,

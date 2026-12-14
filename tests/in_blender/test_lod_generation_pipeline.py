@@ -453,6 +453,14 @@ class TestLODGenerationPipeline(unittest.TestCase):
                     bm.verts.new((20.0, 0.01, 0.0)),
                 ]
                 rib_face = bm.faces.new(rib_v)
+                # Also verify a watertight solidified glass sheet (1.5m x 0.8m x 0.004m) survives culling
+                glass_ret = bmesh.ops.create_cube(bm, size=1.0)
+                glass_verts = glass_ret["verts"]
+                for gv in glass_verts:
+                    gv.co.x = gv.co.x * 1.5 + 30.0
+                    gv.co.y = gv.co.y * 0.8
+                    gv.co.z = gv.co.z * 0.004
+                glass_faces = [f for f in bm.faces if any(v in glass_verts for v in f.verts)]
                 bm.faces.ensure_lookup_table()
                 res = SlenderFeatureCuller.cull_slender_features(
                     bm,
@@ -465,8 +473,22 @@ class TestLODGenerationPipeline(unittest.TestCase):
                 self.assertGreater(res["culled_faces"], 1)
                 self.assertTrue(flat_face.is_valid)
                 self.assertFalse(rib_face.is_valid)
+                self.assertTrue(all(gf.is_valid for gf in glass_faces))
             finally:
                 bm.free()
+
+            # Verify pure flat-shaded meshes keep crisp geometric normals (DATA_TRANSFER skipped cleanly)
+            bpy.ops.mesh.primitive_cube_add(size=2.0)
+            flat_cube = bpy.context.active_object
+            assert flat_cube is not None and flat_cube.data is not None
+            flat_copy = flat_cube.copy()
+            assert flat_copy is not None
+            flat_copy.data = cast(Any, flat_cube.data).copy()
+            scene.collection.objects.link(flat_copy)
+            from core.normals import NormalManager
+
+            self.assertFalse(NormalManager.reproject_custom_split_normals(flat_copy, flat_cube, context=bpy.context))
+            self.assertFalse(cast(Any, flat_copy.data).has_custom_normals)
 
     def test_occlusion_preserves_exterior_glass_and_culls_interior(self) -> None:
         """Verify HardenedOcclusionCuller keeps unblocked transparent exterior faces while culling interior shells."""
