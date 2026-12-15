@@ -486,3 +486,40 @@ def test_impostor_lodn_creation_cleanup_and_discovery(monkeypatch):
     )
     with patch.object(impostor_viewport_ops, "bpy", fake_bpy):
         assert impostor_viewport_ops.sync_rig_to_viewport("Tree") == pytest.approx(1.0 / 30.0)
+
+
+def test_side_by_side_skips_nested_child_and_shared_parent(monkeypatch):
+    """Verify nested mesh children are not double-translated and shared cross-tier parents are skipped."""
+    import ui.lod_ops as lod_ops_mod
+
+    shared_pivot = MagicMock(type="EMPTY")
+    shared_pivot.name = "Shared_Pivot"
+
+    lod0_parent = MagicMock(location=MagicMock(x=0.0, y=0.0, z=0.0), dimensions=MagicMock(x=2.0, y=2.0))
+    lod0_parent.parent = None
+    lod1_parent = MagicMock(location=MagicMock(x=0.0, y=0.0, z=0.0), dimensions=MagicMock(x=2.0, y=2.0))
+    lod1_parent.parent = shared_pivot
+    lod0_shared_child = MagicMock(location=MagicMock(x=0.0, y=0.0, z=0.0), dimensions=MagicMock(x=2.0, y=2.0))
+    lod0_shared_child.parent = shared_pivot
+
+    lod1_child = MagicMock(location=MagicMock(x=1.0, y=0.0, z=0.0), dimensions=MagicMock(x=1.0, y=1.0))
+    lod1_child.parent = lod1_parent
+
+    existing = {
+        0: {"collection_name": "Plane_LOD0", "meshes": [lod0_parent, lod0_shared_child]},
+        1: {"collection_name": "Plane_LOD1", "meshes": [lod1_parent, lod1_child]},
+    }
+    shared_parents = lod_ops_mod._collect_shared_parents(existing)
+    assert shared_pivot in shared_parents
+
+    lod1_set = set(existing[1]["meshes"])
+    # Nested child mesh is skipped (None) so parent translation is not doubled
+    assert (
+        lod_ops_mod._resolve_sbs_transform_target(lod1_child, shared_parents=shared_parents, tier_mesh_set=lod1_set)
+        is None
+    )
+    # Mesh under shared cross-tier parent resolves to itself rather than moving the shared parent
+    assert (
+        lod_ops_mod._resolve_sbs_transform_target(lod1_parent, shared_parents=shared_parents, tier_mesh_set=lod1_set)
+        is lod1_parent
+    )

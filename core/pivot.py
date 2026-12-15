@@ -70,7 +70,7 @@ class PivotPreservationEngine:
             name_upper = obj.name.upper()
 
             if obj_type == "EMPTY":
-                has_pivot_prop = bool(obj.get("is_pivot", False))
+                has_pivot_prop = bool(obj.get("is_pivot", False) or obj.get("_is_pivot", False))
                 if any(tag in name_upper for tag in cls.PIVOT_TAGS) or has_pivot_prop:
                     if not pivot_obj:
                         pivot_obj = obj
@@ -85,14 +85,36 @@ class PivotPreservationEngine:
             elif obj_type == "ARMATURE":
                 armatures.append(obj)
 
-        # Fallback: parent empty of top-level collection elements
-        if not pivot_obj and collection.objects is not None:
-            for obj in collection.objects:
-                if obj.parent and obj.parent.type == "EMPTY":
-                    pivot_obj = obj.parent
-                    break
+        # Fallback: strict common in-collection root empty shared by all meshes
+        if not pivot_obj and meshes:
+            pivot_obj = cls._find_common_in_collection_pivot(meshes, set(all_objs), set(sockets))
 
         return pivot_obj, sockets, meshes, armatures
+
+    @classmethod
+    def _find_common_in_collection_pivot(
+        cls,
+        meshes: list[bpy.types.Object],
+        coll_obj_set: set[bpy.types.Object],
+        socket_set: set[bpy.types.Object],
+    ) -> bpy.types.Object | None:
+        """Returns a single in-collection root empty parenting all meshes, or None."""
+        common_root: bpy.types.Object | None = None
+        for mesh_obj in meshes:
+            cur = mesh_obj.parent
+            top: bpy.types.Object | None = None
+            steps = 0
+            while cur is not None and cur in coll_obj_set and steps < 64:
+                top = cur
+                cur = cur.parent
+                steps += 1
+            if top is None or top.type != "EMPTY" or top.parent is not None or top in socket_set:
+                return None
+            if common_root is None:
+                common_root = top
+            elif top != common_root:
+                return None
+        return common_root
 
     @classmethod
     def get_relative_matrix(

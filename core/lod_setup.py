@@ -7,7 +7,7 @@ import logging
 import math
 from typing import TYPE_CHECKING, cast
 
-from .compat import get_lod_tool
+from .compat import get_lod_tool, invert_matrix_or_none
 from .exceptions import OmniMeshError
 from .hierarchy import CollectionCloneDAG, safe_remove_collection_objects
 from .lod_protocols import LODSettingsProtocol, LODTierProtocol
@@ -191,6 +191,37 @@ def remove_existing_tier_object(
             raise OmniMeshError(f"Failed removing old mesh '{old_mesh.name}': {exc}") from exc
 
 
+def _assign_tier_pivot_parent(
+    lod_obj: bpy.types.Object,
+    source_obj: bpy.types.Object,
+    tier_pivot: bpy.types.Object,
+    prev_pivots: tuple[bpy.types.Object | None, ...],
+) -> None:
+    """Parents cloned mesh to tier_pivot while preserving exact world-space transform."""
+    lod_parent = lod_obj.parent
+    inv_pivot = invert_matrix_or_none(tier_pivot.matrix_world)
+    if lod_parent is None:
+        if inv_pivot is not None:
+            lod_obj.parent = tier_pivot
+            lod_obj.matrix_parent_inverse = inv_pivot
+        return
+
+    pivot_names = {p.name for p in prev_pivots if p is not None}
+    is_parent_pivot = lod_parent in prev_pivots or lod_parent.name in pivot_names or "pivot" in lod_parent.name.lower()
+    if not is_parent_pivot:
+        return
+
+    lod_obj.parent = tier_pivot
+    if inv_pivot is None or lod_parent.matrix_world is None:
+        lod_obj.matrix_parent_inverse = source_obj.matrix_parent_inverse.copy()
+        return
+
+    try:
+        lod_obj.matrix_parent_inverse = inv_pivot @ lod_parent.matrix_world @ source_obj.matrix_parent_inverse
+    except (TypeError, AttributeError):
+        lod_obj.matrix_parent_inverse = source_obj.matrix_parent_inverse.copy()
+
+
 def clone_mesh_object(
     source_obj: bpy.types.Object,
     new_name: str,
@@ -213,17 +244,9 @@ def clone_mesh_object(
         tier_coll.objects.link(lod_obj)
 
     if tier_pivot:
-        lod_parent = lod_obj.parent
-        pivot_names = {p.name for p in prev_pivots if p is not None}
-        is_parent_pivot = (
-            lod_parent is None
-            or lod_parent in prev_pivots
-            or (lod_parent is not None and lod_parent.name in pivot_names)
-            or (lod_parent is not None and "pivot" in lod_parent.name.lower())
-        )
-        if is_parent_pivot:
-            lod_obj.parent = tier_pivot
-            lod_obj.matrix_parent_inverse = source_obj.matrix_parent_inverse.copy()
+        if context and context.view_layer is not None:
+            context.view_layer.update()
+        _assign_tier_pivot_parent(lod_obj, source_obj, tier_pivot, prev_pivots)
 
     if context and context.view_layer is not None:
         context.view_layer.update()

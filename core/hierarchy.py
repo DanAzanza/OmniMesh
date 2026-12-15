@@ -276,6 +276,7 @@ class CollectionCloneDAG:
         pivot_obj.empty_display_type = "ARROWS"
         pivot_obj.empty_display_size = 0.5
         pivot_obj.location = pivot_loc
+        pivot_obj["is_pivot"] = True
         pivot_obj["_is_pivot"] = True
         coll.objects.link(pivot_obj)
 

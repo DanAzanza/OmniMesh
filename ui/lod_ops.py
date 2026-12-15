@@ -14,13 +14,16 @@ logger = logging.getLogger(__name__)
 if TYPE_CHECKING:
     import bpy
     from bpy.types import Operator
+    from mathutils import Vector
 else:
     try:
         import bpy
         from bpy.types import Operator
+        from mathutils import Vector
     except ImportError:
         bpy = None
         Operator = object
+        Vector = None
 
 try:
     from ..core.exceptions import OmniMeshError
@@ -427,17 +430,230 @@ class LOD_OT_select_master_asset(Operator):
         return {"CANCELLED"}
 
 
-def _resolve_sbs_transform_target(obj: Any, *, require_stored_orig: bool = False) -> Any:
-    """Returns the Pivot Empty when obj is parented to a pivot empty, otherwise obj itself."""
+def _has_truthy_prop(obj: Any, *keys: str) -> bool:
+    """Returns True if obj exposes an explicit truthy bool/int custom property for any key."""
+    try:
+        getter = obj.get
+    except AttributeError:
+        return False
+    return bool(
+        callable(getter) and any(isinstance((v := getter(key, False)), (bool, int)) and bool(v) for key in keys)
+    )
+
+
+def _append_obj_world_xy(obj: Any, xs: list[float], ys: list[float]) -> None:
+    """Appends world-space X/Y bounding box corners of obj into xs/ys."""
+    if Vector is None:
+        return
+    try:
+        bbox, mw = obj.bound_box, obj.matrix_world
+    except AttributeError:
+        return
+    if not bbox or mw is None:
+        return
+    for corner in bbox:
+        try:
+            w = mw @ Vector(corner)
+        except (TypeError, ValueError, AttributeError):
+            return
+        if isinstance(w.x, (int, float)) and isinstance(w.y, (int, float)):
+            xs.append(float(w.x))
+            ys.append(float(w.y))
+
+
+def _compute_tier_world_footprint(meshes: list[Any]) -> tuple[float, float]:
+    """Computes composite world-space XY AABB extent across meshes, with mock fallback."""
+    xs: list[float] = []
+    ys: list[float] = []
+    for obj in (o for o in meshes if is_object_valid(o)):
+        _append_obj_world_xy(obj, xs, ys)
+    if xs and ys:
+        return max(xs) - min(xs), max(ys) - min(ys)
+
+    dim_x = max((float(o.dimensions.x) for o in meshes if o.dimensions is not None), default=2.0)
+    dim_y = max((float(o.dimensions.y) for o in meshes if o.dimensions is not None), default=2.0)
+    return dim_x, dim_y
+
+
+def _collect_shared_parents(existing: dict[int, Any]) -> set[Any]:
+    """Returns parent objects referenced across two or more distinct LOD tiers."""
+    parent_tiers: dict[Any, set[int]] = {}
+    for tier_idx, info in existing.items():
+        for obj in info.get("meshes", []):
+            parent = obj.parent
+            if parent is not None:
+                parent_tiers.setdefault(parent, set()).add(tier_idx)
+    return {parent for parent, tiers in parent_tiers.items() if len(tiers) >= 2}
+
+
+def _resolve_sbs_transform_target(
+    obj: Any,
+    *,
+    require_stored_orig: bool = False,
+    shared_parents: set[Any] | None = None,
+    tier_mesh_set: set[Any] | None = None,
+) -> Any | None:
+    """Returns the Pivot Empty or obj to translate in Side-by-Side, or None if moved by an ancestor mesh."""
+    if tier_mesh_set:
+        cur = obj.parent
+        steps = 0
+        while cur is not None and cur is not obj and steps < 32:
+            if cur in tier_mesh_set:
+                return None
+            nxt = cur.parent
+            if nxt is cur:
+                break
+            cur = nxt
+            steps += 1
+
     parent = obj.parent
+    if parent is None or parent.type != "EMPTY":
+        return obj
+    is_pivot_parent = "pivot" in parent.name.lower() or _has_truthy_prop(parent, "is_pivot", "_is_pivot")
     if (
-        parent is not None
-        and parent.type == "EMPTY"
-        and "pivot" in parent.name.lower()
+        is_pivot_parent
+        and (shared_parents is None or parent not in shared_parents)
         and (not require_stored_orig or "_om_sbs_orig_x" in parent)
     ):
         return parent
     return obj
+
+
+def _world_delta_to_local_delta(target: Any, offset_x: float, offset_y: float) -> tuple[float, float, float]:
+    """Converts a world-space XY offset into target.location's parent-local coordinate delta."""
+    if target.parent is None or Vector is None:
+        return offset_x, offset_y, 0.0
+    world_delta = Vector((offset_x, offset_y, 0.0))
+    eff_parent_3x3 = None
+    try:
+        eff_parent_3x3 = (target.matrix_world @ target.matrix_basis.inverted()).to_3x3()
+    except (ValueError, TypeError, AttributeError):
+        parent = target.parent
+        if parent is not None and target.parent_type == "OBJECT":
+            try:
+                eff_parent_3x3 = (parent.matrix_world @ target.matrix_parent_inverse).to_3x3()
+            except (ValueError, TypeError, AttributeError):
+                eff_parent_3x3 = None
+    if eff_parent_3x3 is None:
+        return offset_x, offset_y, 0.0
+    try:
+        local_delta = eff_parent_3x3.inverted() @ world_delta
+    except (ValueError, TypeError, AttributeError):
+        return offset_x, offset_y, 0.0
+    lx, ly, lz = local_delta.x, local_delta.y, local_delta.z
+    if isinstance(lx, (int, float)) and isinstance(ly, (int, float)) and isinstance(lz, (int, float)):
+        return float(lx), float(ly), float(lz)
+    return offset_x, offset_y, 0.0
+
+
+def _restore_sbs_target_location(target: Any) -> None:
+    """Restores and removes saved Side-by-Side origin coordinates from target."""
+    for axis, prop_key in (("x", "_om_sbs_orig_x"), ("y", "_om_sbs_orig_y"), ("z", "_om_sbs_orig_z")):
+        if prop_key not in target:
+            continue
+        try:
+            setattr(target.location, axis, float(target[prop_key]))
+            del target[prop_key]
+        except (KeyError, ValueError, TypeError) as exc:
+            logger.debug("Could not restore object %s location: %s", axis.upper(), exc)
+
+
+def _apply_sbs_target_offset(target: Any, offset_x: float, offset_y: float) -> None:
+    """Snapshots original location on target and applies a world-space XY offset."""
+    loc = target.location
+    if "_om_sbs_orig_x" not in target:
+        target["_om_sbs_orig_x"] = float(loc.x)
+    if "_om_sbs_orig_y" not in target:
+        target["_om_sbs_orig_y"] = float(loc.y)
+    if "_om_sbs_orig_z" not in target and isinstance(loc.z, (int, float)):
+        target["_om_sbs_orig_z"] = float(loc.z)
+
+    dx, dy, dz = _world_delta_to_local_delta(target, offset_x, offset_y)
+    loc.x = float(target["_om_sbs_orig_x"]) + dx
+    loc.y = float(target["_om_sbs_orig_y"]) + dy
+    if "_om_sbs_orig_z" in target:
+        loc.z = float(target["_om_sbs_orig_z"]) + dz
+
+
+def _restore_asset_sbs(context: Any, view_layer: Any, asset_name: str, restored_targets: set[Any]) -> int:
+    """Restores original transforms and LOD0-only visibility for one asset."""
+    if not bpy:
+        return 0
+    existing = get_asset_existing_lods(context, asset_name)
+    shared_parents = _collect_shared_parents(existing)
+    cols_to_hide: list[Any] = []
+    restored = 0
+    for tier_idx, info in existing.items():
+        coll = bpy.data.collections.get(info.get("collection_name", ""))
+        is_lod0 = tier_idx == 0
+        _ensure_collection_visible(coll, view_layer)
+        if not is_lod0 and coll:
+            cols_to_hide.append(coll)
+        meshes = info.get("meshes", [])
+        tier_mesh_set = set(meshes)
+        for obj in (o for o in meshes if is_object_valid(o)):
+            target = _resolve_sbs_transform_target(
+                obj, require_stored_orig=True, shared_parents=shared_parents, tier_mesh_set=tier_mesh_set
+            )
+            if target is not None and target not in restored_targets:
+                restored_targets.add(target)
+                _restore_sbs_target_location(target)
+            obj.hide_set(not is_lod0, view_layer=view_layer)
+            restored += 1
+    if view_layer is not None:
+        view_layer.update()
+    for coll in cols_to_hide:
+        coll.hide_viewport = True
+    return restored
+
+
+def _restore_side_by_side(context: Any, view_layer: Any, target_assets: list[str]) -> int:
+    """Restores original object locations and LOD0-only visibility for target assets."""
+    restored_targets: set[Any] = set()
+    return sum(_restore_asset_sbs(context, view_layer, name, restored_targets) for name in target_assets)
+
+
+def _arrange_asset_sbs(context: Any, view_layer: Any, asset_idx: int, asset_name: str, moved_targets: set[Any]) -> int:
+    """Reveals all LOD tiers of one asset and arranges them side-by-side along world X."""
+    if not bpy:
+        return 0
+    existing = get_asset_existing_lods(context, asset_name)
+    if len(existing) < 2:
+        return 0
+    for info in existing.values():
+        coll = bpy.data.collections.get(info.get("collection_name", ""))
+        _ensure_collection_visible(coll, view_layer)
+        for obj in (o for o in info.get("meshes", []) if is_object_valid(o)):
+            obj.hide_set(False, view_layer=view_layer)
+    if view_layer is not None:
+        view_layer.update()
+
+    dim_x, dim_y = _compute_tier_world_footprint(existing[0].get("meshes", []) if 0 in existing else [])
+    dim_x, dim_y = (2.0 if dim_x <= 0.05 else dim_x), (2.0 if dim_y <= 0.05 else dim_y)
+    spacing_x, spacing_y = max(dim_x * 1.25, dim_x + 0.5, 1.5), max(dim_y * 1.25, dim_y + 0.5, 1.5)
+    offset_y, shared_parents, arranged = float(asset_idx) * spacing_y, _collect_shared_parents(existing), 0
+    for tier_order, tier_idx in enumerate(sorted(existing.keys())):
+        offset_x = float(tier_order) * spacing_x
+        meshes = existing[tier_idx].get("meshes", [])
+        tier_mesh_set = set(meshes)
+        for obj in (o for o in meshes if is_object_valid(o)):
+            target = _resolve_sbs_transform_target(obj, shared_parents=shared_parents, tier_mesh_set=tier_mesh_set)
+            if target is not None and target not in moved_targets:
+                moved_targets.add(target)
+                _apply_sbs_target_offset(target, offset_x, offset_y)
+            arranged += 1
+    return arranged
+
+
+def _arrange_side_by_side(context: Any, view_layer: Any, target_assets: list[str]) -> int:
+    """Reveals all LOD tiers and arranges them side-by-side along world X per asset."""
+    moved_targets: set[Any] = set()
+    arranged = sum(
+        _arrange_asset_sbs(context, view_layer, idx, name, moved_targets) for idx, name in enumerate(target_assets)
+    )
+    if view_layer is not None:
+        view_layer.update()
+    return arranged
 
 
 class LOD_OT_toggle_side_by_side(Operator):
@@ -480,108 +696,26 @@ class LOD_OT_toggle_side_by_side(Operator):
             return {"CANCELLED"}
 
         if is_active:
-            restored = 0
-            restored_targets: set[Any] = set()
-            for asset_name in target_assets:
-                existing = get_asset_existing_lods(context, asset_name)
-                cols_to_hide: list[Any] = []
-                for tier_idx, info in existing.items():
-                    coll = bpy.data.collections.get(info.get("collection_name", ""))
-                    is_lod0 = tier_idx == 0
-                    _ensure_collection_visible(coll, view_layer)
-                    if not is_lod0 and coll:
-                        cols_to_hide.append(coll)
-                    for obj in info.get("meshes", []):
-                        if not is_object_valid(obj):
-                            continue
-                        target = _resolve_sbs_transform_target(obj, require_stored_orig=True)
-                        if target not in restored_targets:
-                            restored_targets.add(target)
-                            if "_om_sbs_orig_x" in target:
-                                try:
-                                    target.location.x = float(target["_om_sbs_orig_x"])
-                                    del target["_om_sbs_orig_x"]
-                                except (KeyError, ValueError, TypeError) as exc:
-                                    logger.debug("Could not restore object X location: %s", exc)
-                            if "_om_sbs_orig_y" in target:
-                                try:
-                                    target.location.y = float(target["_om_sbs_orig_y"])
-                                    del target["_om_sbs_orig_y"]
-                                except (KeyError, ValueError, TypeError) as exc:
-                                    logger.debug("Could not restore object Y location: %s", exc)
-                        obj.hide_set(not is_lod0, view_layer=view_layer)
-                        restored += 1
-                if view_layer is not None:
-                    view_layer.update()
-                for coll in cols_to_hide:
-                    coll.hide_viewport = True
-
+            restored = _restore_side_by_side(context, view_layer, target_assets)
             props.is_side_by_side_active = False
             safe_report(self, {"INFO"}, f"Restored LOD alignment to original positions ({restored} objects).")
         else:
-            total_tiers_found = 0
-            for asset_name in target_assets:
-                existing = get_asset_existing_lods(context, asset_name)
-                if len(existing) >= 2:
-                    total_tiers_found += len(existing)
-
+            total_tiers_found = sum(
+                len(get_asset_existing_lods(context, name))
+                for name in target_assets
+                if len(get_asset_existing_lods(context, name)) >= 2
+            )
             if total_tiers_found < 2:
                 safe_report(
                     self, {"WARNING"}, "At least 2 generated LOD tiers are required for side-by-side inspection."
                 )
                 return {"CANCELLED"}
 
-            arranged = 0
-            moved_targets: set[Any] = set()
-            for asset_idx, asset_name in enumerate(target_assets):
-                existing = get_asset_existing_lods(context, asset_name)
-                if len(existing) < 2:
-                    continue
-
-                lod0_info = existing.get(0)
-                lod0_objs = lod0_info.get("meshes", []) if lod0_info else []
-                dim_x = max(
-                    (float(getattr(getattr(o, "dimensions", None), "x", 2.0)) for o in lod0_objs),
-                    default=2.0,
-                )
-                dim_y = max(
-                    (float(getattr(getattr(o, "dimensions", None), "y", 2.0)) for o in lod0_objs),
-                    default=2.0,
-                )
-                dim_x = 2.0 if dim_x <= 0.05 else dim_x
-                dim_y = 2.0 if dim_y <= 0.05 else dim_y
-
-                spacing_x = max(dim_x * 1.4, dim_x + 0.5, 1.5)
-                spacing_y = max(dim_y * 1.4, dim_y + 0.5, 1.5)
-                offset_y = float(asset_idx) * spacing_y
-
-                for tier_order, tier_idx in enumerate(sorted(existing.keys())):
-                    offset_x = float(tier_order) * spacing_x
-                    info = existing[tier_idx]
-                    coll = bpy.data.collections.get(info.get("collection_name", ""))
-                    _ensure_collection_visible(coll, view_layer)
-
-                    for obj in info.get("meshes", []):
-                        if not is_object_valid(obj):
-                            continue
-                        target = _resolve_sbs_transform_target(obj)
-                        if target not in moved_targets:
-                            moved_targets.add(target)
-                            if "_om_sbs_orig_x" not in target:
-                                target["_om_sbs_orig_x"] = float(target.location.x)
-                            if "_om_sbs_orig_y" not in target:
-                                target["_om_sbs_orig_y"] = float(target.location.y)
-
-                            target.location.x = float(target["_om_sbs_orig_x"]) + offset_x
-                            target.location.y = float(target["_om_sbs_orig_y"]) + offset_y
-                        obj.hide_set(False, view_layer=view_layer)
-                        arranged += 1
-
+            arranged = _arrange_side_by_side(context, view_layer, target_assets)
             props.is_side_by_side_active = True
             safe_report(self, {"INFO"}, f"Side-by-side inspection active: arranged {arranged} objects across tiers.")
 
         tag_view3d_redraw(context)
-
         return {"FINISHED"}
 
 

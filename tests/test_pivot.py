@@ -17,6 +17,7 @@ class DummyObject(_MockBase):
     def __init__(self, name: str, obj_type: str = "EMPTY", is_pivot: bool = False, is_socket: bool = False):
         self.name = name
         self.type = obj_type
+        self.parent: Any = None
         self.matrix_world: Any = MagicMock()
         self.data = MagicMock() if obj_type == "MESH" else None
         self._custom_props = {"is_pivot": is_pivot, "is_socket": is_socket}
@@ -99,3 +100,42 @@ def test_get_relative_matrix_null_safety():
     dummy = DummyObject("Test", "MESH")
     dummy.matrix_world = None
     assert PivotPreservationEngine.get_relative_matrix(dummy, None) is not None
+
+
+def test_identify_pivots_rejects_external_and_partial_empties():
+    """External skel_* empties or partial subgroup empties must not be treated as asset pivot."""
+    ext_door = DummyObject("skel_Door_Right", "EMPTY")
+    hinge_empty = DummyObject("Hinge_Left", "EMPTY")
+
+    fuselage = DummyObject("Fuselage", "MESH")
+    fuselage.parent = None
+    door_mesh = DummyObject("LandingDoor_Right", "MESH")
+    door_mesh.parent = ext_door
+
+    # 1. Mixed unparented + externally parented meshes -> no pivot
+    coll_mixed = DummyCollection("Asset_LOD0", [fuselage, door_mesh])
+    pivot, _, _, _ = PivotPreservationEngine.identify_pivots_and_sockets(coll_mixed)
+    assert pivot is None
+
+    # 2. Partial in-collection empty parenting only one of two meshes -> no pivot
+    wing_mesh = DummyObject("Wing_Left", "MESH")
+    wing_mesh.parent = hinge_empty
+    coll_partial = DummyCollection("Asset_Partial", [hinge_empty, fuselage, wing_mesh])
+    pivot2, _, _, _ = PivotPreservationEngine.identify_pivots_and_sockets(coll_partial)
+    assert pivot2 is None
+
+    # 3. Single in-collection root empty parenting all meshes -> detected via common-root fallback
+    hull_group = DummyObject("Aircraft_Container", "EMPTY")
+    hull_group.parent = None
+    fuselage.parent = hull_group
+    wing_mesh.parent = hull_group
+    coll_common = DummyCollection("Asset_Common", [hull_group, fuselage, wing_mesh])
+    pivot3, _, _, _ = PivotPreservationEngine.identify_pivots_and_sockets(coll_common)
+    assert pivot3 is hull_group
+
+    # 4. Explicit _is_pivot custom property is recognized
+    tagged_pivot = DummyObject("MasterEmpty", "EMPTY")
+    tagged_pivot._custom_props["_is_pivot"] = True
+    coll_tagged = DummyCollection("Asset_Tagged", [tagged_pivot, fuselage])
+    pivot4, _, _, _ = PivotPreservationEngine.identify_pivots_and_sockets(coll_tagged)
+    assert pivot4 is tagged_pivot
