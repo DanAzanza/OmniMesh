@@ -548,6 +548,107 @@ class TestLODGenerationPipeline(unittest.TestCase):
             finally:
                 bm.free()
 
+    def test_rigged_custom_normals_material_cap_and_planar_ngon_triangulation(self) -> None:
+        """Verify rigged custom split normals survive LODs, >=25% materials stay, and planar skips leave no N-gons."""
+        import bmesh
+        from core.lod_generator import generate_all_lods
+        from core.materials import MaterialOptimizer
+
+        with in_blender_sandbox() as scene:
+            if scene is None or bpy is None:
+                return
+
+            # 1. Rigged smooth mesh with explicit custom split normals
+            mesh_obj, arm_obj = create_skinned_mesh("SM_CustomNormSkinned")
+            mesh_data = cast(Any, mesh_obj.data)
+            for p in mesh_data.polygons:
+                p.use_smooth = True
+            loop_normals = [(0.0, 0.0, 1.0)] * len(mesh_data.loops)
+            mesh_data.normals_split_custom_set(loop_normals)
+            self.assertTrue(mesh_data.has_custom_normals)
+
+            props: Any = getattr(scene, "lod_tool", None)
+            self.assertIsNotNone(props)
+            props.lods.clear()
+            for idx, (s_pct, t_pct) in enumerate(((100.0, 100.0), (90.0, 100.0), (40.0, 50.0))):
+                item = props.lods.add()
+                item.lod_index = idx
+                item.screen_size_pct = s_pct
+                item.target_tris_pct = t_pct
+            props.enable_occlusion_culling = False
+            props.enable_slender_culling = False
+            props.enable_impostor_lod = False
+
+            ok_rig, msg_rig = generate_all_lods(
+                bpy.context,
+                props,
+                [mesh_obj],
+                armature_obj=arm_obj,
+                base_name="SM_CustomNormSkinned",
+                blend_data=bpy.data,
+            )
+            self.assertTrue(ok_rig, msg_rig)
+            for lod_name in ("SM_CustomNormSkinned_LOD1", "SM_CustomNormSkinned_LOD2"):
+                lod_rig = bpy.data.objects.get(lod_name)
+                self.assertIsNotNone(lod_rig, f"Missing {lod_name}")
+                assert lod_rig is not None
+                self.assertTrue(cast(Any, lod_rig.data).has_custom_normals, f"Lost custom normals on {lod_name}")
+
+            # 2. Micro-material cap & normal preservation with active polygon reassignment
+            cube_mesh = bpy.data.meshes.new("SM_TwoMatCube_Mesh")
+            bm_c = bmesh.new()
+            bmesh.ops.create_cube(bm_c, size=1.0)
+            bm_c.to_mesh(cube_mesh)
+            bm_c.free()
+            cube_obj = bpy.data.objects.new("SM_TwoMatCube", cube_mesh)
+            scene.collection.objects.link(cube_obj)
+            m0 = bpy.data.materials.new("Hull_Primary")
+            m1 = bpy.data.materials.new("Trim_Secondary")
+            m2 = bpy.data.materials.new("Micro_Tertiary")
+            cube_mesh.materials.append(m0)
+            cube_mesh.materials.append(m1)
+            cube_mesh.materials.append(m2)
+            for idx, poly in enumerate(cube_mesh.polygons):
+                poly.use_smooth = True
+                if idx < 2:
+                    poly.material_index = 1  # 2/6 = 33.3% -> survives 25% cap
+                elif idx == 2:
+                    poly.material_index = 2  # 1/6 = 16.7% -> consolidated into slot 0
+                else:
+                    poly.material_index = 0  # 3/6 = 50.0% dominant
+            cube_mesh.normals_split_custom_set([(0.0, 0.0, 1.0)] * len(cube_mesh.loops))
+
+            cons = MaterialOptimizer.consolidate_micro_materials(
+                cube_obj, area_crit=10.0, protect_semantic_materials=False, preserve_slot_indexing=True
+            )
+            self.assertEqual(cons, {"consolidated_slots": 1, "faces_reassigned": 1})
+            self.assertTrue(cast(Any, cube_obj.data).has_custom_normals)
+
+            # 3. Planar limited dissolve at <15% screen size when QEM is skipped must not leave >4-vert N-gons
+            grid_mesh = bpy.data.meshes.new("SM_FlatGrid_Mesh")
+            bm_g = bmesh.new()
+            bmesh.ops.create_grid(bm_g, x_segments=4, y_segments=4, size=2.0)
+            bm_g.to_mesh(grid_mesh)
+            bm_g.free()
+            grid_obj = bpy.data.objects.new("SM_FlatGrid", grid_mesh)
+            scene.collection.objects.link(grid_obj)
+
+            props.lods.clear()
+            for idx, (s_pct, t_pct) in enumerate(((100.0, 100.0), (5.0, 60.0))):
+                item = props.lods.add()
+                item.lod_index = idx
+                item.screen_size_pct = s_pct
+                item.target_tris_pct = t_pct
+            ok_grid, msg_grid = generate_all_lods(
+                bpy.context, props, [grid_obj], armature_obj=None, base_name="SM_FlatGrid", blend_data=bpy.data
+            )
+            self.assertTrue(ok_grid, msg_grid)
+            lod1_grid = bpy.data.objects.get("SM_FlatGrid_LOD1")
+            self.assertIsNotNone(lod1_grid)
+            assert lod1_grid is not None
+            max_poly_verts = max(len(p.vertices) for p in cast(Any, lod1_grid.data).polygons)
+            self.assertLessEqual(max_poly_verts, 4, f"Planar dissolve left N-gon with {max_poly_verts} vertices.")
+
 
 if __name__ == "__main__":
     unittest.main()

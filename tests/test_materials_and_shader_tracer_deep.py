@@ -453,30 +453,8 @@ class TestMaterialsDeep:
         assert areas[0] == pytest.approx(404.0)
         assert areas[1] == pytest.approx(0.4)
 
-        # Consolidation with fake bmesh
-        bm_faces = [SimpleNamespace(material_index=p.material_index) for p in polys]
-
-        class _BMFaces(list):
-            def ensure_lookup_table(self) -> None:
-                return None
-
-        class _FakeBM:
-            def __init__(self) -> None:
-                self.faces = _BMFaces(bm_faces)
-                self.freed = False
-
-            def from_mesh(self, _m: Any) -> None:
-                return None
-
-            def to_mesh(self, _m: Any) -> None:
-                for p, bf in zip(polys, bm_faces, strict=True):
-                    p.material_index = bf.material_index
-
-            def free(self) -> None:
-                self.freed = True
-
+        # Consolidation directly on mesh polygons (no BMesh round-trip)
         monkeypatch.setattr(materials_mod, "bpy", SimpleNamespace(path=SimpleNamespace(abspath=lambda p: p)))
-        monkeypatch.setattr(materials_mod, "bmesh", SimpleNamespace(new=lambda: _FakeBM()))
 
         res_cons = MaterialOptimizer.consolidate_micro_materials(
             obj, area_threshold_pct=1.0, protect_semantic_materials=True

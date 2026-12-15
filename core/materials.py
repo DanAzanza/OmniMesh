@@ -31,17 +31,14 @@ from .io_utils import resolve_blender_path
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
-    import bmesh
     import bpy
     from bpy.types import BlendData, Material, Node, Object
 else:
     try:
-        import bmesh
         import bpy
         from bpy.types import Material, Node, Object
     except ImportError:
         bpy = None
-        bmesh = None
         Material = object
         Node = object
         Object = object
@@ -482,6 +479,37 @@ class MaterialOptimizer:
                             return True
         return False
 
+    @staticmethod
+    def _reassign_polygon_materials(
+        mesh_data: bpy.types.Mesh,
+        reassigned_slots: set[int],
+        dominant_idx: int,
+    ) -> int:
+        """Reassigns polygons belonging to micro-material slots to dominant_idx without rebuilding BMesh."""
+        polys = mesh_data.polygons
+        poly_count = len(polys)
+        if poly_count == 0:
+            return 0
+        try:
+            import numpy as np
+
+            orig_indices = np.empty(poly_count, dtype=np.int32)
+            polys.foreach_get("material_index", orig_indices)
+            remapped = orig_indices.copy()
+            for slot_idx in reassigned_slots:
+                remapped[orig_indices == slot_idx] = dominant_idx
+            faces_reassigned = int(np.count_nonzero(remapped != orig_indices))
+            if faces_reassigned > 0:
+                polys.foreach_set("material_index", remapped)
+            return faces_reassigned
+        except (AttributeError, ImportError, TypeError):
+            faces_reassigned = 0
+            for poly in polys:
+                if poly.material_index in reassigned_slots:
+                    poly.material_index = dominant_idx
+                    faces_reassigned += 1
+            return faces_reassigned
+
     @classmethod
     def consolidate_micro_materials(
         cls,
@@ -495,9 +523,9 @@ class MaterialOptimizer:
         """
         Reassigns surface regions occupying < area_threshold_pct of total surface area
         (or absolute area < area_crit in m²) to the dominant material slot,
-        preserving semantically protected shaders.
+        preserving semantically protected shaders and custom split normals.
         """
-        if not bpy or not bmesh or not obj or not obj.material_slots or len(obj.material_slots) <= 1:
+        if not bpy or not obj or not obj.data or not obj.material_slots or len(obj.material_slots) <= 1:
             return {"consolidated_slots": 0, "faces_reassigned": 0}
 
         areas = cls.calculate_material_areas(obj)
@@ -520,9 +548,9 @@ class MaterialOptimizer:
         dominant_idx = max(candidate_areas.items(), key=lambda item: item[1])[0]
         reassigned_slots: set[int] = set()
 
-        # Handle absolute area threshold (area_crit) if provided
+        # Cap absolute area threshold at 25% so small sub-meshes retain visible secondary materials on far LODs
         if area_crit > 0.0:
-            effective_threshold_frac = max(0.0001, area_crit / total_area)
+            effective_threshold_frac = min(0.25, max(0.0001, area_crit / total_area))
         else:
             effective_threshold_frac = max(0.0001, area_threshold_pct / 100.0)
 
@@ -540,19 +568,7 @@ class MaterialOptimizer:
 
         ensure_unique_mesh_data(obj)
         mesh_data = cast("bpy.types.Mesh", obj.data)
-        bm = bmesh.new()
-        faces_reassigned = 0
-        try:
-            bm.from_mesh(mesh_data)
-            bm.faces.ensure_lookup_table()
-            for face in bm.faces:
-                if face.material_index in reassigned_slots:
-                    face.material_index = dominant_idx
-                    faces_reassigned += 1
-            bm.to_mesh(mesh_data)
-        finally:
-            bm.free()
-
+        faces_reassigned = cls._reassign_polygon_materials(mesh_data, reassigned_slots, dominant_idx)
         mesh_data.update()
         if not preserve_slot_indexing:
             HeadlessSlotCompactor.compact_slots(obj, purge_empty=True, deduplicate_identical=False)

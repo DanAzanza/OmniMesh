@@ -179,12 +179,14 @@ class SlenderFeatureCuller:
 
         # Check topology: verify if the face group is a closed watertight shell
         face_group_set = set(face_group)
+        seen_edges: set[bmesh.types.BMEdge] = set()
         boundary_edges = []
         for f in face_group:
             for e in f.edges:
-                # Count neighbors within this island
-                nbrs = [lf for lf in e.link_faces if lf in face_group_set]
-                if len(nbrs) == 1:
+                if e in seen_edges:
+                    continue
+                seen_edges.add(e)
+                if sum(1 for lf in e.link_faces if lf in face_group_set) == 1:
                     boundary_edges.append(e)
 
         is_closed = len(boundary_edges) == 0
@@ -291,6 +293,9 @@ class SlenderFeatureCuller:
 
             islands.append(island)
 
+        if len(islands) <= 1:
+            return {"culled_islands": 0, "culled_faces": 0}
+
         # 2. Evaluate and cull sub-pixel small parts and slender islands
         culled_faces: list[bmesh.types.BMVert | bmesh.types.BMEdge | bmesh.types.BMFace] = []
         culled_islands_count = 0
@@ -320,7 +325,8 @@ class SlenderFeatureCuller:
                     islands,
                     key=lambda isl: sum(f.calc_area() for f in isl),
                 )
-                safe_to_cull = [f for f in culled_faces if f not in set(largest_island)]
+                largest_set = set(largest_island)
+                safe_to_cull = [f for f in culled_faces if f not in largest_set]
                 culled_islands_count = max(0, culled_islands_count - 1)
                 culled_faces = safe_to_cull
 

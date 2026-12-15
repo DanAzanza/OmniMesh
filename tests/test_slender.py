@@ -441,3 +441,20 @@ def test_pinhole_body_panel_and_far_lod_structural_parts_preserved():
     deleted = mock_bmesh_mod.ops.delete.call_args.kwargs["geom"]
     assert all(f in deleted for f in thin_wire)
     assert all(f not in deleted for f in side_skirt)
+
+
+def test_cull_slender_features_single_island_early_exit():
+    """Single-island meshes always survive extinction safeguard and must skip analyze_island_geometry."""
+    f1 = MagicMock(edges=[])
+    f2 = MagicMock(edges=[])
+    e_shared = MagicMock(link_faces=[f1, f2])
+    f1.edges = [e_shared]
+    f2.edges = [e_shared]
+
+    bm = MagicMock()
+    bm.faces = [f1, f2]
+
+    with patch.object(SlenderFeatureCuller, "analyze_island_geometry") as m_analyze:
+        res = SlenderFeatureCuller.cull_slender_features(bm, screen_size_pct=1.0, root_radius_m=1.0)
+    assert res == {"culled_islands": 0, "culled_faces": 0}
+    m_analyze.assert_not_called()

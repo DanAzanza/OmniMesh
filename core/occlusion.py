@@ -239,8 +239,13 @@ class HardenedOcclusionCuller:
             eval_faces = [f for f in island if f.index in candidate_set] if candidate_set is not None else island
             if not eval_faces:
                 continue
-            total_eval_area = sum(f.calc_area() for f in eval_faces)
-            vis_eval_area = sum(f.calc_area() for f in eval_faces if f.index in visible_face_indices)
+            total_eval_area = 0.0
+            vis_eval_area = 0.0
+            for f in eval_faces:
+                area = f.calc_area()
+                total_eval_area += area
+                if f.index in visible_face_indices:
+                    vis_eval_area += area
             vis_ratio = vis_eval_area / max(1e-9, total_eval_area)
 
             if vis_ratio < 0.02:  # Less than 2% visible -> Purge entire island cleanly

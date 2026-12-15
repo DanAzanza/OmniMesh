@@ -523,3 +523,90 @@ def test_generate_all_lods_guards_and_full_pipeline() -> None:
             )
             assert ok2 is True
             assert "Successfully generated 3 Sibling LOD Collections" in msg2
+
+
+def test_rigged_weight_clamp_precedes_normals_noop_bmesh_and_tiny_floor() -> None:
+    """Verify WeightSanitizer runs before NormalManager, no-op BMesh avoids to_mesh(), and tiny meshes floor at 4 tris."""
+    import math
+
+    def _make_mesh_mock(name: str, tris: int) -> MagicMock:
+        m = MagicMock()
+        m.loops = [0] * (tris * 3)
+        m.polygons = [MagicMock(vertices=[0, 1, 2]) for _ in range(tris)]
+        m.vertices = [MagicMock(co=FakeVec(0.0, 0.0, 0.0)), MagicMock(co=FakeVec(1.0, 1.0, 1.0))]
+        m.shape_keys = None
+        obj = MagicMock()
+        obj.name, obj.type, obj.data = name, "MESH", m
+        obj.bound_box = [(0.0, 0.0, 0.0), (1.0, 1.0, 1.0)]
+        obj.matrix_world = MagicMock()
+        obj.matrix_world.__matmul__.side_effect = lambda v: v
+        obj.material_slots = [MagicMock()]
+        obj.vertex_groups = [MagicMock()]
+        obj.modifiers = []
+        obj.parent = None
+        return obj
+
+    ctx = MagicMock()
+    ctx.scene.render.resolution_x, ctx.scene.render.resolution_y = 1920, 1080
+    ctx.scene.camera.type = "CAMERA"
+    ctx.scene.camera.data.angle, ctx.scene.camera.data.sensor_fit = 1.0, "AUTO"
+
+    lod0_obj = _make_mesh_mock("TinyRigged", 12)
+    lod1_obj = _make_mesh_mock("TinyRigged_LOD1", 12)
+    lod2_obj = _make_mesh_mock("TinyRigged_LOD2", 12)
+    lod0_obj.copy.return_value, lod0_obj.data.copy.return_value = lod1_obj, lod1_obj.data
+    lod1_obj.copy.return_value, lod1_obj.data.copy.return_value = lod2_obj, lod2_obj.data
+
+    arm_mock = MagicMock(type="ARMATURE")
+    arm_mock.data.pose_position = "POSE"
+    call_order: list[str] = []
+
+    props = FakeLODProps(
+        enable_occlusion_culling=False,
+        enable_slender_culling=False,
+        enable_impostor_lod=False,
+        lods=[
+            FakeTier(100.0, 100.0),
+            FakeTier(50.0, 50.0),
+            FakeTier(25.0, 5.0),
+        ],
+    )
+    bm_inst = MagicMock()
+    fake_bmesh = MagicMock()
+    fake_bmesh.new.return_value = bm_inst
+
+    with (
+        patch.object(lg_mod, "bpy", MagicMock()),
+        patch.object(lg_mod, "bmesh", fake_bmesh),
+        patch.object(lod_setup_mod, "Vector", lambda b: FakeVec(b[0], b[1], b[2])),
+        patch.object(
+            lg_mod.CollectionCloneDAG, "wrap_loose_objects_into_root_collection", return_value=(MagicMock(), None)
+        ),
+        patch.object(lg_mod.CollectionCloneDAG, "get_or_create_sibling_collection", return_value=MagicMock()),
+        patch.object(lg_mod.CollectionCloneDAG, "clone_collection_hierarchy", return_value={"pivot": None}),
+        patch.object(lg_mod.MeshSanitizer, "sanitize_mesh_full", return_value={"zero_faces": 0}),
+        patch.object(lg_mod.MaterialOptimizer, "consolidate_micro_materials"),
+        patch.object(lg_mod.KinematicBonePruner, "prune_kinematic_subtrees"),
+        patch.object(lg_mod.MeshDecimator, "execute_decimate_qem") as m_qem,
+        patch.object(
+            lg_mod.WeightSanitizer,
+            "normalize_and_clamp_weights",
+            side_effect=lambda *a, **k: call_order.append("weights") or {},
+        ),
+        patch.object(
+            lg_mod.NormalManager,
+            "reproject_custom_split_normals",
+            side_effect=lambda *a, **k: call_order.append("normals") or True,
+        ),
+    ):
+        ok, _ = generate_all_lods(
+            ctx, props, [lod0_obj], armature_obj=arm_mock, base_name="Tiny", blend_data=MagicMock()
+        )
+        assert ok is True
+        bm_inst.to_mesh.assert_not_called()
+        assert call_order[:4] == ["weights", "normals", "weights", "normals"]
+        assert math.isclose(m_qem.call_args_list[1].args[1], 4.0 / 12.0, rel_tol=1e-4)
+        # Boundary: effective ratio >= 0.999 returns False so planar N-gons are triangulated when QEM no-ops
+        assert lg_mod._will_run_qem(True, 0.99, 1001, 1000) is False
+        assert lg_mod._will_run_qem(True, 0.99, 1000, 1000) is False
+        assert lg_mod._will_run_qem(True, 0.99, 1000, 900) is True

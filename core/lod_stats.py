@@ -74,30 +74,51 @@ def _count_triangles(mesh_data: object) -> int:
     return 0
 
 
+def _evaluate_object_triangles(
+    obj: bpy.types.Object,
+    depsgraph: bpy.types.Depsgraph | None,
+    context: bpy.types.Context | None,
+) -> int:
+    """Counts triangles for a single object using precomputed depsgraph when modifiers exist."""
+    if not ModifierManager.has_unapplied_modifiers(obj):
+        return _count_triangles(obj.data)
+    eval_mesh, eval_obj = ModifierManager.get_evaluated_mesh(
+        obj, depsgraph=depsgraph, preserve_armature=True, context=context
+    )
+    if not eval_mesh:
+        return _count_triangles(obj.data)
+    try:
+        return _count_triangles(eval_mesh)
+    finally:
+        if eval_obj:
+            eval_obj.to_mesh_clear()
+
+
+def _compute_lod0_tris_per_object(
+    mesh_objs: list[bpy.types.Object],
+    context: bpy.types.Context | None = None,
+) -> list[int]:
+    """Returns evaluated triangle counts per LOD0 mesh object, sharing one depsgraph lookup."""
+    depsgraph = None
+    if context is not None and any(ModifierManager.has_unapplied_modifiers(obj) for obj in mesh_objs):
+        if context.view_layer is not None:
+            context.view_layer.update()
+        depsgraph = context.evaluated_depsgraph_get()
+    return [_evaluate_object_triangles(obj, depsgraph, context) for obj in mesh_objs]
+
+
 def _compute_lod0_stats(
     mesh_objs: list[bpy.types.Object],
     context: bpy.types.Context | None = None,
 ) -> tuple[int, int]:
     """Calculates initial triangle count and material slot count for LOD0."""
-    tier_tris = 0
+    tier_tris = sum(_compute_lod0_tris_per_object(mesh_objs, context=context))
     tier_mats = sum(len(obj.material_slots) for obj in mesh_objs)
-    for obj in mesh_objs:
-        if ModifierManager.has_unapplied_modifiers(obj):
-            eval_mesh, eval_obj = ModifierManager.get_evaluated_mesh(obj, preserve_armature=True, context=context)
-            if eval_mesh:
-                try:
-                    tier_tris += _count_triangles(eval_mesh)
-                finally:
-                    if eval_obj:
-                        eval_obj.to_mesh_clear()
-            else:
-                tier_tris += _count_triangles(obj.data)
-        else:
-            tier_tris += _count_triangles(obj.data)
     return tier_tris, tier_mats
 
 
 __all__ = [
     "_count_triangles",
+    "_compute_lod0_tris_per_object",
     "_compute_lod0_stats",
 ]

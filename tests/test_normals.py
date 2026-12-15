@@ -234,3 +234,27 @@ def test_pure_flat_source_skips_transfer_and_sanitizer_fixes_flat_and_inverted(m
     assert np.allclose(fixed[0], [0.0, 0.0, 1.0], atol=1e-5)
     assert np.allclose(fixed[1], [0.0, 1.0, 0.0], atol=1e-5)
     assert np.allclose(fixed[2], [0.1, 0.99, 0.0], atol=1e-5)
+
+
+def test_reproject_normals_restores_pose_on_modifier_none_and_new_error(monkeypatch):
+    """Verify arm.data.pose_position is restored even when DATA_TRANSFER setup fails or modifiers is None."""
+    monkeypatch.setattr("core.normals.bpy", MagicMock())
+
+    for bad_modifiers in (
+        None,
+        MagicMock(get=MagicMock(return_value=None), new=MagicMock(side_effect=RuntimeError("boom"))),
+    ):
+        mock_src = MagicMock(type="MESH")
+        mock_tgt = MagicMock(type="MESH")
+        mock_src.data.users, mock_tgt.data.users = 1, 1
+        mock_src.data.vertices = [MagicMock(co=(0, 0, 0), normal=(0, 0, 1))]
+        mock_tgt.data.vertices = [MagicMock(co=(0, 0, 0), normal=(0, 0, 1))]
+        mock_src.data.polygons = [MagicMock(use_smooth=True)]
+        mock_tgt.data.polygons = [MagicMock(use_smooth=True)]
+        mock_tgt.data.loops = []
+        mock_tgt.modifiers = bad_modifiers
+
+        mock_arm = MagicMock()
+        mock_arm.data.pose_position = "POSE"
+        NormalManager.reproject_custom_split_normals(mock_tgt, mock_src, armature_obj=mock_arm)
+        assert mock_arm.data.pose_position == "POSE"

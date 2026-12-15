@@ -165,23 +165,23 @@ class LOD_OT_generate_all(Operator):
         if not props:
             props = context.scene.lod_tool
 
-        asset_name = resolve_effective_asset_name(context, props)
-        mesh_objs = get_asset_base_meshes(context, asset_name) if asset_name else []
-        if not mesh_objs:
-            mesh_objs = get_selected_mesh_objects(context)
+        if props.is_side_by_side_active is True:
+            try:
+                cast("Any", bpy.ops).omnimesh.toggle_side_by_side()
+            except (RuntimeError, AttributeError) as exc:
+                logger.debug("Side-by-side reset skipped before generate_all: %s", exc)
 
+        asset_name = resolve_effective_asset_name(context, props)
+        mesh_objs = (get_asset_base_meshes(context, asset_name) if asset_name else []) or get_selected_mesh_objects(
+            context
+        )
         if not mesh_objs:
             safe_report(self, {"WARNING"}, f"No mesh objects found for asset '{asset_name}'.")
             return {"CANCELLED"}
 
         armature_obj = get_associated_armature(mesh_objs)
-
-        base_name = (
-            asset_name
-            or props.export_base_name
-            or (context.active_object.name if context.active_object else mesh_objs[0].name)
-        )
-        base_name = base_name.split("_LOD")[0]
+        fallback_name = context.active_object.name if context.active_object else mesh_objs[0].name
+        base_name = (asset_name or props.export_base_name or fallback_name).split("_LOD")[0]
 
         bdata = getattr(context, "blend_data", None) or (bpy.data if bpy and hasattr(bpy, "data") else None)
         if bdata is None:
@@ -215,13 +215,12 @@ class LOD_OT_generate_all(Operator):
             if has_wm_progress and wm is not None:
                 wm.progress_end()
 
-        if success:
-            tag_view3d_redraw(context)
-            safe_report(self, {"INFO"}, msg)
-            return {"FINISHED"}
-        else:
+        if not success:
             safe_report(self, {"ERROR"}, msg)
             return {"CANCELLED"}
+        tag_view3d_redraw(context)
+        safe_report(self, {"INFO"}, msg)
+        return {"FINISHED"}
 
 
 class LOD_OT_add_lod_tier(Operator):

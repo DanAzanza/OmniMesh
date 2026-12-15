@@ -393,32 +393,11 @@ def test_consolidate_micro_materials_compacts_when_indexing_disabled(monkeypatch
     mat_tiny.name = "Bolt"
 
     polys = [SimpleNamespace(material_index=0, area=100.0), SimpleNamespace(material_index=1, area=0.05)]
-    bm_faces = [SimpleNamespace(material_index=0), SimpleNamespace(material_index=1)]
-
-    class _Faces(list):
-        def ensure_lookup_table(self) -> None:
-            return None
-
-    class _BM:
-        def __init__(self) -> None:
-            self.faces = _Faces(bm_faces)
-
-        def from_mesh(self, _m: Any) -> None:
-            return None
-
-        def to_mesh(self, _m: Any) -> None:
-            for p, bf in zip(polys, bm_faces, strict=True):
-                p.material_index = bf.material_index
-
-        def free(self) -> None:
-            return None
-
     mesh = SimpleNamespace(polygons=polys, materials=[mat_big, mat_tiny], users=1, update=lambda: None)
     slots = [SimpleNamespace(material=mat_big), SimpleNamespace(material=mat_tiny)]
     obj: Any = SimpleNamespace(type="MESH", data=mesh, matrix_world=None, material_slots=slots)
 
     monkeypatch.setattr(materials_mod, "bpy", SimpleNamespace(path=SimpleNamespace(abspath=lambda p: p)))
-    monkeypatch.setattr(materials_mod, "bmesh", SimpleNamespace(new=lambda: _BM()))
 
     res = MaterialOptimizer.consolidate_micro_materials(
         obj, area_threshold_pct=1.0, protect_semantic_materials=False, preserve_slot_indexing=False
@@ -426,3 +405,31 @@ def test_consolidate_micro_materials_compacts_when_indexing_disabled(monkeypatch
     assert res == {"consolidated_slots": 1, "faces_reassigned": 1}
     assert len(mesh.materials) == 1
     assert polys[1].material_index == 0
+
+
+def test_consolidate_micro_materials_caps_area_crit_at_25_pct(monkeypatch):
+    """Extreme area_crit on small sub-meshes must not wipe secondary materials covering >= 25% area."""
+    from types import SimpleNamespace
+    from typing import Any
+    import core.materials as materials_mod
+
+    mat_main = MagicMock(use_nodes=False, users=1)
+    mat_main.name = "Body"
+    mat_sec = MagicMock(use_nodes=False, users=1)
+    mat_sec.name = "Trim"
+
+    polys = [
+        SimpleNamespace(material_index=0, area=0.6),
+        SimpleNamespace(material_index=1, area=0.4),  # 40% of 1.0m² -> must survive area_crit=2.0
+    ]
+    mesh = SimpleNamespace(polygons=polys, materials=[mat_main, mat_sec], users=1, update=lambda: None)
+    slots = [SimpleNamespace(material=mat_main), SimpleNamespace(material=mat_sec)]
+    obj: Any = SimpleNamespace(type="MESH", data=mesh, matrix_world=None, material_slots=slots)
+
+    monkeypatch.setattr(materials_mod, "bpy", SimpleNamespace())
+
+    res = MaterialOptimizer.consolidate_micro_materials(
+        obj, area_crit=2.0, protect_semantic_materials=False, preserve_slot_indexing=True
+    )
+    assert res == {"consolidated_slots": 0, "faces_reassigned": 0}
+    assert polys[1].material_index == 1

@@ -108,6 +108,24 @@ class NormalManager:
             orig_pose_pos = arm_data.pose_position
             arm_data.pose_position = "REST"
 
+        try:
+            return cls._apply_normal_transfer_modifier(lod_obj, source_lod0, delta_world, context)
+        finally:
+            if arm_data and orig_pose_pos is not None:
+                arm_data.pose_position = orig_pose_pos
+
+    @classmethod
+    def _apply_normal_transfer_modifier(
+        cls,
+        lod_obj: bpy.types.Object,
+        source_lod0: bpy.types.Object,
+        delta_world: float,
+        context: bpy.types.Context | None,
+    ) -> bool:
+        """Applies DATA_TRANSFER custom split normals or falls back to KDTree interpolation."""
+        if not bpy:
+            return False
+        src_polys = cast("bpy.types.Mesh", source_lod0.data).polygons
         mod_name = "__LOD_NORMAL_TRANSFER__"
         dt_mod: bpy.types.DataTransferModifier | None = None
         if lod_obj.modifiers is not None:
@@ -168,11 +186,7 @@ class NormalManager:
             if lod_obj.modifiers is not None and dt_mod.name in lod_obj.modifiers:
                 lod_obj.modifiers.remove(dt_mod)
 
-            # Fallback: Spatial KDTree nearest-normal transfer
             return cls._kdtree_normal_transfer_fallback(lod_obj, source_lod0)
-        finally:
-            if arm_data and orig_pose_pos is not None:
-                arm_data.pose_position = orig_pose_pos
 
     @staticmethod
     def _has_any_smooth_polygon(mesh: bpy.types.Mesh) -> bool:
