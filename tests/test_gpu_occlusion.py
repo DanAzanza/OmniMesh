@@ -92,6 +92,22 @@ def test_build_ortho_look_at_arrays_all_views_and_poles():
         assert math.isclose(float(cam_center[2]), -10.0 * radius, rel_tol=1e-4)
 
 
+def _attach_loop_tris(bm: MagicMock, faces: list[MagicMock]) -> None:
+    """Populate bm.calc_loop_triangles() using ear-clipped fan fallback for mock convex faces."""
+    tris: list[tuple[Any, Any, Any]] = []
+    for f in faces:
+        verts = f.verts
+        for i in range(1, len(verts) - 1):
+            tris.append(
+                (
+                    SimpleNamespace(vert=verts[0], face=f),
+                    SimpleNamespace(vert=verts[i], face=f),
+                    SimpleNamespace(vert=verts[i + 1], face=f),
+                )
+            )
+    bm.calc_loop_triangles.return_value = tris
+
+
 def test_gpu_renderer_returns_none_in_background_and_on_runtime_error(monkeypatch):
     bm = MagicMock()
     bm.faces = []
@@ -103,9 +119,11 @@ def test_gpu_renderer_returns_none_in_background_and_on_runtime_error(monkeypatc
     # Active GUI context, but GPUOffScreen raises RuntimeError (handled by HardenedOcclusionCuller fallback)
     f_tri = MagicMock()
     f_tri.index = 0
+    f_tri.is_valid = True
     f_tri.material_index = 0
     f_tri.verts = [MagicMock(co=(0.0, 0.0, 0.0)), MagicMock(co=(1.0, 0.0, 0.0)), MagicMock(co=(0.0, 1.0, 0.0))]
     bm.faces = _BMSeq([f_tri])
+    _attach_loop_tris(bm, [f_tri])
 
     bad_gpu = MagicMock()
     bad_gpu.types.GPUOffScreen.side_effect = RuntimeError("No OpenGL context")
@@ -122,16 +140,19 @@ def test_gpu_renderer_returns_none_in_background_and_on_runtime_error(monkeypatc
 def test_gpu_renderer_renders_opaque_and_transparent_passes_and_frees(monkeypatch):
     f_opaque = MagicMock()
     f_opaque.index = 0
+    f_opaque.is_valid = True
     f_opaque.material_index = 0
     f_opaque.verts = [MagicMock(co=(0.0, 0.0, 0.0)), MagicMock(co=(1.0, 0.0, 0.0)), MagicMock(co=(0.0, 1.0, 0.0))]
 
     f_glass = MagicMock()
     f_glass.index = 2
+    f_glass.is_valid = True
     f_glass.material_index = 1
     f_glass.verts = [MagicMock(co=(0.0, 0.0, 1.0)), MagicMock(co=(1.0, 0.0, 1.0)), MagicMock(co=(0.0, 1.0, 1.0))]
 
     bm = MagicMock()
     bm.faces = _BMSeq([f_opaque, f_glass])
+    _attach_loop_tris(bm, [f_opaque, f_glass])
 
     op_px = np.zeros((4, 4, 4), dtype=np.uint8)
     op_px[0, 0] = [1, 0, 0, 255]  # face index 0 (fid 1)
@@ -623,3 +644,82 @@ def test_progressive_gpu_visibility_runs_per_tier_caps_delta_and_skips_redundant
         assert ok_once is True
         m_occ_only.assert_called_once()
         assert m_occ_only.call_args.kwargs["delta_world"] is None
+
+
+def test_gpu_occlusion_input_validation_and_offscreen_cleanup_on_failure(monkeypatch):
+    # 1. encode_face_ids_to_rgba range guards & accumulate validation guards
+    for bad_ids in ([-1], [16_777_215]):
+        with pytest.raises(ValueError, match="24-bit RGBA"):
+            encode_face_ids_to_rgba(bad_ids)
+
+    with pytest.raises(ValueError, match="multiple of 4"):
+        accumulate_rgba_buffer_face_hits(np.zeros(5, dtype=np.uint8), max_face_index=1)
+    with pytest.raises(ValueError, match="Provided counts buffer"):
+        accumulate_rgba_buffer_face_hits(
+            np.zeros(8, dtype=np.uint8), max_face_index=1, counts=np.zeros(99, dtype=np.int64)
+        )
+    with pytest.raises(ValueError, match="Provided counts buffer"):
+        accumulate_rgba_buffer_face_hits(
+            np.zeros(8, dtype=np.uint8), max_face_index=1, counts=cast(Any, np.zeros(2, dtype=np.int32))
+        )
+    with pytest.raises(ValueError, match="must be finite"):
+        build_ortho_look_at_arrays((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), float("inf"))
+
+    # 2. _build_triangle_arrays skips invalid faces and splits loop triangles accurately
+    f_invalid = MagicMock(index=0, is_valid=False, material_index=0)
+    f_quad = MagicMock(index=1, is_valid=True, material_index=0)
+    v = [MagicMock(co=c) for c in ((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0))]
+    bm_tris = MagicMock()
+    bm_tris.calc_loop_triangles.return_value = [
+        (
+            SimpleNamespace(vert=v[0], face=f_invalid),
+            SimpleNamespace(vert=v[1], face=f_invalid),
+            SimpleNamespace(vert=v[2], face=f_invalid),
+        ),
+        (
+            SimpleNamespace(vert=v[0], face=f_quad),
+            SimpleNamespace(vert=v[1], face=f_quad),
+            SimpleNamespace(vert=v[2], face=f_quad),
+        ),
+        (
+            SimpleNamespace(vert=v[0], face=f_quad),
+            SimpleNamespace(vert=v[2], face=f_quad),
+            SimpleNamespace(vert=v[3], face=f_quad),
+        ),
+    ]
+    op_pts, op_col, tr_pts, tr_col = GPUOcclusionRenderer._build_triangle_arrays(bm_tris, {0: False})
+    assert len(op_pts) == 6
+    assert len(op_col) == 6
+    assert tr_pts == []
+    assert tr_col == []
+
+    # 3. Sparse face index > 16_777_214 returns None before allocating GPUOffScreen
+    f_huge = MagicMock(index=16_777_215, is_valid=True, material_index=0)
+    bm_huge = MagicMock(faces=_BMSeq([f_huge]))
+    gpu_unused = MagicMock()
+    monkeypatch.setattr("core.gpu_occlusion.bpy", SimpleNamespace(app=SimpleNamespace(background=False)))
+    monkeypatch.setattr("core.gpu_occlusion.bmesh", MagicMock())
+    monkeypatch.setattr("core.gpu_occlusion.Matrix", lambda rows: rows)
+    monkeypatch.setattr("core.gpu_occlusion.gpu", gpu_unused)
+    monkeypatch.setattr("core.gpu_occlusion.batch_for_shader", MagicMock())
+    assert GPUOcclusionRenderer.render_visible_face_counts(bm_huge, (0.0, 0.0, 0.0), 1.0, {}) is None
+    gpu_unused.types.GPUOffScreen.assert_not_called()
+
+    # 4. offscreen.free() & matrix pop() run even when draw() AND depth_test_set("NONE") fail
+    f_ok = MagicMock(index=0, is_valid=True, material_index=0, verts=v[:3])
+    bm_ok = MagicMock(faces=_BMSeq([f_ok]))
+    _attach_loop_tris(bm_ok, [f_ok])
+    offscreen_bad = MagicMock()
+    batch_bad = MagicMock()
+    batch_bad.draw.side_effect = RuntimeError("draw failed")
+    gpu_bad = MagicMock()
+    gpu_bad.types.GPUOffScreen.return_value = offscreen_bad
+    gpu_bad.state.depth_test_set.side_effect = [None, RuntimeError("reset failed")]
+    monkeypatch.setattr("core.gpu_occlusion.gpu", gpu_bad)
+    monkeypatch.setattr("core.gpu_occlusion.batch_for_shader", MagicMock(return_value=batch_bad))
+    with pytest.raises(RuntimeError, match="reset failed"):
+        GPUOcclusionRenderer.render_visible_face_counts(bm_ok, (0.0, 0.0, 0.0), 1.0, {}, num_views=12, resolution=0)
+    offscreen_bad.unbind.assert_called_once()
+    offscreen_bad.free.assert_called_once()
+    gpu_bad.matrix.pop_projection.assert_called_once()
+    gpu_bad.matrix.pop.assert_called_once()

@@ -33,7 +33,15 @@ class DummyNode(_MockBase):
 
 
 class DummyImage(_MockBase):
-    def __init__(self, width: int = 16, height: int = 16, channels: int = 4, alpha_values: np.ndarray | None = None):
+    def __init__(
+        self,
+        width: int = 16,
+        height: int = 16,
+        channels: int = 4,
+        alpha_values: np.ndarray | None = None,
+        name: str = "DummyImage",
+    ):
+        self.name = name
         self.size = (width, height)
         self.channels = channels
         self.depth = 32
@@ -262,3 +270,167 @@ def test_high_poly_sampled_island_quorum_bounds_raycasts(monkeypatch):
     mock_fill_holes.assert_not_called()
     # High-poly caps: max 8 sampled faces (4 per island) * 24 views + <=4*8 egress = bounded raycasts
     assert bvh_mock.ray_cast.call_count <= (8 * 24 + 8 * 8)
+
+
+def test_transparency_evaluator_boundary_and_node_edge_cases(monkeypatch):
+    assert RobustTransparencyEvaluator.is_material_transparent(None) is False
+    assert (
+        RobustTransparencyEvaluator.is_material_transparent(
+            DummyMaterial(use_nodes=False, diffuse_color=(1.0, 1.0, 1.0, 0.5))
+        )
+        is True
+    )
+    assert (
+        RobustTransparencyEvaluator.is_material_transparent(
+            DummyMaterial(use_nodes=False, diffuse_color=(1.0, 1.0, 1.0, 1.0))
+        )
+        is False
+    )
+
+    # Linked procedural Alpha (e.g. Math/ColorRamp) conservatively treated as transparent
+    class DummyLink:
+        def __init__(self, from_node: Any):
+            self.from_node = from_node
+
+    math_node = DummyNode("MATH")
+    node_proc_alpha = DummyNode(
+        "BSDF_PRINCIPLED", inputs={"Alpha": DummySocket(is_linked=True, links=[DummyLink(math_node)])}
+    )
+    assert (
+        RobustTransparencyEvaluator.is_material_transparent(DummyMaterial(node_tree=DummyNodeTree([node_proc_alpha])))
+        is True
+    )
+
+    # Empty links list when is_linked=True must not IndexError
+    node_empty_links = DummyNode("BSDF_PRINCIPLED", inputs={"Alpha": DummySocket(is_linked=True, links=[])})
+    assert (
+        RobustTransparencyEvaluator.is_material_transparent(DummyMaterial(node_tree=DummyNodeTree([node_empty_links])))
+        is False
+    )
+
+    # Unlinked Alpha < 0.999 and linked Transmission Weight
+    assert (
+        RobustTransparencyEvaluator.is_material_transparent(
+            DummyMaterial(
+                node_tree=DummyNodeTree(
+                    [DummyNode("BSDF_PRINCIPLED", inputs={"Alpha": DummySocket(default_value=0.4)})]
+                )
+            )
+        )
+        is True
+    )
+    assert (
+        RobustTransparencyEvaluator.is_material_transparent(
+            DummyMaterial(
+                node_tree=DummyNodeTree(
+                    [DummyNode("BSDF_PRINCIPLED", inputs={"Transmission Weight": DummySocket(is_linked=True)})]
+                )
+            )
+        )
+        is True
+    )
+
+    # EEVEE_SPECULAR respects Transparency socket instead of unconditional True
+    spec_opaque = DummyNode("EEVEE_SPECULAR", inputs={"Transparency": DummySocket(default_value=0.0)})
+    spec_glass = DummyNode("EEVEE_SPECULAR", inputs={"Transparency": DummySocket(default_value=0.5)})
+    assert (
+        RobustTransparencyEvaluator.is_material_transparent(DummyMaterial(node_tree=DummyNodeTree([spec_opaque])))
+        is False
+    )
+    assert (
+        RobustTransparencyEvaluator.is_material_transparent(DummyMaterial(node_tree=DummyNodeTree([spec_glass])))
+        is True
+    )
+
+    # GROUP recursion & depth cutoff & cyclic node group protection
+    leaf_glass_tree = DummyNodeTree([DummyNode("BSDF_GLASS")])
+    g_node = DummyNode("GROUP")
+    g_node.node_tree = leaf_glass_tree
+    assert RobustTransparencyEvaluator._evaluate_node_tree(DummyNodeTree([g_node]), depth=4) is False
+    assert RobustTransparencyEvaluator._evaluate_node_tree(DummyNodeTree([g_node]), depth=3) is True
+    cyc_node = DummyNode("GROUP")
+    cyc_tree = DummyNodeTree([cyc_node])
+    cyc_node.node_tree = cyc_tree
+    assert RobustTransparencyEvaluator._evaluate_node_tree(cyc_tree, depth=0) is False
+
+    # 1024x1024 regression: center cutout with opaque column x=0 must be detected (no power-of-two column aliasing)
+    grid = np.ones((1024, 1024), dtype=np.float32)
+    grid[480:560, 480:560] = 0.0
+    img_1k = DummyImage(1024, 1024, 4, alpha_values=grid.reshape(-1))
+    assert RobustTransparencyEvaluator.fast_sample_image_alpha(img_1k) is True
+
+    # Invalid image dimensions/channels/alpha_mode
+    assert RobustTransparencyEvaluator.fast_sample_image_alpha(None) is False
+    assert RobustTransparencyEvaluator.fast_sample_image_alpha(DummyImage(4, 4, channels=3)) is False
+    img_none_alpha = DummyImage(4, 4)
+    img_none_alpha.alpha_mode = "NONE"
+    assert RobustTransparencyEvaluator.fast_sample_image_alpha(img_none_alpha) is False
+    assert RobustTransparencyEvaluator.fast_sample_image_alpha(DummyImage(0, 0)) is False
+
+
+def test_occlusion_invalid_mode_single_island_extinction_and_opaque_bvh(monkeypatch):
+    import pytest
+
+    with pytest.raises(ValueError, match="Invalid occlusion culling mode"):
+        HardenedOcclusionCuller.cull_interior_faces(None, None, mode="INVALID_MODE")
+
+    # Fibonacci sphere boundaries (0, 1, 2) and horizontal normal hemisphere
+    assert HardenedOcclusionCuller._generate_fibonacci_sphere(Vector((0.0, 0.0, 0.0)), 2.0, 0) == []
+    pts1 = HardenedOcclusionCuller._generate_fibonacci_sphere(Vector((1.0, 2.0, 3.0)), 2.0, 1)
+    assert len(pts1) == 1
+    assert HardenedOcclusionCuller._stratified_hemisphere_dirs(Vector((1.0, 0.0, 0.0)), 4)
+    assert HardenedOcclusionCuller._stratified_hemisphere_dirs(Vector((0.0, 0.0, 1.0)), 0) == []
+
+    # _mark_exterior_visibility ignores hit_idx == -1
+    f_cand = MagicMock(index=0, material_index=0)
+    f_cand.calc_center_median.return_value = Vector((0.0, 0.0, 0.0))
+    f_cand.normal = Vector((0.0, 0.0, 1.0))
+    bvh_neg = MagicMock()
+    bvh_neg.ray_cast.return_value = (Vector((0.0, 0.0, 0.0)), Vector((0.0, 0.0, 1.0)), -1, 1.0)
+    vis = HardenedOcclusionCuller._mark_exterior_visibility(
+        [f_cand], [Vector((0.0, 0.0, 5.0))], bvh_neg, [0], {}, 0.05, 1.0
+    )
+    assert vis == set()
+
+    # _build_opaque_subset_bvh skips repeated-vert faces and always frees temp_bm even on error
+    v_a, v_b, v_c = (
+        MagicMock(co=Vector((0.0, 0.0, 0.0))),
+        MagicMock(co=Vector((1.0, 0.0, 0.0))),
+        MagicMock(co=Vector((0.0, 1.0, 0.0))),
+    )
+    f_rep = MagicMock(index=0, verts=[v_a, v_b, v_c, v_a])
+    temp_bm = MagicMock()
+    temp_bm.faces.get.return_value = None
+    temp_bmesh_mod = MagicMock()
+    temp_bmesh_mod.new.return_value = temp_bm
+    monkeypatch.setattr("core.occlusion.bmesh", temp_bmesh_mod)
+    monkeypatch.setattr("core.occlusion.BVHTree", MagicMock())
+    _, fmap = HardenedOcclusionCuller._build_opaque_subset_bvh([f_rep])
+    assert fmap == []
+    temp_bm.free.assert_called_once()
+
+    # Single-island FACE_LEVEL where all faces are occluded must skip deletion AND report 0 culled_faces
+    f_only = MagicMock(index=0, material_index=0, edges=[])
+    f_only.is_valid = True
+    f_only.calc_center_median.return_value = Vector((0.0, 0.0, 0.0))
+    f_only.normal = Vector((0.0, 0.0, 1.0))
+    f_only.calc_area.return_value = 1.0
+
+    class _BMSeq(list):
+        def ensure_lookup_table(self) -> None:
+            pass
+
+        def index_update(self) -> None:
+            pass
+
+    bm = MagicMock()
+    bm.faces = _BMSeq([f_only])
+    bm.verts = _BMSeq([MagicMock(co=Vector((-1.0, -1.0, -1.0))), MagicMock(co=Vector((1.0, 1.0, 1.0)))])
+    bm.edges = _BMSeq([])
+    monkeypatch.setattr(
+        "core.occlusion.GPUOcclusionRenderer.render_visible_face_counts",
+        classmethod(lambda *_a, **_kw: (np.array([0], dtype=np.int64), 1024)),
+    )
+    res_ext = HardenedOcclusionCuller.cull_interior_faces(None, bm, evaluate_alpha=False, mode="FACE_LEVEL")
+    assert res_ext == {"culled_faces": 0, "culled_islands": 0, "used_gpu_subpixel": 0}
+    temp_bmesh_mod.ops.delete.assert_not_called()

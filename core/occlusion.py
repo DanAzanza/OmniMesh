@@ -7,10 +7,10 @@ Blender 5.0+ & 5.2 LTS Compatible.
 
 from __future__ import annotations
 
-from collections import deque
+from collections.abc import Sequence
 import logging
 import math
-from typing import TYPE_CHECKING, Dict, List, Sequence, Set, cast
+from typing import TYPE_CHECKING, Protocol, cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -18,6 +18,9 @@ from numpy.typing import NDArray
 from .compat import Vector, free_image_buffers
 from .exceptions import MaterialError
 from .gpu_occlusion import GPUOcclusionRenderer
+from .metrics import compute_bounding_sphere
+from .sanitizer import MeshSanitizer
+from .topology_repair import find_connected_face_islands
 from .units import get_parent_world_scale
 
 logger = logging.getLogger(__name__)
@@ -25,23 +28,32 @@ logger = logging.getLogger(__name__)
 if TYPE_CHECKING:
     import bmesh
     import bpy
-    import mathutils
     from mathutils.bvhtree import BVHTree
 else:
     try:
         import bmesh
         import bpy
-        import mathutils
         from mathutils.bvhtree import BVHTree
     except ImportError:
         bmesh = None
         bpy = None
-        mathutils = None
         BVHTree = None
 
+_VALID_CULL_MODES = frozenset({"ISLAND_ONLY", "FACE_LEVEL"})
+_TRANSPARENT_SHADER_TYPES = frozenset({"BSDF_TRANSPARENT", "BSDF_GLASS", "BSDF_REFRACTION", "BSDF_TRANSLUCENT"})
 
-from .metrics import compute_bounding_sphere
-from .sanitizer import MeshSanitizer
+
+def _is_positive_nonbool_float(value: object, threshold: float) -> bool:
+    """Returns True when ``value`` is a finite non-bool number strictly above ``threshold``."""
+    return (
+        isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > threshold
+    )
+
+
+class _SocketValueProto(Protocol):
+    default_value: object
+    is_linked: bool
+    links: Sequence[bpy.types.NodeLink]
 
 
 class RobustTransparencyEvaluator:
@@ -57,97 +69,119 @@ class RobustTransparencyEvaluator:
         if not mat:
             return False
 
-        # 1. Inspect Blender 5.0+ EEVEE Next surface render method
         if mat.surface_render_method == "BLENDED":
             return True
 
-        # If material doesn't use nodes, check diffuse color alpha
         if not mat.use_nodes or not mat.node_tree:
             diff_col = list(cast("Sequence[float]", mat.diffuse_color)) if mat.diffuse_color is not None else None
             if diff_col is not None and len(diff_col) >= 4:
                 return float(diff_col[3]) < 0.99
             return False
 
-        # 2. Recursive Node Graph Walker (depth <= 4)
         return cls._evaluate_node_tree(mat.node_tree, depth=0)
 
     @classmethod
-    def _evaluate_node_tree(cls, node_tree: bpy.types.NodeTree | None, depth: int) -> bool:
+    def _is_alpha_socket_transparent(cls, alpha_socket: bpy.types.NodeSocket | None) -> bool:
+        """Evaluates an Alpha socket for non-opaque defaults, image cutouts, or procedural alpha links."""
+        if alpha_socket is None:
+            return False
+        if not alpha_socket.is_linked:
+            val = cast("_SocketValueProto", alpha_socket).default_value
+            return (
+                isinstance(val, (int, float))
+                and not isinstance(val, bool)
+                and math.isfinite(val)
+                and float(val) < 0.999
+            )
+        if not alpha_socket.links:
+            return False
+        from_node = alpha_socket.links[0].from_node
+        if from_node is None:
+            return False
+        if from_node.type == "TEX_IMAGE":
+            from_img = cast("bpy.types.ShaderNodeTexImage", from_node).image
+            return bool(from_img and cls.fast_sample_image_alpha(from_img))
+        # Linked procedural alpha (Math, ColorRamp, SeparateColor, etc.) indicates potential cutout
+        return True
+
+    @classmethod
+    def _is_principled_transparent(cls, node: bpy.types.Node) -> bool:
+        """Evaluates Principled BSDF transmission weight and alpha inputs."""
+        trans_socket = node.inputs.get("Transmission Weight")
+        if trans_socket is not None:
+            if trans_socket.is_linked or _is_positive_nonbool_float(
+                cast("_SocketValueProto", trans_socket).default_value, 0.001
+            ):
+                return True
+        return cls._is_alpha_socket_transparent(node.inputs.get("Alpha"))
+
+    @staticmethod
+    def _is_eevee_specular_transparent(node: bpy.types.Node) -> bool:
+        """Evaluates EEVEE Specular BSDF Transparency socket instead of treating opaque specs as glass."""
+        trans_socket = node.inputs.get("Transparency")
+        if trans_socket is None:
+            return False
+        return trans_socket.is_linked or _is_positive_nonbool_float(
+            cast("_SocketValueProto", trans_socket).default_value, 1e-3
+        )
+
+    @classmethod
+    def _evaluate_node_tree(
+        cls,
+        node_tree: bpy.types.NodeTree | None,
+        depth: int,
+        visited_trees: set[int] | None = None,
+    ) -> bool:
+        """Recursively inspects shader nodes up to depth 4 for transparency-inducing BSDFs or alpha cutouts."""
         if not node_tree or node_tree.nodes is None or depth > 4:
             return False
+        seen = visited_trees if visited_trees is not None else set()
+        tree_id = id(node_tree)
+        if tree_id in seen:
+            return False
+        seen.add(tree_id)
 
         for node in node_tree.nodes:
-            # Direct transparent shaders
             node_type = node.type
-            if node_type in {
-                "BSDF_TRANSPARENT",
-                "BSDF_GLASS",
-                "BSDF_REFRACTION",
-                "BSDF_TRANSLUCENT",
-                "EEVEE_SPECULAR",
-            }:
+            if node_type in _TRANSPARENT_SHADER_TYPES:
                 return True
-
-            # Recursively inspect node groups
+            if node_type == "EEVEE_SPECULAR" and cls._is_eevee_specular_transparent(node):
+                return True
             if node_type == "GROUP":
                 sub_tree = cast("bpy.types.ShaderNodeGroup", node).node_tree
-                if sub_tree and cls._evaluate_node_tree(sub_tree, depth + 1):
+                if sub_tree and cls._evaluate_node_tree(sub_tree, depth + 1, seen):
                     return True
-
-            # Inspect Principled BSDF
-            if node_type == "BSDF_PRINCIPLED":
-                # Transmission Weight (Blender 4.0+) or Transmission (Legacy)
-                trans_socket = node.inputs.get("Transmission Weight") or node.inputs.get("Transmission")
-                if trans_socket:
-                    if trans_socket.is_linked:
-                        return True
-                    if isinstance(trans_socket.default_value, (int, float)) and trans_socket.default_value > 0.001:
-                        return True
-
-                # Alpha Socket
-                alpha_socket = node.inputs.get("Alpha")
-                if alpha_socket:
-                    if not alpha_socket.is_linked and isinstance(alpha_socket.default_value, (int, float)):
-                        if alpha_socket.default_value < 0.999:
-                            return True
-                    elif alpha_socket.is_linked:
-                        from_node = alpha_socket.links[0].from_node
-                        if from_node and from_node.type == "TEX_IMAGE":
-                            from_img = cast("bpy.types.ShaderNodeTexImage", from_node).image
-                            if from_img and cls.fast_sample_image_alpha(from_img):
-                                return True
+            elif node_type == "BSDF_PRINCIPLED" and cls._is_principled_transparent(node):
+                return True
 
         return False
 
     @staticmethod
     def fast_sample_image_alpha(img: bpy.types.Image | None) -> bool:
         """
-        Fast strided C-array alpha evaluation without Python tuple allocations.
-        Distinguishes genuine alpha cutouts from opaque 32-bit textures.
+        Fast 2D-strided C-array alpha evaluation without Python tuple allocations.
+        Distinguishes genuine alpha cutouts from opaque 32-bit textures across power-of-two widths.
         """
-        if not img or img.channels != 4:
-            return False
-        if img.alpha_mode == "NONE":
+        if not img or img.channels != 4 or img.alpha_mode == "NONE":
             return False
 
         size = list(cast("Sequence[int]", img.size))
-        w, h = size[0], size[1]
-        if w == 0 or h == 0:
+        if len(size) < 2 or size[0] <= 0 or size[1] <= 0:
             return False
+        w, h = int(size[0]), int(size[1])
 
-        # Sample up to 1024 points across texture
-        total_pixels = w * h
-        step = max(1, total_pixels // 1024)
+        row_step = max(1, h // 32)
+        col_step = max(1, w // 32)
 
         try:
-            total_floats = total_pixels * 4
-            buf = np.empty(total_floats, dtype=np.float32)
+            buf = np.empty(w * h * 4, dtype=np.float32)
             img.pixels.foreach_get(buf)
-            # Alpha is channel index 3 in RGBA float buffer
-            alpha_samples = buf[3 :: 4 * step]
+            alpha_samples = buf.reshape(h, w, 4)[::row_step, ::col_step, 3]
             return bool(np.any(alpha_samples < 0.98))
         except (RuntimeError, ValueError, AttributeError) as exc:
-            raise MaterialError(f"Failed sampling image alpha channel: {exc}.") from exc
+            raise MaterialError(
+                f"Failed sampling image '{img.name}' alpha channel: {exc}. Verify image data is loaded and readable."
+            ) from exc
         finally:
             buf = None
             alpha_samples = None
@@ -173,24 +207,88 @@ class HardenedOcclusionCuller:
     _MAX_SAMPLED_FACES = 16_000
 
     @staticmethod
-    def _empty_result() -> Dict[str, int]:
+    def _empty_result() -> dict[str, int]:
         return {"culled_faces": 0, "culled_islands": 0, "used_gpu_subpixel": 0}
+
+    @staticmethod
+    def _build_transparency_table(obj: bpy.types.Object | None, *, evaluate_alpha: bool) -> dict[int, bool]:
+        """Builds a slot-index -> is_transparent lookup dictionary for ``obj``."""
+        trans_slots: dict[int, bool] = {}
+        if not evaluate_alpha or obj is None or obj.material_slots is None:
+            return trans_slots
+        for idx, slot in enumerate(obj.material_slots):
+            if slot and slot.material:
+                trans_slots[idx] = RobustTransparencyEvaluator.is_material_transparent(slot.material)
+        return trans_slots
+
+    @classmethod
+    def _evaluate_visibility(
+        cls,
+        bm: bmesh.types.BMesh,
+        islands: Sequence[Sequence[bmesh.types.BMFace]],
+        trans_slots: dict[int, bool],
+        center_tuple: tuple[float, float, float],
+        radius: float,
+        ray_density: int,
+        gpu_delta_local: float | None,
+    ) -> tuple[set[int], set[int] | None, NDArray[np.int64] | None, bool, bool] | None:
+        """Runs GPU offscreen visibility detection first, falling back to Dual-BVH raycasting."""
+        try:
+            gpu_result = GPUOcclusionRenderer.render_visible_face_counts(
+                bm,
+                center_tuple,
+                radius,
+                trans_slots,
+                num_views=32 if ray_density >= 12 else 12,
+                delta_world=gpu_delta_local,
+            )
+        except (RuntimeError, OSError) as exc:
+            logger.warning("GPUOffScreen occlusion unavailable (%s); using BVH fallback", exc)
+            gpu_result = None
+
+        if gpu_result is not None:
+            gpu_face_hits, used_res = gpu_result
+            visible_face_indices = (
+                {int(idx) for idx in np.flatnonzero(gpu_face_hits > 0)} if gpu_face_hits.size > 0 else set()
+            )
+            dynamic_subpixel_active = (
+                gpu_delta_local is not None and used_res < GPUOcclusionRenderer.DEFAULT_MAX_RESOLUTION
+            )
+            return visible_face_indices, None, gpu_face_hits, False, dynamic_subpixel_active
+
+        bvh_delta_local = gpu_delta_local if gpu_delta_local is not None else 0.05
+        bvh_res = cls._compute_bvh_visibility(
+            bm,
+            islands,
+            trans_slots,
+            center_tuple,
+            radius,
+            ray_density,
+            bvh_delta_local,
+        )
+        if bvh_res is None:
+            return None
+        visible_face_indices, candidate_set, is_high_poly = bvh_res
+        return visible_face_indices, candidate_set, None, is_high_poly, False
 
     @classmethod
     def cull_interior_faces(
         cls,
         obj: bpy.types.Object | None,
         bm: bmesh.types.BMesh | None,
+        *,
         ray_density: int = 16,
         evaluate_alpha: bool = True,
         delta_world: float | None = None,
         mode: str = "ISLAND_ONLY",
         min_island_pixels: int = 4,
-    ) -> Dict[str, int]:
+    ) -> dict[str, int]:
         """
         Detects and strips interior/occluded faces from BMesh.
         Returns dictionary with 'culled_faces', 'culled_islands', and 'used_gpu_subpixel'.
         """
+        if mode not in _VALID_CULL_MODES:
+            raise ValueError(f"Invalid occlusion culling mode {mode!r}; expected 'ISLAND_ONLY' or 'FACE_LEVEL'.")
         if not bmesh or not bm or len(bm.faces) == 0:
             return cls._empty_result()
 
@@ -208,24 +306,15 @@ class HardenedOcclusionCuller:
         bm.normal_update()
         total_initial_faces = len(bm.faces)
 
-        # 1. Island-Level Decomposition (Connected Components)
         islands = cls._find_connected_islands(bm)
         if len(islands) <= 1 and mode == "ISLAND_ONLY":
             return cls._empty_result()
 
-        # 2. Evaluate Material Transparency Table
-        trans_slots: Dict[int, bool] = {}
-        if evaluate_alpha and obj and obj.material_slots is not None:
-            for idx, slot in enumerate(obj.material_slots):
-                if slot and slot.material:
-                    trans_slots[idx] = RobustTransparencyEvaluator.is_material_transparent(slot.material)
-
-        # 3. Compute Bounding Sphere & Verify Opaque Geometry
+        trans_slots = cls._build_transparency_table(obj, evaluate_alpha=evaluate_alpha)
         center, radius = compute_bounding_sphere([v.co for v in bm.verts])
         if radius < 1e-6 or not any(not trans_slots.get(f.material_index, False) for f in bm.faces):
             return cls._empty_result()
 
-        # Align world/BU delta tolerance with local BMesh coordinates via object scale
         sx, sy, sz = get_parent_world_scale(obj)
         obj_max_scale = max(sx, sy, sz)
         gpu_delta_local: float | None = (
@@ -234,49 +323,19 @@ class HardenedOcclusionCuller:
             else None
         )
 
-        # 4. Primary Hardware GPUOffScreen Icosahedron Pass (falls back cleanly to BVH in headless mode)
-        gpu_result: tuple[NDArray[np.int64], int] | None = None
-        try:
-            gpu_result = GPUOcclusionRenderer.render_visible_face_counts(
-                bm,
-                (float(center[0]), float(center[1]), float(center[2])),
-                radius,
-                trans_slots,
-                num_views=32 if ray_density >= 12 else 12,
-                delta_world=gpu_delta_local,
-            )
-        except (RuntimeError, OSError) as exc:
-            logger.warning("GPUOffScreen occlusion unavailable (%s); using BVH fallback", exc)
-            gpu_result = None
+        vis_res = cls._evaluate_visibility(
+            bm,
+            islands,
+            trans_slots,
+            (float(center[0]), float(center[1]), float(center[2])),
+            radius,
+            ray_density,
+            gpu_delta_local,
+        )
+        if vis_res is None:
+            return cls._empty_result()
+        visible_face_indices, candidate_set, gpu_face_hits, is_high_poly, dynamic_subpixel_active = vis_res
 
-        if gpu_result is not None:
-            gpu_face_hits, used_res = gpu_result
-            visible_face_indices: Set[int] = (
-                {int(idx) for idx in np.flatnonzero(gpu_face_hits > 0)} if gpu_face_hits.size > 0 else set()
-            )
-            candidate_set: Set[int] | None = None
-            is_high_poly = False
-            dynamic_subpixel_active = (
-                gpu_delta_local is not None and used_res < GPUOcclusionRenderer.DEFAULT_MAX_RESOLUTION
-            )
-        else:
-            bvh_delta_local = gpu_delta_local if gpu_delta_local is not None else 0.05
-            bvh_res = cls._compute_bvh_visibility(
-                bm,
-                islands,
-                trans_slots,
-                (float(center[0]), float(center[1]), float(center[2])),
-                radius,
-                ray_density,
-                bvh_delta_local,
-            )
-            if bvh_res is None:
-                return cls._empty_result()
-            visible_face_indices, candidate_set, is_high_poly = bvh_res
-            gpu_face_hits = None
-            dynamic_subpixel_active = False
-
-        # 5. Island Quorum & Sub-Pixel Coverage Filtering (enforce island-only in high-poly or dynamic sub-pixel mode)
         effective_mode = "ISLAND_ONLY" if (is_high_poly or dynamic_subpixel_active) else mode
         faces_to_delete, culled_islands_count = cls._select_culled_faces(
             islands,
@@ -289,22 +348,23 @@ class HardenedOcclusionCuller:
             min_island_pixels=max(1, int(min_island_pixels)),
         )
 
-        # 6. Execute Deletion & Post-Cull Hole Sealing
         culled_count = len(faces_to_delete)
-        if culled_count > 0 and culled_count < total_initial_faces:
-            bmesh.ops.delete(bm, geom=faces_to_delete, context="FACES")
-            bm.faces.ensure_lookup_table()
-            bm.edges.ensure_lookup_table()
-            bm.verts.ensure_lookup_table()
+        if culled_count <= 0 or culled_count >= total_initial_faces:
+            return {"culled_faces": 0, "culled_islands": 0, "used_gpu_subpixel": 1 if dynamic_subpixel_active else 0}
 
-            if effective_mode != "ISLAND_ONLY":
-                # Seal severed boundary holes only when face-level culling can open interior seams
-                from .topology_repair import TopologyRepairEngine
+        bmesh.ops.delete(bm, geom=faces_to_delete, context="FACES")
+        bm.faces.ensure_lookup_table()
+        bm.edges.ensure_lookup_table()
+        bm.verts.ensure_lookup_table()
+        bm.faces.index_update()
+        bm.edges.index_update()
 
-                TopologyRepairEngine.fill_small_boundary_holes(bm, max_edges=6)
+        if effective_mode != "ISLAND_ONLY":
+            from .topology_repair import TopologyRepairEngine
 
-            MeshSanitizer.execute_tier0_pure_hygiene(bm)
+            TopologyRepairEngine.fill_small_boundary_holes(bm, max_edges=6)
 
+        MeshSanitizer.execute_tier0_pure_hygiene(bm)
         return {
             "culled_faces": culled_count,
             "culled_islands": culled_islands_count,
@@ -312,40 +372,63 @@ class HardenedOcclusionCuller:
         }
 
     @staticmethod
+    def _compute_island_visibility(
+        island: Sequence[bmesh.types.BMFace],
+        visible_face_indices: set[int],
+        candidate_set: set[int] | None,
+        gpu_face_hits: NDArray[np.int64] | None,
+        hits_len: int,
+        min_island_pixels: int,
+    ) -> tuple[float, int] | None:
+        """Computes ``(visibility_area_ratio, gpu_pixel_hits)`` for ``island``, or None if un-evaluated."""
+        eval_faces = [f for f in island if f.index in candidate_set] if candidate_set is not None else island
+        if not eval_faces:
+            return None
+        total_eval_area = 0.0
+        vis_eval_area = 0.0
+        for f in eval_faces:
+            area = f.calc_area()
+            total_eval_area += area
+            if f.index in visible_face_indices:
+                vis_eval_area += area
+        vis_ratio = vis_eval_area / max(1e-9, total_eval_area)
+        island_hits = (
+            sum(int(gpu_face_hits[f.index]) for f in island if 0 <= f.index < hits_len)
+            if gpu_face_hits is not None
+            else min_island_pixels
+        )
+        return vis_ratio, island_hits
+
+    @classmethod
     def _select_culled_faces(
+        cls,
         islands: Sequence[Sequence[bmesh.types.BMFace]],
-        visible_face_indices: Set[int],
-        candidate_set: Set[int] | None,
+        visible_face_indices: set[int],
+        candidate_set: set[int] | None,
         gpu_face_hits: NDArray[np.int64] | None,
         *,
         effective_mode: str,
         total_initial_faces: int,
         dynamic_subpixel_active: bool,
         min_island_pixels: int,
-    ) -> tuple[List[bmesh.types.BMVert | bmesh.types.BMEdge | bmesh.types.BMFace], int]:
+    ) -> tuple[list[bmesh.types.BMVert | bmesh.types.BMEdge | bmesh.types.BMFace], int]:
         """Selects faces/islands to purge via area visibility ratio, GPU pixel hits, and extinction safety."""
-        faces_to_delete: List[bmesh.types.BMVert | bmesh.types.BMEdge | bmesh.types.BMFace] = []
-        culled_island_ids: Set[int] = set()
+        faces_to_delete: list[bmesh.types.BMVert | bmesh.types.BMEdge | bmesh.types.BMFace] = []
+        culled_island_ids: set[int] = set()
         hits_len = len(gpu_face_hits) if gpu_face_hits is not None else 0
 
         for island in islands:
-            eval_faces = [f for f in island if f.index in candidate_set] if candidate_set is not None else island
-            if not eval_faces:
-                continue
-            total_eval_area = 0.0
-            vis_eval_area = 0.0
-            for f in eval_faces:
-                area = f.calc_area()
-                total_eval_area += area
-                if f.index in visible_face_indices:
-                    vis_eval_area += area
-            vis_ratio = vis_eval_area / max(1e-9, total_eval_area)
-
-            island_hits = (
-                sum(int(gpu_face_hits[f.index]) for f in island if 0 <= f.index < hits_len)
-                if gpu_face_hits is not None
-                else min_island_pixels
+            metrics = cls._compute_island_visibility(
+                island,
+                visible_face_indices,
+                candidate_set,
+                gpu_face_hits,
+                hits_len,
+                min_island_pixels,
             )
+            if metrics is None:
+                continue
+            vis_ratio, island_hits = metrics
             below_pixel_quorum = dynamic_subpixel_active and island_hits < min_island_pixels
             if vis_ratio < 0.02 or below_pixel_quorum:
                 faces_to_delete.extend(island)
@@ -369,12 +452,12 @@ class HardenedOcclusionCuller:
         cls,
         bm: bmesh.types.BMesh,
         islands: Sequence[Sequence[bmesh.types.BMFace]],
-        trans_slots: Dict[int, bool],
+        trans_slots: dict[int, bool],
         center: tuple[float, float, float],
         radius: float,
         ray_density: int,
         delta_world: float,
-    ) -> tuple[Set[int], Set[int] | None, bool] | None:
+    ) -> tuple[set[int], set[int] | None, bool] | None:
         """Dual-BVH CPU raycast fallback when GPU offscreen rendering is unavailable."""
         if not BVHTree:
             return None
@@ -417,32 +500,47 @@ class HardenedOcclusionCuller:
             delta_world,
             radius,
         )
-        cls._mark_egress_visibility(
+        egress_visible = cls._mark_egress_visibility(
             candidate_faces,
             bvh_opaque,
             visible_face_indices,
             num_egress_rays,
             radius,
         )
+        visible_face_indices.update(egress_visible)
         candidate_set = {f.index for f in candidate_faces} if is_high_poly else None
         return visible_face_indices, candidate_set, is_high_poly
 
     @staticmethod
-    def _build_opaque_subset_bvh(opaque_faces: Sequence[bmesh.types.BMFace]) -> tuple[BVHTree, list[int]]:
+    def _copy_face_to_bmesh(
+        temp_bm: bmesh.types.BMesh,
+        face: bmesh.types.BMFace,
+        vert_map: dict[bmesh.types.BMVert, bmesh.types.BMVert],
+    ) -> int | None:
+        """Copies ``face`` into ``temp_bm`` reusing mapped vertices, returning its original face index or None."""
+        new_verts = []
+        for v in face.verts:
+            mapped = vert_map.get(v)
+            if mapped is None:
+                mapped = temp_bm.verts.new(v.co)
+                vert_map[v] = mapped
+            new_verts.append(mapped)
+        if len(new_verts) < 3 or len(set(new_verts)) != len(new_verts) or temp_bm.faces.get(new_verts) is not None:
+            return None
+        temp_bm.faces.new(new_verts)
+        return face.index
+
+    @classmethod
+    def _build_opaque_subset_bvh(cls, opaque_faces: Sequence[bmesh.types.BMFace]) -> tuple[BVHTree, list[int]]:
         """Builds an isolated BVHTree over opaque faces while preserving original face indices."""
         temp_bm = bmesh.new()
         try:
             vert_map: dict[bmesh.types.BMVert, bmesh.types.BMVert] = {}
             opaque_face_map: list[int] = []
             for f in opaque_faces:
-                new_verts = []
-                for v in f.verts:
-                    if v not in vert_map:
-                        vert_map[v] = temp_bm.verts.new(v.co)
-                    new_verts.append(vert_map[v])
-                if len(set(new_verts)) >= 3 and temp_bm.faces.get(new_verts) is None:
-                    temp_bm.faces.new(new_verts)
-                    opaque_face_map.append(f.index)
+                orig_idx = cls._copy_face_to_bmesh(temp_bm, f, vert_map)
+                if orig_idx is not None:
+                    opaque_face_map.append(orig_idx)
             temp_bm.faces.ensure_lookup_table()
             temp_bm.faces.index_update()
             return BVHTree.FromBMesh(temp_bm, epsilon=0.0), opaque_face_map
@@ -455,13 +553,13 @@ class HardenedOcclusionCuller:
         total_initial_faces: int,
         high_poly_threshold: int,
         max_sampled_faces: int,
-    ) -> tuple[List[bmesh.types.BMFace], bool]:
-        """Selects all faces below threshold, or a bounded per-island strided sample for high-poly meshes."""
+    ) -> tuple[list[bmesh.types.BMFace], bool]:
+        """Selects all faces below threshold, or a bounded per-island sample (min 4 per island) for high-poly."""
         if total_initial_faces <= high_poly_threshold:
             return [f for island in islands for f in island], False
 
         per_island_cap = max(4, max_sampled_faces // max(1, len(islands)))
-        sampled_faces: List[bmesh.types.BMFace] = []
+        sampled_faces: list[bmesh.types.BMFace] = []
         for island in islands:
             if len(island) <= per_island_cap:
                 sampled_faces.extend(island)
@@ -471,17 +569,47 @@ class HardenedOcclusionCuller:
         return sampled_faces, True
 
     @staticmethod
+    def _trace_exterior_ray(
+        view_pos: Vector,
+        f_idx: int,
+        face_center: Vector,
+        face_normal: Vector,
+        *,
+        is_transparent: bool,
+        bvh_opaque: BVHTree,
+        opaque_face_map: Sequence[int],
+        ray_eps: float,
+    ) -> int | None:
+        """Casts one exterior ray toward ``face_center``, returning the visible face index or None."""
+        if not is_transparent and (view_pos - face_center).dot(face_normal) <= 0.0:
+            return None
+        ray_vec = face_center - view_pos
+        dist_to_face = ray_vec.length
+        if dist_to_face < 1e-8:
+            return None
+
+        hit_loc, _, hit_idx, _ = bvh_opaque.ray_cast(view_pos, ray_vec / dist_to_face)
+        if is_transparent:
+            if hit_idx is None or hit_loc is None or (hit_loc - view_pos).length >= dist_to_face - ray_eps:
+                return f_idx
+            return None
+        if hit_idx is not None and 0 <= hit_idx < len(opaque_face_map):
+            return opaque_face_map[hit_idx]
+        return None
+
+    @classmethod
     def _mark_exterior_visibility(
+        cls,
         candidate_faces: Sequence[bmesh.types.BMFace],
         viewpoints: Sequence[Vector],
         bvh_opaque: BVHTree,
         opaque_face_map: Sequence[int],
-        trans_slots: Dict[int, bool],
+        trans_slots: dict[int, bool],
         delta_world: float,
         radius: float,
-    ) -> Set[int]:
+    ) -> set[int]:
         """Pass A: Fibonacci exterior raycast visibility with early candidate pruning."""
-        visible_face_indices: Set[int] = set()
+        visible_face_indices: set[int] = set()
         ray_eps = max(1e-4, min(float(delta_world) * 0.25, 0.01 * radius))
         candidates = [
             (
@@ -497,20 +625,18 @@ class HardenedOcclusionCuller:
             for f_idx, face_center, face_normal, is_transparent in candidates:
                 if f_idx in visible_face_indices:
                     continue
-                if not is_transparent and (view_pos - face_center).dot(face_normal) <= 0.0:
-                    continue
-
-                ray_vec = face_center - view_pos
-                dist_to_face = ray_vec.length
-                if dist_to_face < 1e-8:
-                    continue
-
-                hit_loc, _, hit_idx, _ = bvh_opaque.ray_cast(view_pos, ray_vec / dist_to_face)
-                if is_transparent:
-                    if hit_idx is None or hit_loc is None or (hit_loc - view_pos).length >= dist_to_face - ray_eps:
-                        visible_face_indices.add(f_idx)
-                elif hit_idx is not None and hit_idx < len(opaque_face_map):
-                    visible_face_indices.add(opaque_face_map[hit_idx])
+                hit_face = cls._trace_exterior_ray(
+                    view_pos,
+                    f_idx,
+                    face_center,
+                    face_normal,
+                    is_transparent=is_transparent,
+                    bvh_opaque=bvh_opaque,
+                    opaque_face_map=opaque_face_map,
+                    ray_eps=ray_eps,
+                )
+                if hit_face is not None:
+                    visible_face_indices.add(hit_face)
 
             candidates = [c for c in candidates if c[0] not in visible_face_indices]
             if not candidates:
@@ -523,49 +649,40 @@ class HardenedOcclusionCuller:
         cls,
         candidate_faces: Sequence[bmesh.types.BMFace],
         bvh_opaque: BVHTree,
-        visible_face_indices: Set[int],
+        visible_face_indices: set[int],
         num_egress_rays: int,
         radius: float,
-    ) -> None:
-        """Pass B: Stratified hemisphere egress checks from candidate faces not yet marked visible."""
+    ) -> set[int]:
+        """Pass B: Stratified hemisphere egress checks returning newly discovered visible face indices."""
+        newly_visible: set[int] = set()
         for face in candidate_faces:
             if face.index in visible_face_indices or face.normal.length_squared < 1e-8:
                 continue
 
             c = face.calc_center_median()
-            eps = min(1e-4 * radius, 0.02 * math.sqrt(max(1e-9, face.calc_area())))
+            eps = max(1e-6 * radius, min(1e-4 * radius, 0.02 * math.sqrt(max(1e-9, face.calc_area()))))
+            normal_offset = face.normal.normalized() * eps
+            origin = c + normal_offset
             for r_dir in cls._stratified_hemisphere_dirs(face.normal, num_egress_rays):
-                origin = c + (r_dir * eps)
                 hit_loc, _, hit_idx, _ = bvh_opaque.ray_cast(origin, r_dir)
                 if hit_idx is None or hit_loc is None or (hit_loc - origin).length > (2.0 * radius):
-                    visible_face_indices.add(face.index)
+                    newly_visible.add(face.index)
                     break
+        return newly_visible
 
     @staticmethod
-    def _find_connected_islands(bm: bmesh.types.BMesh) -> List[List[bmesh.types.BMFace]]:
-        """Segments BMesh faces into topologically connected islands via breadth-first traversal."""
-        visited: Set[int] = set()
-        islands: List[List[bmesh.types.BMFace]] = []
-        for face in bm.faces:
-            if face.index in visited:
-                continue
-            island: List[bmesh.types.BMFace] = []
-            queue = deque([face])
-            visited.add(face.index)
-            while queue:
-                f = queue.popleft()
-                island.append(f)
-                for neighbor in (n for edge in f.edges for n in edge.link_faces):
-                    if neighbor.index not in visited:
-                        visited.add(neighbor.index)
-                        queue.append(neighbor)
-            islands.append(island)
-        return islands
+    def _find_connected_islands(bm: bmesh.types.BMesh) -> list[list[bmesh.types.BMFace]]:
+        """Segments BMesh faces into topologically connected islands via shared BMesh BFS helper."""
+        return find_connected_face_islands(bm)
 
     @staticmethod
-    def _generate_fibonacci_sphere(center: Vector, radius: float, num_pts: int) -> List[Vector]:
+    def _generate_fibonacci_sphere(center: Vector, radius: float, num_pts: int) -> list[Vector]:
         """Generates uniformly distributed viewpoints on a bounding sphere."""
-        points = []
+        if num_pts <= 0:
+            return []
+        if num_pts == 1:
+            return [center + Vector((0.0, 1.0, 0.0)) * radius]
+        points: list[Vector] = []
         phi = math.pi * (math.sqrt(5.0) - 1.0)
         for i in range(num_pts):
             y = 1.0 - (i / float(num_pts - 1)) * 2.0
@@ -577,11 +694,11 @@ class HardenedOcclusionCuller:
         return points
 
     @staticmethod
-    def _stratified_hemisphere_dirs(normal: Vector, count: int) -> List[Vector]:
+    def _stratified_hemisphere_dirs(normal: Vector, count: int) -> list[Vector]:
         """Generates cosine-weighted stratified hemisphere directions oriented along normal."""
-        if normal.length_squared < 1e-8:
+        if count <= 0 or normal.length_squared < 1e-8:
             return []
-        dirs = []
+        dirs: list[Vector] = []
         n = normal.normalized()
         up = Vector((0.0, 0.0, 1.0)) if abs(n.z) < 0.9 else Vector((1.0, 0.0, 0.0))
         tangent = cast(Vector, n.cross(up)).normalized()

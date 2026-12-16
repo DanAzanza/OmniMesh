@@ -465,7 +465,6 @@ class TestLODGenerationPipeline(unittest.TestCase):
                 res = SlenderFeatureCuller.cull_slender_features(
                     bm,
                     screen_size_pct=10.0,
-                    resolution_y=1080,
                     root_radius_m=5.0,
                     tau_sse=0.5,
                 )

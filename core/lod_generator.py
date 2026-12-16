@@ -179,7 +179,6 @@ def _run_tier_bmesh_stage(
             res_slender = SlenderFeatureCuller.cull_slender_features(
                 bm,
                 screen_size_pct=screen_pct,
-                resolution_y=run_ctx.render.resolution_y,
                 root_radius_m=root_radius_bu,
                 tau_sse=float(props.tau_sse),
                 world_matrix=target_obj.matrix_world,

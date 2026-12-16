@@ -9,7 +9,18 @@ import math
 from typing import Any, cast
 from unittest.mock import MagicMock, patch
 
+import pytest
+
+from core.exceptions import TopologyError
 from core.slender import SlenderFeatureCuller
+
+
+class _BMSeq(list):
+    def ensure_lookup_table(self) -> None:
+        pass
+
+    def index_update(self) -> None:
+        pass
 
 
 def test_hydraulic_thickness_straight_cylinder():
@@ -68,17 +79,29 @@ def test_world_tolerance_calculation():
     delta_world = SlenderFeatureCuller.compute_world_tolerance(
         tau_sse=0.1,
         screen_size_pct=25.0,
-        resolution_y=1080,
         root_radius_m=2.0,
     )
     # delta = (0.001 * 4.0) / 0.25 = 0.016m (16.0mm)
     assert math.isclose(delta_world, 0.016, rel_tol=1e-3)
 
+    # Non-finite guards MUST run BEFORE clamping so NaN never clamps to finite value
+    assert SlenderFeatureCuller.compute_world_tolerance(float("nan"), 25.0, 2.0) == 0.0
+    assert SlenderFeatureCuller.compute_world_tolerance(0.1, float("nan"), 2.0) == 0.0
+    assert SlenderFeatureCuller.compute_world_tolerance(0.1, 25.0, float("inf")) == 0.0
+    assert SlenderFeatureCuller.compute_world_tolerance(0.1, 25.0, 1e-9) == 0.0
+
 
 def test_hydraulic_thickness_zero_volume_and_area():
     assert SlenderFeatureCuller.compute_hydraulic_thickness(0.0, 10.0) == 0.0
     assert SlenderFeatureCuller.compute_hydraulic_thickness(10.0, 0.0) == 0.0
+    assert SlenderFeatureCuller.compute_hydraulic_thickness(float("nan"), 10.0) == 0.0
     assert SlenderFeatureCuller.compute_slenderness_aspect_ratio(10.0, 0.0) == 0.0
+    assert SlenderFeatureCuller.compute_slenderness_aspect_ratio(0.0, 1.0) == 0.0
+    assert SlenderFeatureCuller.compute_slenderness_aspect_ratio(float("nan"), 1.0) == 0.0
+    assert math.isclose(SlenderFeatureCuller.compute_slenderness_aspect_ratio(20.0, 5.0, max_dim=4.0), 4.0)
+    assert SlenderFeatureCuller.compute_screen_projected_thickness(0.01, 10.0, 0, 5.0) == 0.0
+    assert SlenderFeatureCuller.compute_screen_projected_thickness(float("nan"), 10.0, 1080, 5.0) == 0.0
+    assert SlenderFeatureCuller.compute_screen_projected_thickness(0.01, 10.0, 1080, 1e-9) == 999.0
 
 
 def test_analyze_island_geometry_empty():
@@ -98,37 +121,81 @@ def test_cull_slender_features_null_and_empty():
 
 
 def test_small_compact_island_culling():
-    # A small cube/screw with max extent 0.005m (5mm)
-    # At 0.1% SSE, 25% screen, radius 2m -> delta_world = 16.0mm
-    # So 5mm <= 16.0mm -> small part is sub-pixel and culled!
-    delta_world = SlenderFeatureCuller.compute_world_tolerance(
-        tau_sse=0.1, screen_size_pct=25.0, resolution_y=1080, root_radius_m=2.0
+    """Verify a sub-pixel compact 5mm micro-part is actually culled while main body survives."""
+    main_box = _make_mock_island(
+        [(0, 0, 0), (2, 0, 0), (2, 2, 0), (0, 2, 0), (0, 0, 2), (2, 0, 2), (2, 2, 2), (0, 2, 2)],
+        [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)],
     )
-    assert 0.005 <= delta_world
+    s = 0.005
+    micro_box = _make_mock_island(
+        [(5, 0, 0), (5 + s, 0, 0), (5 + s, s, 0), (5, s, 0), (5, 0, s), (5 + s, 0, s), (5 + s, s, s), (5, s, s)],
+        [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)],
+    )
+    bm = MagicMock()
+    bm.faces = _BMSeq(main_box + micro_box)
+    mock_bm = MagicMock()
+    with (
+        patch("core.slender.bmesh", mock_bm),
+        patch("core.sanitizer.MeshSanitizer.execute_tier0_pure_hygiene"),
+    ):
+        res = SlenderFeatureCuller.cull_slender_features(bm, screen_size_pct=25.0, root_radius_m=2.0, tau_sse=0.1)
+    assert res == {"culled_islands": 1, "culled_faces": 6}
+    deleted = mock_bm.ops.delete.call_args.kwargs["geom"]
+    assert set(deleted) == set(micro_box)
 
 
 def test_slender_total_extinction_safeguard():
-    """Verify that slender culler never extinguishes 100% of a mesh."""
-    # Mock a mesh where all faces are micro-parts
-    f1 = MagicMock()
-    f1.calc_area.return_value = 0.001
-    f1.edges = []
-    f2 = MagicMock()
-    f2.calc_area.return_value = 0.005
-    f2.edges = []
+    """Verify slender culler rescues the world-largest island when all islands would be culled."""
+    small_part = _make_mock_island([(0, 0, 0), (0.002, 0, 0), (0.002, 0.002, 0), (0, 0.002, 0)], [(0, 1, 2, 3)])
+    bigger_part = _make_mock_island([(1, 0, 0), (1.005, 0, 0), (1.005, 0.005, 0), (1, 0.005, 0)], [(0, 1, 2, 3)])
 
     bm = MagicMock()
-    bm.faces = [f1, f2]
+    bm.faces = _BMSeq(small_part + bigger_part)
+    mock_bm = MagicMock()
+    with (
+        patch("core.slender.bmesh", mock_bm),
+        patch("core.sanitizer.MeshSanitizer.execute_tier0_pure_hygiene"),
+    ):
+        res = SlenderFeatureCuller.cull_slender_features(bm, screen_size_pct=1.0, root_radius_m=1.0, tau_sse=0.08)
 
-    # Run slender culling with screen_size_pct
-    res = SlenderFeatureCuller.cull_slender_features(
-        bm,
-        screen_size_pct=1.0,
-        resolution_y=1080,
-        root_radius_m=1.0,
-    )
-    # Extinction safeguard must preserve at least 1 island
-    assert res["culled_faces"] < len(bm.faces)
+    assert res == {"culled_islands": 1, "culled_faces": 1}
+    assert mock_bm.ops.delete.call_args.kwargs["geom"] == small_part
+
+
+def test_rotated_ribbon_and_error_guards():
+    """Verify 45-degree rotated thin ribbon detects true width and delete errors raise TopologyError."""
+    # 2.0m x 0.01m ribbon rotated 45 deg in XY: world AABB mid_dim is ~1.42m, true ribbon width is ~0.01m
+    c = math.cos(math.pi / 4.0)
+    s = math.sin(math.pi / 4.0)
+    raw = [(0.0, 0.0, 0.0), (2.0, 0.0, 0.0), (2.0, 0.01, 0.0), (0.0, 0.01, 0.0)]
+    rot = [(x * c - y * s, x * s + y * c, z) for x, y, z in raw]
+    rot_ribbon = _make_mock_island(rot, [(0, 1, 2, 3)])
+    res = SlenderFeatureCuller.analyze_island_geometry(rot_ribbon)
+    assert res["thickness"] < 0.02
+    assert res["aspect_ratio"] > 50.0
+
+    # Zero delta / bmesh=None return empty cleanly; delete RuntimeError wraps into TopologyError
+    f1 = _make_mock_island([(0, 0, 0), (0.002, 0, 0), (0.002, 0.002, 0), (0, 0.002, 0)], [(0, 1, 2, 3)])
+    f2 = _make_mock_island([(1, 0, 0), (2, 0, 0), (2, 1, 0), (1, 1, 0)], [(0, 1, 2, 3)])
+    bm = MagicMock()
+    bm.faces = _BMSeq(f1 + f2)
+    with patch("core.slender.bmesh", None):
+        assert SlenderFeatureCuller.cull_slender_features(bm, screen_size_pct=1.0, root_radius_m=1.0) == {
+            "culled_islands": 0,
+            "culled_faces": 0,
+        }
+    with patch("core.slender.bmesh", MagicMock()):
+        assert SlenderFeatureCuller.cull_slender_features(bm, screen_size_pct=1.0, root_radius_m=0.0) == {
+            "culled_islands": 0,
+            "culled_faces": 0,
+        }
+    err_bm_mod = MagicMock()
+    err_bm_mod.ops.delete.side_effect = RuntimeError("delete failed")
+    with (
+        patch("core.slender.bmesh", err_bm_mod),
+        pytest.raises(TopologyError, match="Failed deleting slender geometry islands"),
+    ):
+        SlenderFeatureCuller.cull_slender_features(bm, screen_size_pct=1.0, root_radius_m=1.0)
 
 
 def test_analyze_island_geometry_world_matrix_scaling():
@@ -226,6 +293,7 @@ def _make_mock_island(coords: list[tuple[float, float, float]], face_defs: list[
             key = (min(a, b), max(a, b))
             if key not in edge_map:
                 e = MagicMock()
+                e.verts = [verts[a], verts[b]]
                 e.link_faces = []
                 e.calc_length.return_value = math.dist(coords[a], coords[b])
                 edge_map[key] = e
@@ -281,7 +349,7 @@ def test_flat_sheet_preserved_while_thin_ribbon_and_open_tube_culled():
 
     # 5. End-to-end cull check with all 3 non-degenerate islands in one BMesh
     bm = MagicMock()
-    bm.faces = flat_quad + thin_ribbon + open_tube
+    bm.faces = _BMSeq(flat_quad + thin_ribbon + open_tube)
     mock_bmesh_mod = MagicMock()
 
     with (
@@ -291,7 +359,6 @@ def test_flat_sheet_preserved_while_thin_ribbon_and_open_tube_culled():
         res = SlenderFeatureCuller.cull_slender_features(
             bm,
             screen_size_pct=10.0,
-            resolution_y=1080,
             root_radius_m=5.0,
             tau_sse=0.5,
         )
@@ -348,7 +415,7 @@ def test_watertight_glass_sheet_preserved_while_closed_wire_culled():
     assert wire_res["aspect_ratio"] >= 100.0
 
     bm = MagicMock()
-    bm.faces = glass_sheet + closed_wire
+    bm.faces = _BMSeq(glass_sheet + closed_wire)
     mock_bmesh_mod = MagicMock()
     with (
         patch("core.slender.bmesh", mock_bmesh_mod),
@@ -357,7 +424,6 @@ def test_watertight_glass_sheet_preserved_while_closed_wire_culled():
         res = SlenderFeatureCuller.cull_slender_features(
             bm,
             screen_size_pct=10.0,
-            resolution_y=1080,
             root_radius_m=5.0,
             tau_sse=0.5,
         )
@@ -423,7 +489,7 @@ def test_pinhole_body_panel_and_far_lod_structural_parts_preserved():
     thin_wire = _make_mock_island(wire_coords, box_faces)
 
     bm = MagicMock()
-    bm.faces = side_skirt + thin_wire
+    bm.faces = _BMSeq(side_skirt + thin_wire)
     mock_bmesh_mod = MagicMock()
     with (
         patch("core.slender.bmesh", mock_bmesh_mod),
@@ -432,7 +498,6 @@ def test_pinhole_body_panel_and_far_lod_structural_parts_preserved():
         res = SlenderFeatureCuller.cull_slender_features(
             bm,
             screen_size_pct=1.56,
-            resolution_y=1080,
             root_radius_m=2.75,
             tau_sse=0.08,
         )
