@@ -334,6 +334,6 @@ class SlenderFeatureCuller:
                 bmesh.ops.delete(bm, geom=culled_faces, context="FACES")
                 from .sanitizer import MeshSanitizer
 
-                MeshSanitizer.clean_loose_and_degenerates(bm)
+                MeshSanitizer.execute_tier0_pure_hygiene(bm)
 
         return {"culled_islands": culled_islands_count, "culled_faces": len(culled_faces)}

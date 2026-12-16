@@ -252,6 +252,55 @@ class TestCleanupPipeline(unittest.TestCase):
             self.assertNotIn("M_ZeroUserOrphan", bpy.data.materials)
             _ = mat_orphan
 
+    def test_purge_duplicate_faces_preserves_opposite_card(self) -> None:
+        """Verify _purge_duplicate_faces removes collinear duplicate while preserving double-sided card."""
+        import bmesh
+        from core.sanitizer import MeshSanitizer
+
+        with in_blender_sandbox() as scene:
+            if scene is None or bpy is None:
+                return
+            bm = bmesh.new()
+            try:
+                mesh = bpy.data.meshes.new("SM_DupCard")
+                mesh.from_pydata(
+                    [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 1.0, 0.0), (0.0, 1.0, 0.0)],
+                    [],
+                    [(0, 1, 2, 3), (0, 1, 2, 3), (3, 2, 1, 0)],
+                )
+                bm.from_mesh(mesh)
+                purged = MeshSanitizer._purge_duplicate_faces(bm)
+                self.assertEqual(purged, 1)
+                self.assertEqual(len(bm.faces), 2)
+                normals_z = sorted(round(f.normal.z, 3) for f in bm.faces)
+                self.assertEqual(normals_z, [-1.0, 1.0])
+            finally:
+                bm.free()
+
+    def test_topology_repair_split_non_manifold_edges(self) -> None:
+        """Verify split_non_manifold_edges resolves a live 3-face T-junction into manifold edges."""
+        import bmesh
+        from core.topology_repair import TopologyRepairEngine
+
+        with in_blender_sandbox() as scene:
+            if scene is None or bpy is None:
+                return
+            bm = bmesh.new()
+            try:
+                v_a = bm.verts.new((0.0, 0.0, 0.0))
+                v_b = bm.verts.new((1.0, 0.0, 0.0))
+                v_c = bm.verts.new((0.5, 1.0, 0.0))
+                v_d = bm.verts.new((0.5, -1.0, 0.0))
+                v_e = bm.verts.new((0.5, 0.0, 1.0))
+                bm.faces.new((v_a, v_b, v_c))
+                bm.faces.new((v_a, v_b, v_d))
+                bm.faces.new((v_a, v_b, v_e))
+                splits = TopologyRepairEngine.split_non_manifold_edges(bm)
+                self.assertEqual(splits, 1)
+                self.assertFalse(any(len(e.link_faces) > 2 for e in bm.edges))
+            finally:
+                bm.free()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -226,7 +226,7 @@ def test_cull_interior_faces_prefers_gpu_and_skips_bvh_and_falls_back(monkeypatc
         "_find_connected_islands",
         staticmethod(lambda _bm: [[f_ext], [f_int]]),
     )
-    monkeypatch.setattr("core.occlusion.MeshSanitizer.clean_loose_and_degenerates", MagicMock())
+    monkeypatch.setattr("core.occlusion.MeshSanitizer.execute_tier0_pure_hygiene", MagicMock())
 
     # 1. GPU succeeds -> skips BVHTree completely and culls only interior face
     monkeypatch.setattr(
@@ -347,7 +347,7 @@ def test_gpu_island_coverage_culls_subpixel_confetti_and_guards_extinction(monke
     mock_bmesh = MagicMock()
     monkeypatch.setattr("core.occlusion.bmesh", mock_bmesh)
     monkeypatch.setattr(HardenedOcclusionCuller, "_find_connected_islands", staticmethod(lambda _bm: islands))
-    monkeypatch.setattr("core.occlusion.MeshSanitizer.clean_loose_and_degenerates", MagicMock())
+    monkeypatch.setattr("core.occlusion.MeshSanitizer.execute_tier0_pure_hygiene", MagicMock())
     monkeypatch.setattr(
         "core.occlusion.RobustTransparencyEvaluator.is_material_transparent",
         classmethod(lambda _cls, m: m is obj.material_slots[1].material),
@@ -403,7 +403,7 @@ def test_rigged_or_skinned_guard_skips_culling_but_allows_empty_parent(monkeypat
     monkeypatch.setattr("core.occlusion.BVHTree", mock_bvh)
     monkeypatch.setattr(GPUOcclusionRenderer, "render_visible_face_counts", mock_gpu)
     monkeypatch.setattr(HardenedOcclusionCuller, "_find_connected_islands", staticmethod(lambda _bm: [[f0], [f1]]))
-    monkeypatch.setattr("core.occlusion.MeshSanitizer.clean_loose_and_degenerates", MagicMock())
+    monkeypatch.setattr("core.occlusion.MeshSanitizer.execute_tier0_pure_hygiene", MagicMock())
 
     # 1. Object with ARMATURE modifier bypasses culling
     arm_mod_obj = cast(

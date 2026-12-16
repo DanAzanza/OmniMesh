@@ -138,7 +138,7 @@ def test_cascading_pipeline_occlusion_once_lod0_normals_and_count_reset() -> Non
         patch.object(lg_mod.CollectionCloneDAG, "clone_collection_hierarchy", return_value={"pivot": MagicMock()}),
         patch.object(lg_mod.MeshSanitizer, "sanitize_mesh_full") as m_san,
         patch.object(lg_mod.MeshSanitizer, "merge_doubles_boundary_safe", return_value=3) as m_weld,
-        patch.object(lg_mod.MeshSanitizer, "clean_loose_and_degenerates") as m_clean,
+        patch.object(lg_mod.MeshSanitizer, "execute_tier0_pure_hygiene") as m_clean,
         patch.object(lg_mod.SlenderFeatureCuller, "cull_slender_features", return_value={"culled_islands": 2}) as m_sl,
         patch.object(lg_mod.HardenedOcclusionCuller, "cull_interior_faces") as m_occ,
         patch.object(lg_mod.MeshDecimator, "purge_all_shape_keys"),

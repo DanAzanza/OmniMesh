@@ -245,7 +245,7 @@ def test_high_poly_sampled_island_quorum_bounds_raycasts(monkeypatch):
     )
     mock_fill_holes = MagicMock()
     monkeypatch.setattr("core.topology_repair.TopologyRepairEngine.fill_small_boundary_holes", mock_fill_holes)
-    monkeypatch.setattr("core.occlusion.MeshSanitizer.clean_loose_and_degenerates", MagicMock())
+    monkeypatch.setattr("core.occlusion.MeshSanitizer.execute_tier0_pure_hygiene", MagicMock())
 
     res = HardenedOcclusionCuller.cull_interior_faces(
         None,

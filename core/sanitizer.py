@@ -13,12 +13,31 @@ from __future__ import annotations
 from dataclasses import dataclass
 import logging
 import math
-from typing import TYPE_CHECKING, Any, Dict, List
+from typing import TYPE_CHECKING
 
 from .exceptions import TopologyError
-from .topology_repair import TopologyRepairEngine, TopologyRepairOptions
+from .topology_repair import (
+    TopologyRepairEngine,
+    TopologyRepairOptions,
+    _refresh_bmesh_tables,
+    find_connected_face_islands,
+    merge_doubles_bmesh,
+)
 
 logger = logging.getLogger(__name__)
+
+if TYPE_CHECKING:
+    import bmesh
+    from mathutils import Matrix
+else:
+    try:
+        import bmesh
+    except ImportError:
+        bmesh = None
+    Matrix = None
+
+BMESH_OP_ERRORS = (RuntimeError, ValueError, IndexError, ReferenceError, ZeroDivisionError)
+_VALID_NORMAL_POLICIES = frozenset({"MANIFOLD_ONLY", "FORCE_ALL", "OFF"})
 
 
 @dataclass(slots=True)
@@ -37,23 +56,111 @@ class SanitizeOptions:
     world_matrix: Matrix | None = None
 
 
-if TYPE_CHECKING:
-    import bmesh
-    import mathutils
-    from mathutils import Matrix
-else:
+def _are_face_normals_collinear(f1: bmesh.types.BMFace, f2: bmesh.types.BMFace) -> bool:
+    """Returns True iff two faces share aligned positive-dot normals (collinear coplanar duplicates)."""
     try:
-        import bmesh
-        import mathutils
-        from mathutils import Matrix
-    except ImportError:
-        Matrix = None
-        bmesh = None
-        mathutils = None
+        n1 = f1.normal
+        n2 = f2.normal
+        n1_sq = float(n1[0]) ** 2 + float(n1[1]) ** 2 + float(n1[2]) ** 2
+        n2_sq = float(n2[0]) ** 2 + float(n2[1]) ** 2 + float(n2[2]) ** 2
+        if n1_sq <= 1e-8 or n2_sq <= 1e-8:
+            return False
+        denom = math.sqrt(n1_sq * n2_sq)
+        n_dot = (float(n1[0]) * float(n2[0]) + float(n1[1]) * float(n2[1]) + float(n1[2]) * float(n2[2])) / denom
+        return n_dot > 0.999
+    except (AttributeError, IndexError, TypeError, ValueError, ReferenceError) as exc:
+        raise TopologyError(
+            f"Duplicate face normal comparison failed: {exc}. Verify BMesh face normals are valid."
+        ) from exc
 
 
-BMESH_INSPECTION_ERRORS = (AttributeError, KeyError, IndexError, ValueError, TypeError, ReferenceError)
-BMESH_OP_ERRORS = (RuntimeError, ValueError, IndexError, ReferenceError, ZeroDivisionError)
+def _collect_duplicate_faces_in_group(face_list: list[bmesh.types.BMFace]) -> list[bmesh.types.BMFace]:
+    """Identifies collinear duplicate faces within a shared-vertex face group, preserving flipped cards."""
+    kept_faces: list[bmesh.types.BMFace] = []
+    duplicates: list[bmesh.types.BMFace] = []
+    for candidate in face_list:
+        if any(_are_face_normals_collinear(candidate, kept) for kept in kept_faces):
+            duplicates.append(candidate)
+        else:
+            kept_faces.append(candidate)
+    return duplicates
+
+
+def _purge_zero_area_faces(bm: bmesh.types.BMesh, area_thresh: float) -> int:
+    """Deletes valid faces whose area is below ``area_thresh``."""
+    zero_faces: list[bmesh.types.BMVert | bmesh.types.BMEdge | bmesh.types.BMFace] = [
+        f for f in bm.faces if f.is_valid and f.calc_area() < area_thresh
+    ]
+    if not zero_faces:
+        return 0
+    try:
+        bmesh.ops.delete(bm, geom=zero_faces, context="FACES_ONLY")
+        _refresh_bmesh_tables(bm, "Tier 0 zero-face purge")
+        return len(zero_faces)
+    except BMESH_OP_ERRORS as exc:
+        raise TopologyError(
+            f"Failed deleting {len(zero_faces)} zero-area face(s) in Tier 0: {exc}. Verify BMesh topology."
+        ) from exc
+
+
+def _collapse_zero_length_edges(bm: bmesh.types.BMesh, edge_thresh: float) -> int:
+    """Collapses valid edges shorter than ``edge_thresh``."""
+    zero_edges = [e for e in bm.edges if e.is_valid and e.calc_length() < edge_thresh]
+    if not zero_edges:
+        return 0
+    try:
+        bmesh.ops.collapse(bm, edges=zero_edges)
+        _refresh_bmesh_tables(bm, "Tier 0 zero-edge collapse")
+        return len(zero_edges)
+    except BMESH_OP_ERRORS as exc:
+        raise TopologyError(
+            f"Failed collapsing {len(zero_edges)} zero-length edge(s) in Tier 0: {exc}. Verify BMesh topology."
+        ) from exc
+
+
+def _purge_wire_edges(bm: bmesh.types.BMesh) -> int:
+    """Deletes valid wire edges with no linked faces."""
+    wire_edges: list[bmesh.types.BMVert | bmesh.types.BMEdge | bmesh.types.BMFace] = [
+        e for e in bm.edges if e.is_valid and not e.link_faces
+    ]
+    if not wire_edges:
+        return 0
+    try:
+        bmesh.ops.delete(bm, geom=wire_edges, context="EDGES")
+        _refresh_bmesh_tables(bm, "Tier 0 wire-edge purge")
+        return len(wire_edges)
+    except BMESH_OP_ERRORS as exc:
+        raise TopologyError(
+            f"Failed deleting {len(wire_edges)} wire edge(s) in Tier 0: {exc}. Verify BMesh topology."
+        ) from exc
+
+
+def _purge_loose_verts(bm: bmesh.types.BMesh) -> int:
+    """Deletes valid isolated vertices with no linked edges."""
+    loose_verts: list[bmesh.types.BMVert | bmesh.types.BMEdge | bmesh.types.BMFace] = [
+        v for v in bm.verts if v.is_valid and not v.link_edges
+    ]
+    if not loose_verts:
+        return 0
+    try:
+        bmesh.ops.delete(bm, geom=loose_verts, context="VERTS")
+        _refresh_bmesh_tables(bm, "Tier 0 loose-vertex purge")
+        return len(loose_verts)
+    except BMESH_OP_ERRORS as exc:
+        raise TopologyError(
+            f"Failed deleting {len(loose_verts)} loose vertex(ices) in Tier 0: {exc}. Verify BMesh topology."
+        ) from exc
+
+
+def _is_closed_manifold_shell(shell: list[bmesh.types.BMFace]) -> bool:
+    """Returns True iff every edge of ``shell`` has exactly two valid linked faces."""
+    if not shell:
+        return False
+    for face in shell:
+        for edge in face.edges:
+            if sum(1 for lf in edge.link_faces if lf.is_valid) != 2:
+                return False
+    return True
 
 
 class MeshSanitizer:
@@ -74,84 +181,39 @@ class MeshSanitizer:
 
         try:
             bm.faces.ensure_lookup_table()
+            bm.normal_update()
         except BMESH_OP_ERRORS as exc:
             raise TopologyError(f"BMesh faces lookup table failed: {exc}. Verify BMesh instance is valid.") from exc
 
-        vert_set_to_faces: Dict[frozenset[bmesh.types.BMVert], List[bmesh.types.BMFace]] = {}
-
+        vert_set_to_faces: dict[frozenset[bmesh.types.BMVert], list[bmesh.types.BMFace]] = {}
         for f in bm.faces:
             if not f.is_valid:
                 continue
-            key = frozenset(f.verts)
-            if key not in vert_set_to_faces:
-                vert_set_to_faces[key] = []
-            vert_set_to_faces[key].append(f)
+            vert_set_to_faces.setdefault(frozenset(f.verts), []).append(f)
 
-        faces_to_delete: List[bmesh.types.BMVert | bmesh.types.BMEdge | bmesh.types.BMFace] = []
-        for _key, face_list in vert_set_to_faces.items():
-            if len(face_list) <= 1:
-                continue
+        faces_to_delete: list[bmesh.types.BMVert | bmesh.types.BMEdge | bmesh.types.BMFace] = []
+        for face_list in vert_set_to_faces.values():
+            if len(face_list) > 1:
+                faces_to_delete.extend(_collect_duplicate_faces_in_group(face_list))
 
-            # Compare pairs for normal collinearity
-            kept_faces: List[bmesh.types.BMFace] = []
-            for candidate in face_list:
-                is_duplicate = False
-                for kept in kept_faces:
-                    # Check normal alignment
-                    try:
-                        n1 = candidate.normal
-                        n2 = kept.normal
-                        n1_sq = n1[0] * n1[0] + n1[1] * n1[1] + n1[2] * n1[2]
-                        n2_sq = n2[0] * n2[0] + n2[1] * n2[1] + n2[2] * n2[2]
-                        if n1_sq > 1e-8 and n2_sq > 1e-8:
-                            try:
-                                n_dot = n1.dot(n2)
-                            except AttributeError:
-                                n_dot = (n1[0] * n2[0] + n1[1] * n2[1] + n1[2] * n2[2]) / math.sqrt(n1_sq * n2_sq)
-                            if n_dot > 0.999:  # Exact duplicate coplanar face
-                                is_duplicate = True
-                                break
-                    except (AttributeError, TypeError, ValueError, ReferenceError) as exc:
-                        is_duplicate = False
-                        logger.debug("Duplicate face normal check error: %s", exc)
+        if not faces_to_delete:
+            return 0
 
-                if is_duplicate:
-                    faces_to_delete.append(candidate)
-                else:
-                    kept_faces.append(candidate)
-
-        if faces_to_delete:
-            try:
-                bmesh.ops.delete(bm, geom=faces_to_delete, context="FACES_ONLY")
-                bm.faces.ensure_lookup_table()
-                bm.edges.ensure_lookup_table()
-                bm.verts.ensure_lookup_table()
-                return len(faces_to_delete)
-            except BMESH_OP_ERRORS as exc:
-                raise TopologyError(f"Failed deleting duplicate faces: {exc}. Verify mesh topology is valid.") from exc
-
-        return 0
+        try:
+            bmesh.ops.delete(bm, geom=faces_to_delete, context="FACES_ONLY")
+            _refresh_bmesh_tables(bm, "_purge_duplicate_faces")
+            return len(faces_to_delete)
+        except BMESH_OP_ERRORS as exc:
+            raise TopologyError(f"Failed deleting duplicate faces: {exc}. Verify mesh topology is valid.") from exc
 
     @classmethod
     def execute_tier0_pure_hygiene(
         cls, bm: bmesh.types.BMesh | None, min_edge_length: float = 1e-7, min_face_area: float = 1e-12
-    ) -> Dict[str, int]:
+    ) -> dict[str, int]:
         """
         Tier 0: Pure Geometric Hygiene (Uncritical, safe, always executed).
         Executes multi-pass fixed-point iteration until complete convergence (max 3 passes).
         """
-        if not bmesh or not bm or bm.verts is None:
-            return {"zero_faces": 0, "zero_edges": 0, "wire_edges": 0, "loose_verts": 0, "duplicate_faces": 0}
-
-        try:
-            bm.verts.ensure_lookup_table()
-            bm.edges.ensure_lookup_table()
-            bm.faces.ensure_lookup_table()
-        except BMESH_OP_ERRORS as exc:
-            raise TopologyError(
-                f"BMesh lookup table initialization failed in Tier 0: {exc}. Verify BMesh instance is valid."
-            ) from exc
-
         total_stats = {
             "zero_faces": 0,
             "zero_edges": 0,
@@ -159,144 +221,66 @@ class MeshSanitizer:
             "loose_verts": 0,
             "duplicate_faces": 0,
         }
+        if not bmesh or not bm or bm.verts is None:
+            return total_stats
+        if not math.isfinite(min_edge_length) or min_edge_length < 0.0:
+            raise TopologyError(
+                f"Invalid min_edge_length={min_edge_length!r} in Tier 0 hygiene. Provide a finite non-negative float."
+            )
+        if not math.isfinite(min_face_area) or min_face_area < 0.0:
+            raise TopologyError(
+                f"Invalid min_face_area={min_face_area!r} in Tier 0 hygiene. Provide a finite non-negative float."
+            )
 
-        # 1. Exact Duplicate Coplanar Faces (Normal-aligned only)
-        total_stats["duplicate_faces"] = cls._purge_duplicate_faces(bm)
+        _refresh_bmesh_tables(bm, "Tier 0 initialization")
+        area_thresh = max(1e-15, min_face_area)
+        edge_thresh = max(1e-12, min_edge_length)
 
-        # 2. Fixed-Point Multi-Pass Convergence (Max 3 passes)
-        for _ in range(3):
-            pass_culled = 0
+        for pass_idx in range(3):
+            dup_cnt = cls._purge_duplicate_faces(bm) if (pass_idx == 0 or total_stats["zero_edges"] > 0) else 0
+            zf_cnt = _purge_zero_area_faces(bm, area_thresh)
+            ze_cnt = _collapse_zero_length_edges(bm, edge_thresh)
+            we_cnt = _purge_wire_edges(bm)
+            lv_cnt = _purge_loose_verts(bm)
 
-            # Step A: Zero-area faces
-            zero_faces = []
-            for f in bm.faces:
-                if f.is_valid:
-                    try:
-                        if f.calc_area() < max(1e-15, min_face_area):
-                            zero_faces.append(f)
-                    except (ValueError, RuntimeError, ReferenceError):
-                        zero_faces.append(f)
+            total_stats["duplicate_faces"] += dup_cnt
+            total_stats["zero_faces"] += zf_cnt
+            total_stats["zero_edges"] += ze_cnt
+            total_stats["wire_edges"] += we_cnt
+            total_stats["loose_verts"] += lv_cnt
 
-            if zero_faces:
-                pass_culled += len(zero_faces)
-                total_stats["zero_faces"] += len(zero_faces)
-                try:
-                    bmesh.ops.delete(bm, geom=zero_faces, context="FACES_ONLY")
-                    bm.faces.ensure_lookup_table()
-                    bm.edges.ensure_lookup_table()
-                    bm.verts.ensure_lookup_table()
-                except BMESH_OP_ERRORS as exc:
-                    total_stats["zero_faces"] -= len(zero_faces)
-                    logger.warning("Delete zero faces error: %s", exc)
-
-            # Step B: Zero-length edges
-            zero_edges = []
-            for e in bm.edges:
-                if e.is_valid:
-                    try:
-                        if e.calc_length() < max(1e-12, min_edge_length):
-                            zero_edges.append(e)
-                    except (ValueError, RuntimeError, ReferenceError):
-                        zero_edges.append(e)
-
-            if zero_edges:
-                pass_culled += len(zero_edges)
-                total_stats["zero_edges"] += len(zero_edges)
-                try:
-                    bmesh.ops.collapse(bm, edges=zero_edges)
-                except (RuntimeError, ValueError, IndexError) as exc:
-                    total_stats["zero_edges"] -= len(zero_edges)
-                    logger.warning("Edge collapse fallback in Tier 0: %s", exc)
-                try:
-                    bm.verts.ensure_lookup_table()
-                    bm.edges.ensure_lookup_table()
-                    bm.faces.ensure_lookup_table()
-                except BMESH_OP_ERRORS as exc:
-                    total_stats["lookup_table_error"] = 1
-                    logger.warning("Lookup table ensure error: %s", exc)
-
-            # Step C: Wire edges (no linked faces)
-            wire_edges: list[bmesh.types.BMVert | bmesh.types.BMEdge | bmesh.types.BMFace] = [
-                e for e in bm.edges if e.is_valid and not e.link_faces
-            ]
-            if wire_edges:
-                pass_culled += len(wire_edges)
-                total_stats["wire_edges"] += len(wire_edges)
-                try:
-                    bmesh.ops.delete(bm, geom=wire_edges, context="EDGES")
-                    bm.edges.ensure_lookup_table()
-                    bm.verts.ensure_lookup_table()
-                except BMESH_OP_ERRORS as exc:
-                    total_stats["wire_edges"] -= len(wire_edges)
-                    logger.warning("Delete wire edges error: %s", exc)
-
-            # Step D: Isolated loose vertices (no linked edges)
-            loose_verts: list[bmesh.types.BMVert | bmesh.types.BMEdge | bmesh.types.BMFace] = [
-                v for v in bm.verts if v.is_valid and not v.link_edges
-            ]
-            if loose_verts:
-                pass_culled += len(loose_verts)
-                total_stats["loose_verts"] += len(loose_verts)
-                try:
-                    bmesh.ops.delete(bm, geom=loose_verts, context="VERTS")
-                    bm.verts.ensure_lookup_table()
-                except BMESH_OP_ERRORS as exc:
-                    total_stats["loose_verts"] -= len(loose_verts)
-                    logger.warning("Delete loose verts error: %s", exc)
-
-            if pass_culled == 0:
+            if (dup_cnt + zf_cnt + ze_cnt + we_cnt + lv_cnt) == 0:
                 break
 
-        try:
-            bm.verts.index_update()
-        except BMESH_OP_ERRORS as exc:
-            total_stats["index_update_error"] = 1
-            logger.warning("Index update error: %s", exc)
+        _refresh_bmesh_tables(bm, "Tier 0 completion")
         return total_stats
-
-    # Backward compatibility alias
-    clean_loose_and_degenerates = execute_tier0_pure_hygiene
 
     @staticmethod
     def merge_doubles_boundary_safe(bm: bmesh.types.BMesh | None, dist: float = 1e-5) -> int:
         """
-        Merges coincident vertices within epsilon distance.
-        Safely validates vertex table and returns the count of merged vertices.
+        Merges coincident vertices within finite weld distance (>= 1e-8).
+        Safely validates vertex/edge/face tables and returns the count of merged vertices.
         """
-        if not bmesh or not bm or dist < 1e-9 or bm.verts is None:
+        if not bmesh:
             return 0
-        try:
-            bm.verts.ensure_lookup_table()
-            initial_verts = len(bm.verts)
-            if initial_verts <= 1:
-                return 0
-            bmesh.ops.remove_doubles(bm, verts=bm.verts[:], dist=max(1e-8, dist))
-            bm.verts.ensure_lookup_table()
-            bm.edges.ensure_lookup_table()
-            bm.faces.ensure_lookup_table()
-            bm.verts.index_update()
-            return max(0, initial_verts - len(bm.verts))
-        except BMESH_OP_ERRORS as exc:
-            raise TopologyError(f"Merge doubles failed: {exc}. Verify mesh topology and weld distance.") from exc
-
-    split_bowtie_vertices = staticmethod(TopologyRepairEngine.split_bowtie_vertices)
-    split_non_manifold_edges = staticmethod(TopologyRepairEngine.split_non_manifold_edges)
-    fill_small_boundary_holes = staticmethod(TopologyRepairEngine.fill_small_boundary_holes)
-    cull_subpixel_islands = staticmethod(TopologyRepairEngine.cull_subpixel_islands)
-    execute_tier1_topological_repair = staticmethod(TopologyRepairEngine.execute_tier1_topological_repair)
+        return merge_doubles_bmesh(bm, dist=dist, ops_remove_doubles=bmesh.ops.remove_doubles)
 
     @classmethod
     def execute_tier2_pipeline_guards(
         cls, bm: bmesh.types.BMesh | None, normal_recalc_policy: str = "MANIFOLD_ONLY"
-    ) -> Dict[str, Any]:
+    ) -> dict[str, int | bool]:
         """
         Tier 2: Pipeline & Normal/Material Guards.
         - MANIFOLD_ONLY (Default): Recalculates outward normals ONLY on strictly closed 2-manifold shells.
           Protects foliage cards, single-sided cloth, inverted outline shells, and open meshes.
         - FORCE_ALL: Flood-fills outward normal recalculation across entire mesh.
-        - OFF: Keeps face winding 100% untouched.
+        - OFF: Keeps face winding untouched.
         """
-        if not bmesh or not bm or not bm.faces or len(bm.faces) == 0:
+        if normal_recalc_policy not in _VALID_NORMAL_POLICIES:
+            raise ValueError(
+                f"Invalid normal_recalc_policy {normal_recalc_policy!r}; expected one of {sorted(_VALID_NORMAL_POLICIES)}."
+            )
+        if not bmesh or not bm or not bm.faces or len(bm.faces) == 0 or normal_recalc_policy == "OFF":
             return {"recalculated_normals": False}
 
         try:
@@ -307,43 +291,7 @@ class MeshSanitizer:
                 f"BMesh lookup table initialization failed in Tier 2: {exc}. Verify BMesh instance is valid."
             ) from exc
 
-        if normal_recalc_policy == "MANIFOLD_ONLY":
-            # Identify truly closed manifold shells: group connected faces and check if the ENTIRE shell has zero boundary edges
-            visited_faces: set[bmesh.types.BMFace] = set()
-            closed_shells: list[list[bmesh.types.BMFace]] = []
-            for face in bm.faces:
-                if face in visited_faces or not face.is_valid:
-                    continue
-                shell: list[bmesh.types.BMFace] = []
-                queue = [face]
-                visited_faces.add(face)
-                is_closed_shell = True
-
-                while queue:
-                    curr = queue.pop()
-                    shell.append(curr)
-                    for edge in curr.edges:
-                        link_faces = edge.link_faces
-                        if len(link_faces) != 2:
-                            is_closed_shell = False
-                        for nbr in link_faces:
-                            if nbr not in visited_faces and nbr.is_valid:
-                                visited_faces.add(nbr)
-                                queue.append(nbr)
-
-                if is_closed_shell and shell:
-                    closed_shells.append(shell)
-
-            all_closed_faces = [f for s in closed_shells for f in s]
-            if all_closed_faces:
-                try:
-                    bmesh.ops.recalc_face_normals(bm, faces=all_closed_faces)
-                    return {"recalculated_normals": True, "manifold_faces_aligned": len(all_closed_faces)}
-                except BMESH_OP_ERRORS as exc:
-                    raise TopologyError(
-                        f"Manifold normal recalculation failed: {exc}. Verify mesh topology is valid."
-                    ) from exc
-        elif normal_recalc_policy == "FORCE_ALL":
+        if normal_recalc_policy == "FORCE_ALL":
             try:
                 bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
                 return {"recalculated_normals": True, "forced_all_aligned": len(bm.faces)}
@@ -352,14 +300,23 @@ class MeshSanitizer:
                     f"Forced normal recalculation failed: {exc}. Verify mesh topology is valid."
                 ) from exc
 
-        return {"recalculated_normals": False}
+        islands = find_connected_face_islands(bm)
+        all_closed_faces = [f for shell in islands if _is_closed_manifold_shell(shell) for f in shell]
+        if not all_closed_faces:
+            return {"recalculated_normals": False}
+
+        try:
+            bmesh.ops.recalc_face_normals(bm, faces=all_closed_faces)
+            return {"recalculated_normals": True, "manifold_faces_aligned": len(all_closed_faces)}
+        except BMESH_OP_ERRORS as exc:
+            raise TopologyError(f"Manifold normal recalculation failed: {exc}. Verify mesh topology is valid.") from exc
 
     @classmethod
     def sanitize_mesh_full(
         cls,
         bm: bmesh.types.BMesh | None,
         options: SanitizeOptions | None = None,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, int | bool]:
         """
         Coordinates full 3-tier mesh sanitation & repair pipeline.
         Returns comprehensive summary statistics dictionary.
@@ -368,33 +325,33 @@ class MeshSanitizer:
             return {}
 
         opts = options or SanitizeOptions()
-        stats: Dict[str, Any] = {}
+        stats: dict[str, int | bool] = {}
 
         # Tier 0: Pure Geometric Hygiene (Uncritical, Always Active)
         stats.update(cls.execute_tier0_pure_hygiene(bm))
 
-        # Strictly respect explicit enable flags
-        actual_weld = bool(opts.enable_weld and opts.epsilon_merge > 1e-6)
-        actual_dist = opts.epsilon_merge if (opts.epsilon_merge > 1e-6) else 0.0005
-        actual_cull = bool(opts.enable_cull_micro_islands and opts.w_crit > 1e-5)
-        actual_crit = opts.w_crit if (opts.w_crit > 1e-5) else 0.005
+        actual_weld = bool(opts.enable_weld and math.isfinite(opts.epsilon_merge) and opts.epsilon_merge > 1e-6)
+        actual_cull = bool(opts.enable_cull_micro_islands and math.isfinite(opts.w_crit) and opts.w_crit > 1e-6)
 
         # Tier 1: Topological Repair (Critical / Opt-in)
         repair_opts = TopologyRepairOptions(
             enable_weld=actual_weld,
-            weld_dist=actual_dist,
+            weld_dist=opts.epsilon_merge,
             enable_split_non_manifold=opts.enable_split_non_manifold,
             enable_fill_holes=opts.enable_fill_holes,
             hole_max_edges=opts.hole_max_edges,
             enable_triangulate_ngons=opts.enable_triangulate_ngons,
             enable_cull_micro_islands=actual_cull,
-            island_size_threshold=actual_crit,
+            island_size_threshold=opts.w_crit,
             world_matrix=opts.world_matrix,
         )
-        tier1_stats = cls.execute_tier1_topological_repair(bm, options=repair_opts)
+        tier1_stats = TopologyRepairEngine.execute_tier1_topological_repair(bm, options=repair_opts)
         stats.update(tier1_stats)
-        stats["merged_doubles"] = tier1_stats.get("welded_verts", 0)
-        stats["split_bowties"] = tier1_stats.get("split_bowties", 0)
+
+        if tier1_stats.get("welded_verts", 0) > 0:
+            post_weld = cls.execute_tier0_pure_hygiene(bm)
+            for k, v in post_weld.items():
+                stats[k] = int(stats.get(k, 0)) + v
 
         # Tier 2: Pipeline & Normal Guards
         tier2_stats = cls.execute_tier2_pipeline_guards(bm, normal_recalc_policy=opts.normal_recalc_policy)

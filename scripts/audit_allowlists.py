@@ -70,9 +70,6 @@ ALLOWED_CAST_ANY: dict[str, dict[str, tuple[int, str]]] = {
         "eval_obj.data": (1, "Blender stub defect: Object.data ID base class downcast"),
         "ctx.temp_override": (1, "Blender stub defect: Context.temp_override callable return type"),
     },
-    "core/normals.py": {
-        "ctx": (2, "Blender stub defect: Context.temp_override callable return type"),
-    },
     "core/rigging.py": {
         "armature_world": (1, "Mathutils stub defect: Matrix @ operator type resolution"),
         "bone_rest_local": (1, "Mathutils stub defect: Matrix @ operator type resolution"),

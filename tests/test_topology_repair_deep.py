@@ -29,7 +29,7 @@ class MockVert:
         self._layers: dict[Any, Any] = {}
 
     def __getitem__(self, lay: Any):
-        return self._layers.get(lay, {})
+        return self._layers.setdefault(lay, {})
 
     def __setitem__(self, lay: Any, val: Any):
         self._layers[lay] = val
@@ -465,3 +465,206 @@ def test_execute_tier1_triangulate_ngons_failure_raises():
     with patch("core.topology_repair.bmesh", mock_bmesh):
         with pytest.raises(TopologyError, match="Failed triangulating N-gons"):
             TopologyRepairEngine.execute_tier1_topological_repair(bm, options=opts)  # type: ignore[arg-type]
+
+
+# ==============================================================================
+# 9. Multi-Face Fan Rollback, UV/Deform Preservation & Boundary Coverage
+# ==============================================================================
+
+
+def test_find_connected_face_fans_three_fans_and_invalid_faces():
+    v_center = MockVert()
+    v_other = [MockVert((float(i), 0.0, 0.0)) for i in range(6)]
+    fans_faces = [
+        MockFace([v_center, v_other[0], v_other[1]], [MockEdge(v_center, v_other[0]), MockEdge(v_center, v_other[1])]),
+        MockFace([v_center, v_other[2], v_other[3]], [MockEdge(v_center, v_other[2]), MockEdge(v_center, v_other[3])]),
+        MockFace([v_center, v_other[4], v_other[5]], [MockEdge(v_center, v_other[4]), MockEdge(v_center, v_other[5])]),
+    ]
+    invalid_face = MockFace([v_center, v_other[0], v_other[5]])
+    invalid_face.is_valid = False
+
+    fans = _find_connected_face_fans(v_center)  # type: ignore[arg-type]
+    assert len(fans) == 3
+    assert all(invalid_face not in fan for fan in fans)
+    assert [f for fan in fans for f in fan] == fans_faces
+
+
+def test_remap_fan_multi_face_rollback_preserves_uvs_and_second_face():
+    """Face #1 rollback must restore UVs and keep new_vert alive so Face #2 still remaps."""
+    bm = MockBMeshSimple()
+    uv_lay = "UVMap"
+    bm.loops.layers.uv.values.return_value = [uv_lay]
+
+    v_old = MockVert((0.0, 0.0, 0.0))
+    v1, v2, v3 = MockVert((1.0, 0.0, 0.0)), MockVert((0.0, 1.0, 0.0)), MockVert((-1.0, 0.0, 0.0))
+    f1 = MockFace([v_old, v1, v2])
+    f2 = MockFace([v_old, v2, v3])
+    for lp_i, lp in enumerate(f1.loops):
+        uv_box = MagicMock()
+        uv_box.uv = Vector((0.1 * (lp_i + 1), 0.2 * (lp_i + 1), 0.0))
+        lp._layers[uv_lay] = uv_box
+    for lp_i, lp in enumerate(f2.loops):
+        uv_box = MagicMock()
+        uv_box.uv = Vector((0.3 * (lp_i + 1), 0.4 * (lp_i + 1), 0.0))
+        lp._layers[uv_lay] = uv_box
+    bm.faces.items.extend([f1, f2])
+
+    v_new = MockVert((0.0, 0.0, 0.0))
+    bm.verts.items.append(v_new)
+    restored_f1 = MockFace([v_old, v1, v2])
+    remapped_f2 = MockFace([v_new, v2, v3])
+    for f_dst in (restored_f1, remapped_f2):
+        for lp in f_dst.loops:
+            uv_box = MagicMock()
+            uv_box.uv = Vector((0.0, 0.0, 0.0))
+            lp._layers[uv_lay] = uv_box
+
+    def _faces_new(verts: list[Any]) -> Any:
+        if verts == [v_new, v1, v2]:
+            raise ValueError("face 1 invalid")
+        if verts == [v_old, v1, v2]:
+            return restored_f1
+        if verts == [v_new, v2, v3]:
+            return remapped_f2
+        raise AssertionError(f"Unexpected verts: {verts}")
+
+    bm.faces.new = _faces_new  # type: ignore[assignment]
+    bm.verts.remove = MagicMock()  # type: ignore[assignment]
+
+    split = _remap_fan_to_new_vertex(bm, [f1, f2], v_old, v_new, [uv_lay])  # type: ignore[arg-type]
+    assert split == 1
+    assert restored_f1.loops[0][uv_lay].uv == Vector((0.1, 0.2, 0.0))
+    assert remapped_f2.loops[1][uv_lay].uv == Vector((0.6, 0.8, 0.0))
+    bm.verts.remove.assert_not_called()
+
+
+def test_split_bowtie_vertices_preserves_deform_weights_and_raises_on_corrupt_layer():
+    bm = MockBMeshSimple()
+    dvert_lay = "deform"
+    bm.verts.layers.deform.active = dvert_lay
+
+    v_center = MockVert()
+    v_center[dvert_lay] = {0: 0.75, 2: 0.25}
+    v1, v2, v3, v4 = MockVert(), MockVert(), MockVert(), MockVert()
+    f1 = MockFace([v_center, v1, v2], [MockEdge(v_center, v1), MockEdge(v_center, v2)])
+    f2 = MockFace([v_center, v3, v4], [MockEdge(v_center, v3), MockEdge(v_center, v4)])
+    bm.verts.items.extend([v_center, v1, v2, v3, v4])
+    bm.faces.items.extend([f1, f2])
+
+    v_new = MockVert()
+    bm.verts.new = MagicMock(return_value=v_new)  # type: ignore[assignment]
+    bm.faces.new = MagicMock(return_value=MockFace([v_new, MockVert(), MockVert()]))  # type: ignore[assignment]
+
+    assert TopologyRepairEngine.split_bowtie_vertices(bm) == 1  # type: ignore[arg-type]
+    assert v_new[dvert_lay] == {0: 0.75, 2: 0.25}
+
+    class BrokenVert(MockVert):
+        def __getitem__(self, lay: Any) -> Any:
+            raise KeyError("corrupt deform layer")
+
+    bm_err = MockBMeshSimple()
+    bm_err.verts.layers.deform.active = dvert_lay
+    v_bad = BrokenVert()
+    bm_err.verts.items.append(v_bad)
+    MockFace([v_bad, MockVert(), MockVert()], [MockEdge(v_bad, MockVert()), MockEdge(v_bad, MockVert())])
+    MockFace([v_bad, MockVert(), MockVert()], [MockEdge(v_bad, MockVert()), MockEdge(v_bad, MockVert())])
+    with pytest.raises(TopologyError, match="Failed reading deform weights"):
+        TopologyRepairEngine.split_bowtie_vertices(bm_err)  # type: ignore[arg-type]
+
+
+def test_split_non_manifold_edges_four_faces_preserves_deform_and_uvs():
+    bm = MockBMeshSimple()
+    dvert_lay = "deform"
+    uv_lay = "UVMap"
+    bm.verts.layers.deform.active = dvert_lay
+    bm.loops.layers.uv.values.return_value = [uv_lay]
+
+    v1, v2 = MockVert((0.0, 0.0, 0.0)), MockVert((1.0, 0.0, 0.0))
+    v1[dvert_lay] = {1: 0.5}
+    v2[dvert_lay] = {1: 0.5}
+    shared_edge = MockEdge(v1, v2)
+    f1 = MockFace([v1, v2, MockVert()], [shared_edge])
+    f2 = MockFace([v1, v2, MockVert()], [shared_edge])
+    f3 = MockFace([v1, v2, MockVert()], [shared_edge])
+    f4 = MockFace([v1, v2, MockVert()], [shared_edge])
+    for face in (f3, f4):
+        for lp_i, lp in enumerate(face.loops):
+            uv_box = MagicMock()
+            uv_box.uv = Vector((0.25 * lp_i, 0.75, 0.0))
+            lp._layers[uv_lay] = uv_box
+    bm.edges.items.append(shared_edge)
+    bm.faces.items.extend([f1, f2, f3, f4])
+
+    new_verts = [MockVert(), MockVert(), MockVert(), MockVert()]
+    bm.verts.new = MagicMock(side_effect=new_verts)  # type: ignore[assignment]
+    out_faces = [
+        MockFace([new_verts[0], new_verts[1], f3.verts[2]]),
+        MockFace([new_verts[2], new_verts[3], f4.verts[2]]),
+    ]
+    for out_f in out_faces:
+        for lp in out_f.loops:
+            uv_box = MagicMock()
+            uv_box.uv = Vector((0.0, 0.0, 0.0))
+            lp._layers[uv_lay] = uv_box
+    bm.faces.new = MagicMock(side_effect=out_faces)  # type: ignore[assignment]
+
+    assert TopologyRepairEngine.split_non_manifold_edges(bm) == 2  # type: ignore[arg-type]
+    assert new_verts[0][dvert_lay] == {1: 0.5}
+    assert out_faces[0].loops[2][uv_lay].uv == Vector((0.5, 0.75, 0.0))
+
+
+def test_fill_holes_watertight_and_empty_fill_and_cull_edge_cases():
+    bm_watertight = MockBMeshSimple()
+    bm_watertight.edges.items.append(MockEdge(MockVert(), MockVert()))  # is_boundary=False
+    mock_bmesh = MagicMock()
+    with patch("core.topology_repair.bmesh", mock_bmesh):
+        assert TopologyRepairEngine.fill_small_boundary_holes(bm_watertight, max_edges=4) == 0  # type: ignore[arg-type]
+        mock_bmesh.ops.holes_fill.assert_not_called()
+
+        # holes_fill returns empty faces -> triangulate not called
+        bm_empty_fill = MockBMeshSimple()
+        b_edge = MockEdge(MockVert(), MockVert())
+        b_edge.is_boundary = True
+        bm_empty_fill.edges.items.append(b_edge)
+        mock_bmesh.ops.holes_fill.return_value = {"faces": []}
+        assert TopologyRepairEngine.fill_small_boundary_holes(bm_empty_fill, max_edges=4) == 0  # type: ignore[arg-type]
+        mock_bmesh.ops.triangulate.assert_not_called()
+
+    # cull_subpixel_islands: NaN/inf w_crit -> 0; invalid face + single tiny valid island -> extinction guard saves it
+    bm_ext = MockBMeshSimple()
+    v1, v2, v3 = MockVert((0.0, 0.0, 0.0)), MockVert((0.001, 0.0, 0.0)), MockVert((0.0, 0.001, 0.0))
+    f_tiny = MockFace([v1, v2, v3])
+    f_inv = MockFace([v1, v2, v3])
+    f_inv.is_valid = False
+    bm_ext.faces.items.extend([f_tiny, f_inv])
+    with patch("core.topology_repair.bmesh", MagicMock()) as m_bm:
+        assert TopologyRepairEngine.cull_subpixel_islands(bm_ext, w_crit=float("nan")) == 0  # type: ignore[arg-type]
+        assert TopologyRepairEngine.cull_subpixel_islands(bm_ext, w_crit=float("inf")) == 0  # type: ignore[arg-type]
+        assert TopologyRepairEngine.cull_subpixel_islands(bm_ext, w_crit=1.0) == 0  # type: ignore[arg-type]
+        m_bm.ops.delete.assert_not_called()
+
+
+def test_execute_tier1_ngon_triangulation_weld_and_skip_split():
+    bm = MockBMeshSimple()
+    v_list = [MockVert((float(i), 0.0, 0.0)) for i in range(6)]
+    bm.verts.items.extend(v_list)
+    tri = MockFace(v_list[:3])
+    ngon = MockFace(v_list[:5])
+    bm.faces.items.extend([tri, ngon])
+
+    mock_bmesh = MagicMock()
+    mock_bmesh.ops.remove_doubles.side_effect = lambda bm_arg, verts, dist: bm_arg.verts.items.pop()
+    opts = TopologyRepairOptions(
+        enable_weld=True,
+        weld_dist=0.01,
+        enable_split_non_manifold=False,
+        enable_triangulate_ngons=True,
+    )
+    with patch("core.topology_repair.bmesh", mock_bmesh):
+        res = TopologyRepairEngine.execute_tier1_topological_repair(bm, options=opts)  # type: ignore[arg-type]
+        assert res["welded_verts"] == 1
+        assert res["split_bowties"] == 0
+        assert res["split_non_manifold_edges"] == 0
+        assert res["triangulated_ngons"] == 1
+        mock_bmesh.ops.triangulate.assert_called_once()
+        assert mock_bmesh.ops.triangulate.call_args.kwargs["faces"] == [ngon]

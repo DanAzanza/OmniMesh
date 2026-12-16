@@ -95,12 +95,21 @@ class TestNormalsPipeline(unittest.TestCase):
             lod1_obj.data.polygons.foreach_set("use_smooth", [True] * len(lod1_obj.data.polygons))
 
             # Execute normal transfer
-            success = NormalManager.reproject_custom_split_normals(lod1_obj, lod0_obj)
+            success = NormalManager.reproject_custom_split_normals(lod1_obj, lod0_obj, context=bpy.context)
             self.assertTrue(success, "Normal reprojection must report success.")
 
-            # Target mesh must have sharp_edge attribute and valid normal data
-            self.assertIn("sharp_edge", lod1_obj.data.attributes)
+            # Target mesh must have sharp_edge attribute, custom normals, and aligned loop normals
+            lod1_mesh = lod1_obj.data
+            self.assertIn("sharp_edge", lod1_mesh.attributes)
             self.assertEqual(len(lod1_obj.modifiers), 0, "DATA_TRANSFER modifier must be applied and purged.")
+            self.assertTrue(lod1_mesh.has_custom_normals)
+            self.assertGreater(len(lod1_mesh.corner_normals), 0)
+            for poly in lod1_mesh.polygons:
+                for loop_idx in poly.loop_indices:
+                    cn = lod1_mesh.corner_normals[loop_idx].vector
+                    self.assertGreater(cn.length, 0.9)
+                    if not poly.use_smooth:
+                        self.assertGreater(cn.dot(poly.normal), 0.95)
 
     def test_kdtree_normal_transfer_fallback(self) -> None:
         """Verify spatial KDTree fallback transfers surface normals when modifiers are bypassed."""
@@ -110,4 +119,9 @@ class TestNormalsPipeline(unittest.TestCase):
 
             success = NormalManager._kdtree_normal_transfer_fallback(lod1_obj, lod0_obj)
             self.assertTrue(success, "KDTree normal fallback must return True.")
-            self.assertIn("sharp_edge", lod1_obj.data.attributes)
+            lod1_mesh = lod1_obj.data
+            self.assertIn("sharp_edge", lod1_mesh.attributes)
+            self.assertTrue(lod1_mesh.has_custom_normals)
+            self.assertEqual(len(lod1_mesh.corner_normals), len(lod1_mesh.loops))
+            for loop in lod1_mesh.corner_normals:
+                self.assertGreater(loop.vector.length, 0.9)

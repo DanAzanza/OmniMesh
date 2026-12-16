@@ -286,7 +286,7 @@ def test_flat_sheet_preserved_while_thin_ribbon_and_open_tube_culled():
 
     with (
         patch("core.slender.bmesh", mock_bmesh_mod),
-        patch("core.sanitizer.MeshSanitizer.clean_loose_and_degenerates"),
+        patch("core.sanitizer.MeshSanitizer.execute_tier0_pure_hygiene"),
     ):
         res = SlenderFeatureCuller.cull_slender_features(
             bm,
@@ -352,7 +352,7 @@ def test_watertight_glass_sheet_preserved_while_closed_wire_culled():
     mock_bmesh_mod = MagicMock()
     with (
         patch("core.slender.bmesh", mock_bmesh_mod),
-        patch("core.sanitizer.MeshSanitizer.clean_loose_and_degenerates"),
+        patch("core.sanitizer.MeshSanitizer.execute_tier0_pure_hygiene"),
     ):
         res = SlenderFeatureCuller.cull_slender_features(
             bm,
@@ -427,7 +427,7 @@ def test_pinhole_body_panel_and_far_lod_structural_parts_preserved():
     mock_bmesh_mod = MagicMock()
     with (
         patch("core.slender.bmesh", mock_bmesh_mod),
-        patch("core.sanitizer.MeshSanitizer.clean_loose_and_degenerates"),
+        patch("core.sanitizer.MeshSanitizer.execute_tier0_pure_hygiene"),
     ):
         res = SlenderFeatureCuller.cull_slender_features(
             bm,

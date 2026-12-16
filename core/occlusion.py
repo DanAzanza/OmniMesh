@@ -303,7 +303,7 @@ class HardenedOcclusionCuller:
 
                 TopologyRepairEngine.fill_small_boundary_holes(bm, max_edges=6)
 
-            MeshSanitizer.clean_loose_and_degenerates(bm)
+            MeshSanitizer.execute_tier0_pure_hygiene(bm)
 
         return {
             "culled_faces": culled_count,

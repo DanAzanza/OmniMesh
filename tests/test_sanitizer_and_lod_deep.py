@@ -14,12 +14,14 @@ else:
 import core.lod_generator as lg_mod
 import core.lod_setup as lod_setup_mod
 import core.sanitizer as san_mod
+from core.exceptions import TopologyError
 from core.lod_generator import (
     _compute_lod0_stats,
     _count_triangles,
     generate_all_lods,
 )
 from core.sanitizer import MeshSanitizer, SanitizeOptions
+from core.topology_repair import TopologyRepairEngine
 
 
 @dataclass
@@ -290,15 +292,95 @@ def test_sanitize_mesh_full() -> None:
     with (
         patch.object(san_mod, "bmesh", MagicMock()),
         patch.object(
-            MeshSanitizer,
+            TopologyRepairEngine,
             "execute_tier1_topological_repair",
             return_value={"welded_verts": 3, "split_bowties": 1},
         ),
     ):
         full_stats = MeshSanitizer.sanitize_mesh_full(bm, options=opts)
-        assert full_stats["merged_doubles"] == 3
+        assert full_stats["welded_verts"] == 3
         assert full_stats["split_bowties"] == 1
         assert full_stats["recalculated_normals"] is True
+
+
+def test_purge_duplicate_faces_unnormalized_zero_and_triple_duplicates() -> None:
+    """Verify unnormalized collinear faces purge, zero-normal preserved, and 3+ duplicates purge."""
+    v0, v1, v2 = FakeVert(0), FakeVert(1), FakeVert(2)
+    f_keep = FakeFace(0, [v0, v1, v2], normal=FakeVec(0.0, 0.0, 5.0))
+    f_dup1 = FakeFace(1, [v2, v1, v0], normal=FakeVec(0.0, 0.0, 2.0))
+    f_dup2 = FakeFace(2, [v1, v2, v0], normal=FakeVec(0.0, 0.0, 10.0))
+    f_zero = FakeFace(3, [v0, v2, v1], normal=FakeVec(0.0, 0.0, 0.0))
+    bm = FakeBMesh(verts=[v0, v1, v2], faces=[f_keep, f_dup1, f_dup2, f_zero])
+
+    fake_bmesh_mod = MagicMock()
+    fake_bmesh_mod.ops.delete.side_effect = lambda bm_o, geom, context: [bm_o.faces.remove(g) for g in geom]
+    with patch.object(san_mod, "bmesh", fake_bmesh_mod):
+        purged = MeshSanitizer._purge_duplicate_faces(bm)  # type: ignore[arg-type]
+        assert purged == 2
+        assert f_keep in bm.faces
+        assert f_zero in bm.faces
+
+
+def test_tier0_fail_fast_and_tier2_mixed_manifold_open_shells() -> None:
+    """Verify Tier 0 fails fast on bmesh errors and Tier 2 only aligns closed 2-manifold shells."""
+    import pytest
+
+    v0, v1, v2 = FakeVert(0), FakeVert(1), FakeVert(2)
+    f_zero = FakeFace(0, [v0, v1, v2], area=1e-14)
+    bm_fail = FakeBMesh(verts=[v0, v1, v2], faces=[f_zero])
+    fake_bm_err = MagicMock()
+    fake_bm_err.ops.delete.side_effect = RuntimeError("delete failed")
+    with patch.object(san_mod, "bmesh", fake_bm_err):
+        with pytest.raises(TopologyError, match="zero-area"):
+            MeshSanitizer.execute_tier0_pure_hygiene(bm_fail)  # type: ignore[arg-type]
+
+    # Mixed mesh: closed 2-face shell (e_closed has 2 faces) + open card (e_open has 1 face) + non-manifold edge (3 faces)
+    c0, c1, c2 = FakeVert(10), FakeVert(11), FakeVert(12)
+    e_closed = FakeEdge(c0, c1)
+    fc0 = FakeFace(0, [c0, c1, c2], area=1.0)
+    fc1 = FakeFace(1, [c0, c2, c1], area=1.0)
+    e_closed.link_faces = [fc0, fc1]
+    fc0.edges, fc1.edges = [e_closed], [e_closed]
+
+    o0, o1, o2 = FakeVert(20), FakeVert(21), FakeVert(22)
+    e_open = FakeEdge(o0, o1)
+    fo0 = FakeFace(2, [o0, o1, o2], area=1.0)
+    e_open.link_faces = [fo0]
+    fo0.edges = [e_open]
+
+    nm0, nm1, nm2 = FakeVert(30), FakeVert(31), FakeVert(32)
+    e_nm = FakeEdge(nm0, nm1)
+    fnm0 = FakeFace(3, [nm0, nm1, nm2], area=1.0)
+    e_nm.link_faces = [fnm0, fnm0, fnm0]
+    fnm0.edges = [e_nm]
+
+    bm_mixed = FakeBMesh(
+        verts=[c0, c1, c2, o0, o1, o2, nm0, nm1, nm2], edges=[e_closed, e_open, e_nm], faces=[fc0, fc1, fo0, fnm0]
+    )
+    fake_bmesh_t2 = MagicMock()
+    with patch.object(san_mod, "bmesh", fake_bmesh_t2):
+        res = MeshSanitizer.execute_tier2_pipeline_guards(bm_mixed, normal_recalc_policy="MANIFOLD_ONLY")  # type: ignore[arg-type]
+        assert res["recalculated_normals"] is True
+        assert res["manifold_faces_aligned"] == 2
+        assert fake_bmesh_t2.ops.recalc_face_normals.call_args.kwargs["faces"] == [fc0, fc1]
+
+        # Open-only mesh stays untouched
+        bm_open_only = FakeBMesh(verts=[o0, o1, o2], edges=[e_open], faces=[fo0])
+        res_open = MeshSanitizer.execute_tier2_pipeline_guards(bm_open_only, normal_recalc_policy="MANIFOLD_ONLY")  # type: ignore[arg-type]
+        assert res_open == {"recalculated_normals": False}
+
+    # Threshold parity: w_crit = 5e-6 (> 1e-6) must trigger culling in sanitize_mesh_full
+    with (
+        patch.object(san_mod, "bmesh", MagicMock()),
+        patch.object(
+            TopologyRepairEngine, "execute_tier1_topological_repair", return_value={"welded_verts": 0}
+        ) as m_t1,
+    ):
+        MeshSanitizer.sanitize_mesh_full(
+            bm_open_only,  # type: ignore[arg-type]
+            options=SanitizeOptions(enable_cull_micro_islands=True, w_crit=5e-6, normal_recalc_policy="OFF"),
+        )
+        assert m_t1.call_args.kwargs["options"].enable_cull_micro_islands is True
 
 
 # =========================================================================
