@@ -108,16 +108,18 @@ def test_save_and_delete_custom_lod_preset():
             assert loaded["_is_builtin"] is False
             assert len(loaded["tiers"]) == 3
 
-            # Test unrestricted saving over built-in template as user override
+            # Test saving over built-in template stamps override metadata without turning it into a removable user preset
             override_id = LODPresetManager.save_custom_preset(custom_data, custom_id=DEFAULT_LOD_PRESET_ID)
             assert override_id == DEFAULT_LOD_PRESET_ID
             override_file = tmp_path / f"{DEFAULT_LOD_PRESET_ID}.json"
             assert override_file.is_file()
-            assert LODPresetManager.is_user_preset(DEFAULT_LOD_PRESET_ID) is True
+            assert LODPresetManager.has_user_override(DEFAULT_LOD_PRESET_ID) is True
+            assert LODPresetManager.is_user_preset(DEFAULT_LOD_PRESET_ID) is False
 
             # Deleting override restores factory template
             assert LODPresetManager.delete_custom_preset(DEFAULT_LOD_PRESET_ID) is True
             assert not override_file.exists()
+            assert LODPresetManager.has_user_override(DEFAULT_LOD_PRESET_ID) is False
             assert LODPresetManager.is_user_preset(DEFAULT_LOD_PRESET_ID) is False
             reloaded = LODPresetManager.load_presets(force_reload=True)
             assert reloaded[DEFAULT_LOD_PRESET_ID]["_is_builtin"] is True
@@ -437,3 +439,88 @@ def test_shipped_presets_ui_mode_and_ratio_validation() -> None:
     assert "consolidate_hierarchy" not in clamped
     assert clamped["rigging"]["max_bone_influences"] == "4"
     assert clamped["rigging"]["enable_bone_pruning"] is False
+
+
+def test_lod_presets_security_traversal_and_malformed_json_boundaries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify path traversal rejection, forged override immunity, NaN/None schema coercion, and persistence."""
+    import json
+
+    monkeypatch.setattr(LODPresetManager, "get_user_dir", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(
+        LODPresetManager, "get_pipeline_state", classmethod(lambda cls: {"last_lod_preset": "mobile_vr"})
+    )
+
+    saved_calls: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        LODPresetManager,
+        "set_pipeline_setting",
+        classmethod(lambda cls, k, v: saved_calls.append((k, v))),
+    )
+
+    # 1. Path traversal / reserved DOS device names rejected on delete and is_user_preset
+    assert LODPresetManager.delete_custom_preset("../user_state") is False
+    assert LODPresetManager.delete_custom_preset("CON") is False
+    assert LODPresetManager.delete_custom_preset("   ") is False
+    assert LODPresetManager.is_user_preset("../user_state") is False
+
+    # 2. Forged _is_builtin_override on non-builtin stem cannot escalate to built-in status
+    forged_path = tmp_path / "forged_custom.json"
+    forged_path.write_text(
+        json.dumps(
+            {
+                "name": "Forged",
+                "_is_builtin_override": True,
+                "tiers": [{"name": "LOD0", "screen_size_pct": 100.0, "target_tris_pct": 100.0}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "corrupt.json").write_text("{bad json", encoding="utf-8")
+
+    presets = LODPresetManager.load_presets(force_reload=True)
+    assert "forged_custom" in presets
+    assert presets["forged_custom"]["_is_builtin"] is False
+    assert "_has_user_override" not in presets["forged_custom"]
+
+    # 3. Null, bool, NaN, Inf fields across schema blocks fail safe without TypeError/ValueError
+    validated_abs = LODPresetManager.validate_preset_schema(
+        {
+            "name": "NullHardened",
+            "budget_mode": "ABSOLUTE",
+            "version": None,
+            "tau_sse": float("nan"),
+            "cull_screen_size_pct": True,
+            "_is_builtin": True,
+            "_has_user_override": True,
+            "_filepath": "leak",
+            "tiers": [
+                {"name": "BadNull", "screen_size_pct": None, "target_tris_pct": 50.0},
+                {"name": "Good", "screen_size_pct": 100.0, "target_tris_pct": 100.0, "target_tris": None},
+            ],
+            "chunking": {"cell_size": None, "hlod_start_tier": False, "adaptive_target_polys": float("inf")},
+            "impostor": {"screen_size_pct": True, "grid_size": None},
+            "culling": {"occlusion_lod_start": None, "occlusion_ray_density": "nan"},
+        }
+    )
+    assert validated_abs is not None
+    assert len(validated_abs["tiers"]) == 1
+    assert validated_abs["tiers"][0]["target_tris"] == 1000
+    assert validated_abs["tau_sse"] == 0.08
+    assert validated_abs["cull_screen_size_pct"] == 0.5
+    assert validated_abs["chunking"]["cell_size"] == 32.0
+    assert validated_abs["chunking"]["hlod_start_tier"] == 2
+    assert validated_abs["chunking"]["adaptive_target_polys"] == 50000
+    assert validated_abs["impostor"]["screen_size_pct"] == 1.5
+    assert validated_abs["culling"]["occlusion_lod_start"] == 1
+    assert validated_abs["culling"]["occlusion_ray_density"] == 16
+    assert "_is_builtin" not in validated_abs
+    assert "_filepath" not in validated_abs
+
+    # 4. Persistence helpers strip whitespace and validate cached preset IDs
+    assert LODPresetManager.get_last_active_preset() == "mobile_vr"
+    LODPresetManager.set_last_active_preset("   ")
+    assert saved_calls == []
+    LODPresetManager.set_last_active_preset("  standard_4tier  ")
+    assert saved_calls == [("last_lod_preset", "standard_4tier")]

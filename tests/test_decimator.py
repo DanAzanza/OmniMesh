@@ -10,7 +10,7 @@ if _TC:
 else:
     _MockBase = object
 
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 import pytest
 
 from core.decimator import MeshDecimator
@@ -157,34 +157,56 @@ def test_execute_decimate_qem_guards():
     MeshDecimator.execute_decimate_qem(mock_mesh_obj, 1.0)
     mock_mesh_obj.vertex_groups.remove.assert_called_with(mock_vg)
 
-
-def test_prepare_and_clean_shape_keys():
-    MeshDecimator.prepare_and_clean_shape_keys(None, purge=True)
-
-    mock_obj = MagicMock()
-    mock_kb1 = MagicMock()
-    mock_kb1.value = 0.75
-    mock_kb2 = MagicMock()
-    mock_kb2.value = 0.5
-    mock_obj.data.shape_keys.key_blocks = [mock_kb1, mock_kb2]
-
-    MeshDecimator.prepare_and_clean_shape_keys(mock_obj, purge=False)
-    assert mock_kb1.value == 0.0
-    assert mock_kb2.value == 0.0
-
-
-def test_reset_shape_keys_and_purge_single_responsibility():
-    # Null guard
     MeshDecimator.reset_shape_keys_to_basis(None)
     MeshDecimator.purge_all_shape_keys(None)
 
     mock_obj = MagicMock()
-    mock_kb = MagicMock()
-    mock_kb.value = 0.8
-    mock_obj.data.shape_keys.key_blocks = [mock_kb]
+    mock_kb1 = MagicMock(value=0.75)
+    mock_kb2 = MagicMock(value=0.5)
+    mock_obj.data.shape_keys.key_blocks = [mock_kb1, mock_kb2]
 
     MeshDecimator.reset_shape_keys_to_basis(mock_obj)
-    assert mock_kb.value == 0.0
+    assert mock_kb1.value == 0.0
+    assert mock_kb2.value == 0.0
+
+
+def test_purge_all_shape_keys_cow_isolation_and_error_handling(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify purge_all_shape_keys copies shared mesh data first, uses temp_override, and raises DecimationError."""
+    mock_bpy = MagicMock()
+    monkeypatch.setattr("core.decimator.bpy", mock_bpy)
+
+    shared_mesh = MagicMock()
+    shared_mesh.users = 2
+    shared_kb = MagicMock(value=0.9)
+    shared_mesh.shape_keys.key_blocks = [shared_kb]
+
+    unique_mesh = MagicMock()
+    unique_mesh.users = 1
+    unique_kb = MagicMock(value=0.9)
+    unique_mesh.shape_keys = MagicMock(key_blocks=[unique_kb])
+    shared_mesh.copy.return_value = unique_mesh
+
+    obj = MagicMock()
+    obj.name = "HeroHead"
+    obj.data = shared_mesh
+
+    ctx = MagicMock()
+    MeshDecimator.purge_all_shape_keys(obj, context=ctx)
+    assert obj.data is unique_mesh
+    assert unique_kb.value == 0.0
+    assert shared_kb.value == 0.9
+    ctx.temp_override.assert_called_once_with(active_object=obj, object=obj, selected_objects=[obj])
+    obj.shape_key_clear.assert_called_once()
+    mock_bpy.ops.object.shape_key_remove.assert_called_once_with(all=True)
+
+    # Error propagation -> DecimationError
+    obj_err = MagicMock()
+    obj_err.name = "BrokenKeys"
+    obj_err.data.users = 1
+    obj_err.data.shape_keys = MagicMock(key_blocks=[])
+    obj_err.shape_key_clear.side_effect = RuntimeError("locked datablock")
+    with pytest.raises(DecimationError, match="BrokenKeys"):
+        MeshDecimator.purge_all_shape_keys(obj_err)
 
 
 def test_temporary_vertex_group_context_manager():
@@ -420,8 +442,10 @@ def test_far_tier_applies_planar_dissolve_and_relaxes_uv_delimit(monkeypatch):
     ctx.scene.render.resolution_x = 1920
     ctx.scene.render.resolution_y = 1080
     ctx.scene.unit_settings.scale_length = 1.0
+    fake_bm_inst = MagicMock()
+    fake_bm_inst.faces = [MagicMock(verts=[0, 1, 2]) for _ in range(1000)]
     fake_bm = MagicMock()
-    fake_bm.new.return_value = MagicMock()
+    fake_bm.new.return_value = fake_bm_inst
 
     with (
         patch.object(lg_mod, "bpy", MagicMock()),
@@ -434,7 +458,7 @@ def test_far_tier_applies_planar_dissolve_and_relaxes_uv_delimit(monkeypatch):
         ),
         patch.object(lg_mod.CollectionCloneDAG, "get_or_create_sibling_collection", return_value=MagicMock()),
         patch.object(lg_mod.CollectionCloneDAG, "clone_collection_hierarchy", return_value={"pivot": MagicMock()}),
-        patch.object(lg_mod.MeshSanitizer, "sanitize_mesh_full"),
+        patch.object(lg_mod.MeshSanitizer, "sanitize_mesh_full", return_value={}),
         patch.object(lg_mod.SlenderFeatureCuller, "cull_slender_features", return_value={"culled_islands": 0}),
         patch.object(lg_mod.MeshDecimator, "apply_planar_limited_dissolve") as m_planar,
         patch.object(lg_mod.MeshDecimator, "execute_decimate_qem") as m_qem,
@@ -450,3 +474,270 @@ def test_far_tier_applies_planar_dissolve_and_relaxes_uv_delimit(monkeypatch):
         assert m_qem.call_count == 2
         assert m_qem.call_args_list[0].kwargs["delimit"] == {"UV", "MATERIAL"}
         assert m_qem.call_args_list[1].kwargs["delimit"] == {"MATERIAL"}
+
+
+def test_inject_curvature_weights_vectorized_parity_and_boundaries() -> None:
+    """Verify vectorized (>2000 verts) curvature path matches scalar math, handles 0-face clouds and degenerate normals."""
+    import math
+
+    # 1. Dense cloud (>2000 verts) with 2 faces meeting at 90 deg + 1 zero-normal face + OOB pinned indices
+    num_verts = 2005
+    verts = [MockVert(i) for i in range(num_verts)]
+    e_crease = MockEdge((verts[0], verts[1]))
+    e_zero = MockEdge((verts[2], verts[3]))
+    f_up = MockFace([verts[0], verts[1]], normal=(0.0, 0.0, 1.0))
+    f_side = MockFace([verts[0], verts[1]], normal=(0.0, 1.0, 0.0))
+    f_deg = MockFace([verts[2], verts[3]], normal=(0.0, 0.0, 0.0))
+    f_up.index, f_side.index, f_deg.index = 0, 1, 2
+    e_crease.link_faces = [f_up, f_side]
+    e_zero.link_faces = [f_up, f_deg]
+
+    bm_dense = MockBMesh(verts, [e_crease, e_zero], [f_up, f_side, f_deg])
+    bm_dense.verts.layers.deform.verify.return_value = 0
+
+    mock_obj = MagicMock()
+    mock_obj.vertex_groups.get.return_value = None
+    mock_obj.vertex_groups.new.return_value = MagicMock(index=0)
+
+    # Pinned includes valid idx 10 plus negative/OOB indices which must be ignored safely
+    MeshDecimator.inject_curvature_weights(mock_obj, bm_dense, pinned_vert_indices={-3, 10, 99999})
+    expected_90_weight = math.acos(0.0) / math.pi  # 0.5
+    assert math.isclose(verts[0]._deform_dict[0], expected_90_weight, rel_tol=1e-5)
+    assert math.isclose(verts[1]._deform_dict[0], expected_90_weight, rel_tol=1e-5)
+    assert verts[2]._deform_dict[0] == 0.0
+    assert verts[10]._deform_dict[0] == 1.0
+
+    # 2. Dense 0-face point cloud (>2000 verts, 0 faces) must not crash in np.linalg.norm
+    cloud_verts = [MockVert(i) for i in range(2002)]
+    bm_cloud = MockBMesh(cloud_verts, [], [])
+    bm_cloud.verts.layers.deform.verify.return_value = 0
+    MeshDecimator.inject_curvature_weights(mock_obj, bm_cloud, pinned_vert_indices={0})
+    assert cloud_verts[0]._deform_dict[0] == 1.0
+    assert cloud_verts[1]._deform_dict[0] == 0.0
+
+
+class _VGDict(dict[str, _Any]):
+    """Simple test vertex group dictionary supporting get/new/remove."""
+
+    def __init__(self, initial: dict[str, _Any], fresh_factory: _Any) -> None:
+        super().__init__(initial)
+        self._fresh = fresh_factory
+
+    def new(self, name: str) -> _Any:
+        self[name] = self._fresh
+        return self._fresh
+
+    def remove(self, vg: _Any) -> None:
+        for k, val in list(self.items()):
+            if val is vg:
+                del self[k]
+
+
+def test_lock_chunk_boundaries_extracts_and_clears_stale_group(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify lock_chunk_boundaries tags sorted boundary indices, clears stale groups, and fails fast."""
+    v0, v1, v2 = MockVert(0), MockVert(1), MockVert(2)
+    e_bound = MockEdge((v0, v1), is_boundary=True)
+    e_inner = MockEdge((v1, v2), is_boundary=False)
+    bm_open = MockBMesh([v0, v1, v2], [e_bound, e_inner], [])
+    bm_open.from_mesh = MagicMock()
+
+    mock_bmesh_mod = MagicMock()
+    mock_bmesh_mod.new.return_value = bm_open
+    monkeypatch.setattr("core.decimator.bmesh", mock_bmesh_mod)
+
+    stale_vg = MagicMock(name="stale")
+    fresh_vg = MagicMock(name="fresh")
+
+    vgs = _VGDict({"OMNIMESH_SEAM_LOCKED": stale_vg}, fresh_vg)
+    obj = MagicMock()
+    obj.name = "Chunk_0_0"
+    obj.type = "MESH"
+    obj.data = MagicMock(edges=[MagicMock()], vertices=[MagicMock()])
+    obj.vertex_groups = vgs
+
+    tagged = MeshDecimator.lock_chunk_boundaries(obj)
+    assert tagged == {0, 1}
+    fresh_vg.add.assert_called_once_with([0, 1], 1.0, "REPLACE")
+    assert vgs["OMNIMESH_SEAM_LOCKED"] is fresh_vg
+
+    # Closed mesh with 0 boundaries clears pre-existing group completely
+    bm_closed = MockBMesh([v0, v1, v2], [e_inner], [])
+    bm_closed.from_mesh = MagicMock()
+    mock_bmesh_mod.new.return_value = bm_closed
+    assert MeshDecimator.lock_chunk_boundaries(obj) == set()
+    assert "OMNIMESH_SEAM_LOCKED" not in vgs
+
+    # Error propagation -> DecimationError
+    bm_err = MagicMock()
+    bm_err.from_mesh.side_effect = RuntimeError("corrupt mesh")
+    mock_bmesh_mod.new.return_value = bm_err
+    with pytest.raises(DecimationError, match="Chunk_0_0"):
+        MeshDecimator.lock_chunk_boundaries(obj)
+
+
+def test_tag_boundaries_flags_nan_uv_nonmanifold_and_nan_qem(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify flag toggles, v1-only/NaN UV seams, non-manifold edges, and NaN dissolve/QEM guards."""
+    v0, v1, v2 = MockVert(0), MockVert(1), MockVert(2)
+    e_sharp = MockEdge((v0, v1), is_boundary=False, smooth=False)
+    e_uv_v1 = MockEdge((v1, v2), is_boundary=False, smooth=True)
+    f1 = MockFace([v0, v1, v2], material_index=0)
+    f2 = MockFace([v0, v1, v2], material_index=1)
+    e_sharp.link_faces = [f1, f2]
+    e_uv_v1.link_faces = [f1, f2]
+
+    # v1 identical on uv, v2 (v1 of e_uv_v1) has NaN UV -> triggers seam tag
+    f1.loops[0]._uv_data[0] = MagicMock(uv=(0.0, 0.0))
+    f2.loops[0]._uv_data[0] = MagicMock(uv=(0.0, 0.0))
+    f1.loops[1]._uv_data[0] = MagicMock(uv=(0.2, 0.2))
+    f2.loops[1]._uv_data[0] = MagicMock(uv=(0.2, 0.2))
+    f1.loops[2]._uv_data[0] = MagicMock(uv=(float("nan"), 0.5))
+    f2.loops[2]._uv_data[0] = MagicMock(uv=(0.5, 0.5))
+
+    bm = MockBMesh([v0, v1, v2], [e_sharp, e_uv_v1], [f1, f2])
+    # Disable sharp & material pins -> sharp edge stays unpinned until UV check catches e_uv_v1
+    pinned = MeshDecimator.tag_boundaries_and_uv_seams(
+        bm, pin_uv_seams=True, pin_material_borders=False, pin_sharp_edges=False
+    )
+    assert pinned == {1, 2}
+
+    # NaN / Inf / bool angle guard in dissolve_limit
+    mock_bmesh = MagicMock()
+    monkeypatch.setattr("core.decimator.bmesh", mock_bmesh)
+    MeshDecimator.apply_planar_limited_dissolve(bm, float("nan"))
+    MeshDecimator.apply_planar_limited_dissolve(bm, float("inf"))
+    mock_bmesh.ops.dissolve_limit.assert_not_called()
+
+    # Non-finite target_ratio in execute_decimate_qem fails fast
+    mesh_obj = MagicMock(type="MESH")
+    mesh_obj.name = "BadRatio"
+    with pytest.raises(DecimationError, match="non-finite target_ratio"):
+        MeshDecimator.execute_decimate_qem(mesh_obj, float("nan"))
+
+
+def test_execute_decimate_qem_stacked_armature_and_context_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify stacked Armature viewport save/restore and context.temp_override moving modifier to index 0."""
+    mock_bpy = MagicMock()
+    monkeypatch.setattr("core.decimator.bpy", mock_bpy)
+
+    arm_mod = MagicMock(type="ARMATURE", show_viewport=True)
+    dec_mod = MagicMock(name="OmniMesh_Decimate")
+    dec_mod.name = "OmniMesh_Decimate"
+
+    class _ModCollection(list[_Any]):
+        def new(self, name: str, type: str) -> _Any:
+            self.append(dec_mod)
+            return dec_mod
+
+        def remove(self, m: _Any) -> None:
+            if m in self:
+                super().remove(m)
+
+    vg = MagicMock()
+    obj = MagicMock()
+    obj.name = "RiggedMesh"
+    obj.type = "MESH"
+    obj.data.users = 1
+    obj.modifiers = _ModCollection([arm_mod])
+    obj.vertex_groups.get.return_value = vg
+    ctx = MagicMock()
+
+    MeshDecimator.execute_decimate_qem(obj, 0.5, context=ctx, use_curvature_weight=True)
+    mock_bpy.ops.object.modifier_move_to_index.assert_called_once_with(modifier="OmniMesh_Decimate", index=0)
+    mock_bpy.ops.object.modifier_apply.assert_called_once_with(modifier="OmniMesh_Decimate")
+    assert arm_mod.show_viewport is True
+    obj.vertex_groups.remove.assert_called_once_with(vg)
+
+
+def test_decimator_edge_error_and_fallback_paths(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify invalid edges/UV errors, deform write errors, scalar curvature fallback, and VG teardown errors."""
+    # 1. Invalid edge skipped, both-pinned edge skipped, UV lookup KeyError -> DecimationError
+    v0, v1, v2 = MockVert(0), MockVert(1), MockVert(2)
+    e_bad = MockEdge((v0, v1), is_boundary=True)
+    e_bad.is_valid = False
+    e_nm = MockEdge((v0, v1), is_boundary=False)
+    f1 = MockFace([v0, v1, v2])
+    f2 = MockFace([v0, v1, v2])
+    e_nm.link_faces = [f1, f2, f1]  # non-manifold -> pins v0, v1
+    e_both_pinned = MockEdge((v0, v1), is_boundary=False)
+    e_both_pinned.link_faces = [f1, f2]
+    bm_err_uv = MockBMesh([v0, v1, v2], [e_bad, e_nm, e_both_pinned], [f1, f2])
+    pinned_nm = MeshDecimator.tag_boundaries_and_uv_seams(bm_err_uv)
+    assert pinned_nm == {0, 1}
+
+    # Missing loop vert skipped gracefully, while missing UV layer raises DecimationError
+    e_nm.link_faces = [f1, f2]
+    saved_f2_loops = list(f2.loops)
+    f2.loops = []
+    assert MeshDecimator.tag_boundaries_and_uv_seams(MockBMesh([v0, v1, v2], [e_nm], [f1, f2])) == set()
+
+    f2.loops = saved_f2_loops
+    lp_err = MagicMock()
+    lp_err.vert = v0
+    lp_err.__getitem__.side_effect = KeyError("uv layer missing")
+    f1.loops[0] = lp_err
+    with pytest.raises(DecimationError, match="UV seam check failed"):
+        MeshDecimator.tag_boundaries_and_uv_seams(MockBMesh([v0, v1, v2], [e_nm], [f1, f2]))
+
+    # 2. inject_curvature_weights invalid table -> DecimationError; deform write failure -> DecimationError
+    bm_init_err = MagicMock()
+    bm_init_err.verts = MagicMock()
+    bm_init_err.verts.index_update.side_effect = RuntimeError("table lock")
+    mock_obj = MagicMock()
+    mock_obj.vertex_groups.get.return_value = MagicMock(index=0)
+    with pytest.raises(DecimationError, match="Failed to initialize BMesh tables"):
+        MeshDecimator.inject_curvature_weights(mock_obj, bm_init_err, set())
+
+    v_err = MagicMock(index=0, link_edges=[])
+    v_err.__getitem__.side_effect = KeyError("missing dvert")
+    bm_write_err = MagicMock()
+    bm_write_err.verts = MagicMock()
+    bm_write_err.verts.__iter__.side_effect = lambda: iter([v_err])
+    bm_write_err.verts.__len__.return_value = 1
+    bm_write_err.verts.layers.deform.verify.return_value = 0
+    with pytest.raises(DecimationError, match="Deform weight assignment failed for vertex 0"):
+        MeshDecimator.inject_curvature_weights(mock_obj, bm_write_err, {0})
+
+    # 3. reset_shape_keys_to_basis logs warning when kb.value fails
+    bad_kb = MagicMock()
+    type(bad_kb).value = property(lambda _s: 0.0, lambda _s, _v: (_ for _ in ()).throw(ValueError("read-only")))
+    obj_kb = MagicMock()
+    obj_kb.data.shape_keys.key_blocks = [bad_kb]
+    MeshDecimator.reset_shape_keys_to_basis(obj_kb)
+
+    # 4. _remove_vertex_group_safe handles empty name, missing vg, and teardown failure cleanly
+    from core.decimator import _remove_vertex_group_safe
+
+    _remove_vertex_group_safe(None, "TempGroup")
+    obj_vg_err = MagicMock()
+    obj_vg_err.vertex_groups.get.return_value = None
+    _remove_vertex_group_safe(obj_vg_err, "Missing")
+    obj_vg_err.vertex_groups.get.return_value = MagicMock()
+    obj_vg_err.vertex_groups.remove.side_effect = RuntimeError("cannot remove")
+    _remove_vertex_group_safe(obj_vg_err, "TempGroup")
+
+    # 5. Scalar cosine fallback when n1.angle throws TypeError & 0-vert/empty/no-deform guards
+    assert MeshDecimator.lock_chunk_boundaries(MagicMock(type="MESH", data=MagicMock(edges=[], vertices=[]))) == set()
+    MeshDecimator.inject_curvature_weights(mock_obj, MockBMesh([], [], []), set())
+    bm_no_def = MockBMesh([MockVert(0)], [], [])
+    bm_no_def.verts.layers.deform = None
+    MeshDecimator.inject_curvature_weights(mock_obj, bm_no_def, set())
+    v_a, v_b = MockVert(0), MockVert(1)
+    e_no_ang = MockEdge((v_a, v_b))
+    f_x = MockFace([v_a, v_b], normal=(1.0, 0.0, 0.0))
+    f_y = MockFace([v_a, v_b], normal=(0.0, 1.0, 0.0))
+    f_x.normal = cast(_Any, (1.0, 0.0, 0.0))  # raw tuple lacks .angle -> triggers acos(dot) fallback
+    f_y.normal = cast(_Any, (0.0, 1.0, 0.0))
+    e_no_ang.link_faces = [f_x, f_y]
+    bm_tuple_norm = MockBMesh([v_a, v_b], [e_no_ang], [f_x, f_y])
+    bm_tuple_norm.verts.layers.deform.verify.return_value = 0
+    MeshDecimator.inject_curvature_weights(mock_obj, bm_tuple_norm, set())
+    assert abs(v_a._deform_dict[0] - 0.5) < 1e-5
+
+    # 6. Vectorized exception falls back cleanly to scalar calculation
+    with patch("core.decimator._compute_curvature_weights_vectorized", side_effect=ValueError("bad dtype")):
+        num_v = 2005
+        d_verts = [MockVert(i) for i in range(num_v)]
+        bm_fb = MockBMesh(d_verts, [MockEdge((d_verts[0], d_verts[1]))], [])
+        bm_fb.verts.layers.deform.verify.return_value = 0
+        MeshDecimator.inject_curvature_weights(mock_obj, bm_fb, {0})
+        assert d_verts[0]._deform_dict[0] == 1.0

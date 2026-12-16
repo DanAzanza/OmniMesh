@@ -5,7 +5,8 @@ Decouples UI properties and headless mock doubles from core generator algorithms
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Protocol, Sequence
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Protocol
 
 if TYPE_CHECKING:
     import bpy
@@ -37,16 +38,12 @@ class LODSettingsProtocol(Protocol):
     occlusion_evaluate_alpha: bool
     pin_uv_seams: bool
     pin_material_borders: bool
-    preserve_silhouette: bool
     msfs_preserve_decals: bool
     purge_shape_keys: bool
     preserve_slot_indexing: bool
     enable_bone_pruning: bool
-    max_bone_influences: int
+    max_bone_influences: int | str
     enable_impostor_lod: bool
-    impostor_mode: str
-    impostor_render_underside: bool
-    impostor_grid_size: int
     impostor_replace_last_lod: bool
     lod_preset_budget_mode: str
     lods: Sequence[LODTierProtocol]

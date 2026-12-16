@@ -15,11 +15,8 @@ import core.lod_generator as lg_mod
 import core.lod_setup as lod_setup_mod
 import core.sanitizer as san_mod
 from core.exceptions import TopologyError
-from core.lod_generator import (
-    _compute_lod0_stats,
-    _count_triangles,
-    generate_all_lods,
-)
+from core.lod_generator import _count_triangles, generate_all_lods
+from core.lod_stats import _compute_lod0_tris_per_object, _evaluate_object_triangles
 from core.sanitizer import MeshSanitizer, SanitizeOptions
 from core.topology_repair import TopologyRepairEngine
 
@@ -388,8 +385,8 @@ def test_tier0_fail_fast_and_tier2_mixed_manifold_open_shells() -> None:
 # =========================================================================
 
 
-def test_count_triangles_and_compute_lod0_stats() -> None:
-    """Verify _count_triangles across loop/poly, poly-only, BMesh faces, and null inputs."""
+def test_count_triangles_and_compute_lod0_tris_per_object() -> None:
+    """Verify _count_triangles across mesh/BMesh structures and eval_obj cleanup even when eval_mesh is None."""
     assert _count_triangles(None) == 0
 
     mesh_fast = MagicMock()
@@ -405,7 +402,7 @@ def test_count_triangles_and_compute_lod0_stats() -> None:
     bm_like = MagicMock()
     del bm_like.loops
     del bm_like.polygons
-    bm_like.faces = [1, 2, 3, 4, 5]
+    bm_like.faces = [MagicMock(verts=[0, 1, 2]) for _ in range(5)]
     assert _count_triangles(bm_like) == 5
 
     bm_ngon = MagicMock()
@@ -420,17 +417,23 @@ def test_count_triangles_and_compute_lod0_stats() -> None:
 
     obj_mod = MagicMock()
     obj_mod.material_slots = [MagicMock()]
+    obj_mod.modifiers = []
     obj_mod.data = mesh_fast
     eval_obj = MagicMock()
 
     with (
-        patch.object(lg_mod.ModifierManager, "has_unapplied_modifiers", side_effect=[False, True]),
-        patch.object(lg_mod.ModifierManager, "get_evaluated_mesh", return_value=(mesh_poly, eval_obj)),
+        patch.object(lg_mod.ModifierManager, "has_unapplied_modifiers", side_effect=[False, True, True]),
+        patch.object(
+            lg_mod.ModifierManager,
+            "get_evaluated_mesh",
+            side_effect=[(mesh_poly, eval_obj), (None, eval_obj)],
+        ),
     ):
-        tris, mats = _compute_lod0_stats([obj_clean, obj_mod])
-        assert tris == 5
-        assert mats == 3
-        eval_obj.to_mesh_clear.assert_called_once()
+        assert _compute_lod0_tris_per_object([obj_clean, obj_mod]) == [2, 3]
+        assert eval_obj.to_mesh_clear.call_count == 1
+        # Even when eval_mesh is None, eval_obj.to_mesh_clear() must execute in finally
+        assert _evaluate_object_triangles(obj_mod, None, None) == 2
+        assert eval_obj.to_mesh_clear.call_count == 2
 
 
 @dataclass
@@ -561,9 +564,9 @@ def test_generate_all_lods_guards_and_full_pipeline() -> None:
                 "clone_collection_hierarchy",
                 return_value={"pivot": MagicMock()},
             ),
-            patch.object(lg_mod.MeshSanitizer, "sanitize_mesh_full"),
+            patch.object(lg_mod.MeshSanitizer, "sanitize_mesh_full", return_value={}),
             patch.object(lg_mod.SlenderFeatureCuller, "cull_slender_features", return_value={"culled_islands": 2}),
-            patch.object(lg_mod.HardenedOcclusionCuller, "cull_interior_faces"),
+            patch.object(lg_mod.HardenedOcclusionCuller, "cull_interior_faces", return_value={}),
             patch.object(lg_mod.MeshDecimator, "apply_planar_limited_dissolve"),
             patch.object(lg_mod.MeshDecimator, "tag_boundaries_and_uv_seams", return_value={0}),
             patch.object(lg_mod.MeshDecimator, "inject_curvature_weights"),
@@ -653,7 +656,10 @@ def test_rigged_weight_clamp_precedes_normals_noop_bmesh_and_tiny_floor() -> Non
             FakeTier(25.0, 5.0),
         ],
     )
-    bm_inst = MagicMock()
+    bm_inst = FakeBMesh(
+        verts=[FakeVert(0), FakeVert(1), FakeVert(2)],
+        faces=[FakeFace(0, [FakeVert(0), FakeVert(1), FakeVert(2)], area=1.0)],
+    )
     fake_bmesh = MagicMock()
     fake_bmesh.new.return_value = bm_inst
 
@@ -680,15 +686,16 @@ def test_rigged_weight_clamp_precedes_normals_noop_bmesh_and_tiny_floor() -> Non
             "reproject_custom_split_normals",
             side_effect=lambda *a, **k: call_order.append("normals") or True,
         ),
+        patch.object(bm_inst, "to_mesh") as m_to_mesh,
     ):
         ok, _ = generate_all_lods(
             ctx, props, [lod0_obj], armature_obj=arm_mock, base_name="Tiny", blend_data=MagicMock()
         )
         assert ok is True
-        bm_inst.to_mesh.assert_not_called()
+        m_to_mesh.assert_not_called()
         assert call_order[:4] == ["weights", "normals", "weights", "normals"]
         assert math.isclose(m_qem.call_args_list[1].args[1], 4.0 / 12.0, rel_tol=1e-4)
         # Boundary: effective ratio >= 0.999 returns False so planar N-gons are triangulated when QEM no-ops
-        assert lg_mod._will_run_qem(True, 0.99, 1001, 1000) is False
-        assert lg_mod._will_run_qem(True, 0.99, 1000, 1000) is False
-        assert lg_mod._will_run_qem(True, 0.99, 1000, 900) is True
+        assert lg_mod._will_run_qem(1001, 1000, 0.99, use_absolute=True) is False
+        assert lg_mod._will_run_qem(1000, 1000, 0.99, use_absolute=True) is False
+        assert lg_mod._will_run_qem(1000, 900, 0.99, use_absolute=True) is True

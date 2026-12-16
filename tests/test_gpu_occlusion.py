@@ -568,7 +568,7 @@ def test_progressive_gpu_visibility_runs_per_tier_caps_delta_and_skips_redundant
         ),
         patch.object(lg_mod.CollectionCloneDAG, "get_or_create_sibling_collection", return_value=MagicMock()),
         patch.object(lg_mod.CollectionCloneDAG, "clone_collection_hierarchy", return_value={"pivot": MagicMock()}),
-        patch.object(lg_mod.MeshSanitizer, "sanitize_mesh_full"),
+        patch.object(lg_mod.MeshSanitizer, "sanitize_mesh_full", return_value={}),
         patch.object(
             lg_mod.HardenedOcclusionCuller,
             "cull_interior_faces",
@@ -583,6 +583,7 @@ def test_progressive_gpu_visibility_runs_per_tier_caps_delta_and_skips_redundant
         assert ok is True
         assert m_occ.call_count == 2
         m_sl.assert_not_called()
+        assert props.last_culled_slender_count == 2
         expected_cap = math.sqrt(3.0) * SlenderFeatureCuller.MAX_RELATIVE_CULL_FRACTION
         assert all((c.kwargs["delta_world"] or 0.0) <= expected_cap + 1e-6 for c in m_occ.call_args_list)
 
@@ -599,7 +600,7 @@ def test_progressive_gpu_visibility_runs_per_tier_caps_delta_and_skips_redundant
         ),
         patch.object(lg_mod.CollectionCloneDAG, "get_or_create_sibling_collection", return_value=MagicMock()),
         patch.object(lg_mod.CollectionCloneDAG, "clone_collection_hierarchy", return_value={"pivot": MagicMock()}),
-        patch.object(lg_mod.MeshSanitizer, "sanitize_mesh_full"),
+        patch.object(lg_mod.MeshSanitizer, "sanitize_mesh_full", return_value={}),
         patch.object(
             lg_mod.HardenedOcclusionCuller,
             "cull_interior_faces",
@@ -630,7 +631,7 @@ def test_progressive_gpu_visibility_runs_per_tier_caps_delta_and_skips_redundant
         ),
         patch.object(lg_mod.CollectionCloneDAG, "get_or_create_sibling_collection", return_value=MagicMock()),
         patch.object(lg_mod.CollectionCloneDAG, "clone_collection_hierarchy", return_value={"pivot": MagicMock()}),
-        patch.object(lg_mod.MeshSanitizer, "sanitize_mesh_full"),
+        patch.object(lg_mod.MeshSanitizer, "sanitize_mesh_full", return_value={}),
         patch.object(
             lg_mod.HardenedOcclusionCuller,
             "cull_interior_faces",
