@@ -155,7 +155,7 @@ def test_stratified_hemisphere_dirs():
 
 def test_occlusion_culler_null_mesh_safety():
     res = HardenedOcclusionCuller.cull_interior_faces(None, None)
-    assert res == {"culled_faces": 0, "culled_islands": 0}
+    assert res == {"culled_faces": 0, "culled_islands": 0, "used_gpu_subpixel": 0}
 
 
 def test_occlusion_zero_vector_normal_safety():
@@ -255,7 +255,7 @@ def test_high_poly_sampled_island_quorum_bounds_raycasts(monkeypatch):
         mode="FACE_LEVEL",
     )
 
-    assert res == {"culled_faces": 6, "culled_islands": 1}
+    assert res == {"culled_faces": 6, "culled_islands": 1, "used_gpu_subpixel": 0}
     deleted = mock_bmesh.ops.delete.call_args.kwargs["geom"]
     assert all(f in deleted for f in int_island)
     assert not any(f in deleted for f in ext_island)

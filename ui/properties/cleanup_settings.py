@@ -86,7 +86,7 @@ class LODToolCleanupSettingsMixin:
     cleanup_cull_interior_faces: BoolProperty(
         name="Remove Interior Polygons",
         default=False,
-        description="Also remove enclosed interior polygons and internal shells during cleanup",
+        description="Also remove enclosed interior polygons and internal shells during cleanup. Operates per object so movable parts never occlude interiors; merge static parts first",
     )
     cleanup_normal_policy: EnumProperty(
         name="Normal Alignment",

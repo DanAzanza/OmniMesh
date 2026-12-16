@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, cast
 
 from .decimator import DecimateDelimit, MeshDecimator
 from .exceptions import OmniMeshError
+from .gpu_occlusion import GPUOcclusionRenderer
 from .hierarchy import CollectionCloneDAG, LayerCollectionGuard, safe_remove_collection_objects
 from .lod_protocols import LODSettingsProtocol, LODTierProtocol
 from .lod_setup import (
@@ -124,7 +125,12 @@ def _run_tier_bmesh_stage(
     screen_pct = float(tier.screen_size_pct)
     initial_tris = _count_triangles(target_mesh)
     run_sanitize = is_from_lod0
-    run_occlusion = bool(props.enable_occlusion_culling) and tier_idx == int(props.occlusion_lod_start)
+    gpu_visibility_available = GPUOcclusionRenderer.is_available()
+    occlusion_start = int(props.occlusion_lod_start)
+    use_unified_gpu = gpu_visibility_available and bool(props.enable_slender_culling)
+    run_occlusion = bool(props.enable_occlusion_culling) and (
+        tier_idx >= occlusion_start if use_unified_gpu else tier_idx == occlusion_start
+    )
     run_slender = bool(props.enable_slender_culling)
     run_planar = (
         screen_pct < 15.0
@@ -138,6 +144,7 @@ def _run_tier_bmesh_stage(
     culled_slender_count = 0
     planar_applied = False
     bm_dirty = False
+    gpu_subpixel_handled = False
     try:
         bm.from_mesh(target_mesh)
         if run_sanitize:
@@ -148,14 +155,18 @@ def _run_tier_bmesh_stage(
                 bm_dirty = True
 
         if run_occlusion:
+            root_radius_bu = meters_to_bu(run_ctx.radius, run_ctx.unit_scale)
             delta_world_bu = meters_to_bu(tolerances.delta_world, run_ctx.unit_scale)
+            max_cull_delta = max(1e-4, root_radius_bu * SlenderFeatureCuller.MAX_RELATIVE_CULL_FRACTION)
+            occ_delta_bu = min(delta_world_bu, max_cull_delta) if use_unified_gpu else None
             occ_res = HardenedOcclusionCuller.cull_interior_faces(
                 target_obj,
                 bm,
                 ray_density=int(props.occlusion_ray_density),
                 evaluate_alpha=bool(props.occlusion_evaluate_alpha),
-                delta_world=delta_world_bu,
+                delta_world=occ_delta_bu,
             )
+            gpu_subpixel_handled = isinstance(occ_res, dict) and occ_res.get("used_gpu_subpixel") == 1
             if (
                 isinstance(occ_res, dict)
                 and isinstance(occ_res.get("culled_faces"), int)
@@ -163,7 +174,7 @@ def _run_tier_bmesh_stage(
             ):
                 bm_dirty = True
 
-        if run_slender:
+        if run_slender and not gpu_subpixel_handled:
             root_radius_bu = meters_to_bu(run_ctx.radius, run_ctx.unit_scale)
             res_slender = SlenderFeatureCuller.cull_slender_features(
                 bm,

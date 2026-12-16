@@ -311,7 +311,7 @@ class LODToolSettings(LODToolCleanupSettingsMixin, LODToolEngineSettingsMixin, P
     enable_occlusion_culling: BoolProperty(
         name="Cull Interior Geometry",
         default=True,
-        description="Automatically detect and delete non-visible internal polygons",
+        description="Automatically detect and delete non-visible internal polygons. Operates per object so movable parts (doors, hatches) never occlude interiors; merge static parts in Modify first",
         update=on_lod_preset_property_modified,
     )
     occlusion_lod_start: IntProperty(

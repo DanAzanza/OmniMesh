@@ -7,15 +7,18 @@ Blender 5.0+ & 5.2 LTS Compatible.
 
 from __future__ import annotations
 
+from collections import deque
 import logging
 import math
 from typing import TYPE_CHECKING, Dict, List, Sequence, Set, cast
 
 import numpy as np
+from numpy.typing import NDArray
 
 from .compat import Vector, free_image_buffers
 from .exceptions import MaterialError
 from .gpu_occlusion import GPUOcclusionRenderer
+from .units import get_parent_world_scale
 
 logger = logging.getLogger(__name__)
 
@@ -151,14 +154,27 @@ class RobustTransparencyEvaluator:
             free_image_buffers(img)
 
 
+def _is_rigged_or_skinned(obj: bpy.types.Object | None) -> bool:
+    """Returns True when ``obj`` has an Armature modifier or is directly parented to an Armature."""
+    if obj is None:
+        return False
+    if obj.modifiers is not None and any(mod.type == "ARMATURE" for mod in obj.modifiers):
+        return True
+    return obj.parent is not None and obj.parent.type == "ARMATURE"
+
+
 class HardenedOcclusionCuller:
     """
-    High-performance occlusion culling engine utilizing Dual-BVH spatial indexing,
-    Fibonacci sphere ingress screening, adaptive crease egress, and topological hole sealing.
+    High-performance occlusion culling engine utilizing GPUOffScreen face-ID rasterization
+    with Dual-BVH spatial indexing fallback and connected-island quorum filtering.
     """
 
     _HIGH_POLY_FACE_THRESHOLD = 25_000
     _MAX_SAMPLED_FACES = 16_000
+
+    @staticmethod
+    def _empty_result() -> Dict[str, int]:
+        return {"culled_faces": 0, "culled_islands": 0, "used_gpu_subpixel": 0}
 
     @classmethod
     def cull_interior_faces(
@@ -167,15 +183,23 @@ class HardenedOcclusionCuller:
         bm: bmesh.types.BMesh | None,
         ray_density: int = 16,
         evaluate_alpha: bool = True,
-        delta_world: float = 0.05,
+        delta_world: float | None = None,
         mode: str = "ISLAND_ONLY",
+        min_island_pixels: int = 4,
     ) -> Dict[str, int]:
         """
         Detects and strips interior/occluded faces from BMesh.
-        Returns dictionary with 'culled_faces' and 'culled_islands' counts.
+        Returns dictionary with 'culled_faces', 'culled_islands', and 'used_gpu_subpixel'.
         """
         if not bmesh or not bm or len(bm.faces) == 0:
-            return {"culled_faces": 0, "culled_islands": 0}
+            return cls._empty_result()
+
+        if _is_rigged_or_skinned(obj):
+            logger.debug(
+                "Skipping interior/visibility culling on rigged/skinned object '%s'",
+                obj.name if obj is not None else "",
+            )
+            return cls._empty_result()
 
         bm.faces.ensure_lookup_table()
         bm.verts.ensure_lookup_table()
@@ -184,39 +208,59 @@ class HardenedOcclusionCuller:
         bm.normal_update()
         total_initial_faces = len(bm.faces)
 
-        # 1. Evaluate Material Transparency Table
+        # 1. Island-Level Decomposition (Connected Components)
+        islands = cls._find_connected_islands(bm)
+        if len(islands) <= 1 and mode == "ISLAND_ONLY":
+            return cls._empty_result()
+
+        # 2. Evaluate Material Transparency Table
         trans_slots: Dict[int, bool] = {}
         if evaluate_alpha and obj and obj.material_slots is not None:
             for idx, slot in enumerate(obj.material_slots):
                 if slot and slot.material:
                     trans_slots[idx] = RobustTransparencyEvaluator.is_material_transparent(slot.material)
 
-        # 2. Island-Level Decomposition (Connected Components)
-        islands = cls._find_connected_islands(bm)
-
         # 3. Compute Bounding Sphere & Verify Opaque Geometry
         center, radius = compute_bounding_sphere([v.co for v in bm.verts])
         if radius < 1e-6 or not any(not trans_slots.get(f.material_index, False) for f in bm.faces):
-            return {"culled_faces": 0, "culled_islands": 0}
+            return cls._empty_result()
+
+        # Align world/BU delta tolerance with local BMesh coordinates via object scale
+        sx, sy, sz = get_parent_world_scale(obj)
+        obj_max_scale = max(sx, sy, sz)
+        gpu_delta_local: float | None = (
+            float(delta_world) / obj_max_scale
+            if (delta_world is not None and math.isfinite(delta_world) and delta_world > 0.0)
+            else None
+        )
 
         # 4. Primary Hardware GPUOffScreen Icosahedron Pass (falls back cleanly to BVH in headless mode)
-        gpu_visible: Set[int] | None = None
+        gpu_result: tuple[NDArray[np.int64], int] | None = None
         try:
-            gpu_visible = GPUOcclusionRenderer.render_visible_face_indices(
+            gpu_result = GPUOcclusionRenderer.render_visible_face_counts(
                 bm,
                 (float(center[0]), float(center[1]), float(center[2])),
                 radius,
                 trans_slots,
                 num_views=32 if ray_density >= 12 else 12,
+                delta_world=gpu_delta_local,
             )
         except (RuntimeError, OSError) as exc:
             logger.warning("GPUOffScreen occlusion unavailable (%s); using BVH fallback", exc)
-            gpu_visible = None
-        if gpu_visible is not None:
-            visible_face_indices = gpu_visible
+            gpu_result = None
+
+        if gpu_result is not None:
+            gpu_face_hits, used_res = gpu_result
+            visible_face_indices: Set[int] = (
+                {int(idx) for idx in np.flatnonzero(gpu_face_hits > 0)} if gpu_face_hits.size > 0 else set()
+            )
             candidate_set: Set[int] | None = None
             is_high_poly = False
+            dynamic_subpixel_active = (
+                gpu_delta_local is not None and used_res < GPUOcclusionRenderer.DEFAULT_MAX_RESOLUTION
+            )
         else:
+            bvh_delta_local = gpu_delta_local if gpu_delta_local is not None else 0.05
             bvh_res = cls._compute_bvh_visibility(
                 bm,
                 islands,
@@ -224,35 +268,26 @@ class HardenedOcclusionCuller:
                 (float(center[0]), float(center[1]), float(center[2])),
                 radius,
                 ray_density,
-                delta_world,
+                bvh_delta_local,
             )
             if bvh_res is None:
-                return {"culled_faces": 0, "culled_islands": 0}
+                return cls._empty_result()
             visible_face_indices, candidate_set, is_high_poly = bvh_res
+            gpu_face_hits = None
+            dynamic_subpixel_active = False
 
-        # 5. Island Quorum & Clean Removal (enforce island-only in high-poly sampled mode)
-        effective_mode = "ISLAND_ONLY" if is_high_poly else mode
-        faces_to_delete: List[bmesh.types.BMVert | bmesh.types.BMEdge | bmesh.types.BMFace] = []
-        culled_islands_count = 0
-
-        for island in islands:
-            eval_faces = [f for f in island if f.index in candidate_set] if candidate_set is not None else island
-            if not eval_faces:
-                continue
-            total_eval_area = 0.0
-            vis_eval_area = 0.0
-            for f in eval_faces:
-                area = f.calc_area()
-                total_eval_area += area
-                if f.index in visible_face_indices:
-                    vis_eval_area += area
-            vis_ratio = vis_eval_area / max(1e-9, total_eval_area)
-
-            if vis_ratio < 0.02:  # Less than 2% visible -> Purge entire island cleanly
-                faces_to_delete.extend(island)
-                culled_islands_count += 1
-            elif effective_mode != "ISLAND_ONLY":
-                faces_to_delete.extend(f for f in island if f.index not in visible_face_indices)
+        # 5. Island Quorum & Sub-Pixel Coverage Filtering (enforce island-only in high-poly or dynamic sub-pixel mode)
+        effective_mode = "ISLAND_ONLY" if (is_high_poly or dynamic_subpixel_active) else mode
+        faces_to_delete, culled_islands_count = cls._select_culled_faces(
+            islands,
+            visible_face_indices,
+            candidate_set,
+            gpu_face_hits,
+            effective_mode=effective_mode,
+            total_initial_faces=total_initial_faces,
+            dynamic_subpixel_active=dynamic_subpixel_active,
+            min_island_pixels=max(1, int(min_island_pixels)),
+        )
 
         # 6. Execute Deletion & Post-Cull Hole Sealing
         culled_count = len(faces_to_delete)
@@ -270,7 +305,64 @@ class HardenedOcclusionCuller:
 
             MeshSanitizer.clean_loose_and_degenerates(bm)
 
-        return {"culled_faces": culled_count, "culled_islands": culled_islands_count}
+        return {
+            "culled_faces": culled_count,
+            "culled_islands": culled_islands_count,
+            "used_gpu_subpixel": 1 if dynamic_subpixel_active else 0,
+        }
+
+    @staticmethod
+    def _select_culled_faces(
+        islands: Sequence[Sequence[bmesh.types.BMFace]],
+        visible_face_indices: Set[int],
+        candidate_set: Set[int] | None,
+        gpu_face_hits: NDArray[np.int64] | None,
+        *,
+        effective_mode: str,
+        total_initial_faces: int,
+        dynamic_subpixel_active: bool,
+        min_island_pixels: int,
+    ) -> tuple[List[bmesh.types.BMVert | bmesh.types.BMEdge | bmesh.types.BMFace], int]:
+        """Selects faces/islands to purge via area visibility ratio, GPU pixel hits, and extinction safety."""
+        faces_to_delete: List[bmesh.types.BMVert | bmesh.types.BMEdge | bmesh.types.BMFace] = []
+        culled_island_ids: Set[int] = set()
+        hits_len = len(gpu_face_hits) if gpu_face_hits is not None else 0
+
+        for island in islands:
+            eval_faces = [f for f in island if f.index in candidate_set] if candidate_set is not None else island
+            if not eval_faces:
+                continue
+            total_eval_area = 0.0
+            vis_eval_area = 0.0
+            for f in eval_faces:
+                area = f.calc_area()
+                total_eval_area += area
+                if f.index in visible_face_indices:
+                    vis_eval_area += area
+            vis_ratio = vis_eval_area / max(1e-9, total_eval_area)
+
+            island_hits = (
+                sum(int(gpu_face_hits[f.index]) for f in island if 0 <= f.index < hits_len)
+                if gpu_face_hits is not None
+                else min_island_pixels
+            )
+            below_pixel_quorum = dynamic_subpixel_active and island_hits < min_island_pixels
+            if vis_ratio < 0.02 or below_pixel_quorum:
+                faces_to_delete.extend(island)
+                culled_island_ids.add(id(island))
+            elif effective_mode != "ISLAND_ONLY":
+                faces_to_delete.extend(f for f in island if f.index not in visible_face_indices)
+
+        culled_islands_count = len(culled_island_ids)
+        if len(faces_to_delete) >= total_initial_faces and len(islands) > 1:
+            # Preserve the largest island by surface area so far-LOD sub-pixel culling never empties a mesh
+            largest_island = max(islands, key=lambda isl: sum(f.calc_area() for f in isl))
+            largest_set = set(largest_island)
+            faces_to_delete = [f for f in faces_to_delete if f not in largest_set]
+            if id(largest_island) in culled_island_ids:
+                culled_islands_count = max(0, culled_islands_count - 1)
+
+        return faces_to_delete, culled_islands_count
 
     @classmethod
     def _compute_bvh_visibility(
@@ -451,23 +543,22 @@ class HardenedOcclusionCuller:
 
     @staticmethod
     def _find_connected_islands(bm: bmesh.types.BMesh) -> List[List[bmesh.types.BMFace]]:
-        """Segments BMesh faces into topologically connected islands."""
+        """Segments BMesh faces into topologically connected islands via breadth-first traversal."""
         visited: Set[int] = set()
         islands: List[List[bmesh.types.BMFace]] = []
         for face in bm.faces:
             if face.index in visited:
                 continue
-            island = []
-            queue = [face]
+            island: List[bmesh.types.BMFace] = []
+            queue = deque([face])
             visited.add(face.index)
             while queue:
-                f = queue.pop()
+                f = queue.popleft()
                 island.append(f)
-                for edge in f.edges:
-                    for neighbor in edge.link_faces:
-                        if neighbor.index not in visited:
-                            visited.add(neighbor.index)
-                            queue.append(neighbor)
+                for neighbor in (n for edge in f.edges for n in edge.link_faces):
+                    if neighbor.index not in visited:
+                        visited.add(neighbor.index)
+                        queue.append(neighbor)
             islands.append(island)
         return islands
 
