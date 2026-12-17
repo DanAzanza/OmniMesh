@@ -466,3 +466,48 @@ class TestEngineExportAndSimulatorPipeline(unittest.TestCase):
                     bpy.context, export_dir=str(Path(tmp_dir) / "unity"), asset_name=asset_name, blend_data=bpy.data
                 )
                 self.assertTrue(ok_uni, msg_uni)
+
+    def test_exporter_manager_hidden_ancestor_and_reused_empty_non_meter_live(self) -> None:
+        """Verify live Blender 5.3 ExporterManager unhides/restores hidden ancestor Collection & reused LODGroup under cm scale."""
+        from exporters.manager import ExporterManager
+
+        with in_blender_sandbox() as scene:
+            if scene is None or bpy is None:
+                return
+
+            asset_name = "SM_AncHide"
+            obj0, obj1, _ = self._create_export_fixture_collections(asset_name, scene)
+            root_col = bpy.data.collections.get(asset_name)
+            self.assertIsNotNone(root_col)
+            if root_col is None:
+                return
+            root_col.hide_viewport = True
+            scene.unit_settings.scale_length = 0.01
+
+            reused = bpy.data.objects.new(f"LODGroup_{asset_name}", None)
+            scene.collection.objects.link(reused)
+            reused.hide_viewport = True
+
+            try:
+                with tempfile.TemporaryDirectory() as tmp_dir:
+                    ue5_dir = Path(tmp_dir) / "ue5"
+                    ok_ue5, msg_ue5 = ExporterManager.export_asset(
+                        bpy.context, "UE5", str(ue5_dir), asset_name, blend_data=bpy.data
+                    )
+                    self.assertTrue(ok_ue5, msg_ue5)
+                    self.assertTrue((ue5_dir / f"{asset_name}.fbx").is_file())
+                    self.assertTrue(root_col.hide_viewport)
+                    self.assertTrue(reused.hide_viewport)
+
+                    uni_dir = Path(tmp_dir) / "unity"
+                    ok_uni, msg_uni = ExporterManager.export_asset(
+                        bpy.context, "UNITY_6", str(uni_dir), asset_name, blend_data=bpy.data
+                    )
+                    self.assertTrue(ok_uni, msg_uni)
+                    self.assertTrue((uni_dir / f"{asset_name}.fbx").is_file())
+                    self.assertTrue((uni_dir / "Editor" / "OmniMeshPostprocessor.cs").is_file())
+                    self.assertTrue(root_col.hide_viewport)
+                    self.assertTrue(obj0.name.endswith("_LOD0"))
+                    self.assertTrue(obj1.name.endswith("_LOD1"))
+            finally:
+                scene.unit_settings.scale_length = 1.0
