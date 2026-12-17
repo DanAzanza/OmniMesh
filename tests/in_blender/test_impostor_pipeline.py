@@ -534,3 +534,121 @@ class TestImpostorPipeline(unittest.TestCase):
             if ov_mat and ov_mat.node_tree:
                 self.assertTrue(any(n.type == "MIX" for n in ov_mat.node_tree.nodes))
                 self.assertEqual(ov_mat.surface_render_method, "BLENDED")
+
+    def test_selected_bake_restores_device_clear_hide_render_and_empty_slot_zero(self) -> None:
+        """Verify selected-to-active bake restores cycles.device, use_clear, hide_render, and reuses [None] slot 0."""
+        import numpy as np
+        from core.compat import get_scene_cycles
+        from core.impostor_baker import ImpostorAtlasBaker, _set_render_engine
+        from core.impostor_selected_baker import bake_selected_to_active_impostor
+
+        with in_blender_sandbox() as scene:
+            if scene is None or bpy is None:
+                return
+
+            mesh_objs = create_hierarchy_fixture("SM_SelBake")
+            src_obj = mesh_objs[0]
+            src_obj.hide_render = True
+            cycles = get_scene_cycles(scene)
+            if cycles is not None:
+                cycles.device = "GPU"
+            scene.render.bake.use_clear = False
+
+            bpy.ops.mesh.primitive_plane_add(size=2.0, location=(0.0, 0.0, 0.0))
+            imp_obj = bpy.context.active_object
+            assert imp_obj is not None
+            imp_mesh = imp_obj.data
+            assert imp_mesh is not None and hasattr(imp_mesh, "materials")
+            imp_mesh.materials.append(None)  # Blender 5.3 empty slot [None]
+
+            out_dir = self._get_isolated_export_dir()
+            result = bake_selected_to_active_impostor(
+                mesh_objs=[src_obj],
+                target_impostor=imp_obj,
+                base_name="SM_SelBake",
+                output_dir=out_dir,
+                atlas_resolution=32,
+                max_span=2.0,
+                configure_cycles_fn=ImpostorAtlasBaker.configure_cycles_compute_device,
+                set_render_engine_fn=_set_render_engine,
+                context=bpy.context,
+                blend_data=bpy.data,
+            )
+            self.assertEqual(set(result.keys()), {"BaseColor", "Normal", "ORM"})
+            self.assertEqual(len(imp_mesh.materials), 1)
+            self.assertIsNotNone(imp_mesh.materials[0])
+            self.assertTrue(src_obj.hide_render)
+            self.assertFalse(scene.render.bake.use_clear)
+            if cycles is not None:
+                self.assertEqual(cycles.device, "GPU")
+
+            # Also verify octahedral normal border pixel is neutral (128, 128, 255)
+            oct_baked = ImpostorAtlasBaker.bake_octahedral_animation_atlas(
+                mesh_objs=[src_obj],
+                base_name="SM_NormBorder",
+                output_dir=out_dir,
+                atlas_resolution=64,
+                grid_size=2,
+                dilation_iterations=0,
+                context=bpy.context,
+                blend_data=bpy.data,
+            )
+            norm_img = bpy.data.images.load(oct_baked["Normal"])
+            try:
+                px = np.empty(len(norm_img.pixels), dtype=np.float32)
+                norm_img.pixels.foreach_get(px)
+                px_u8 = np.rint(px.reshape((norm_img.size[1], norm_img.size[0], 4)) * 255.0).astype(np.uint8)
+                self.assertEqual(tuple(int(c) for c in px_u8[0, 0, :3]), (128, 128, 255))
+            finally:
+                bpy.data.images.remove(norm_img, do_unlink=True)
+
+    def test_preview_slotted_action_camera_restore_and_unity_sphere_material(self) -> None:
+        """Verify slotted Action LINEAR interpolation, pre-existing camera restore, zero Action leak, and UNITY_6 sphere."""
+        import os
+        from core.compat import extract_action_fcurves
+        from core.impostor_baker import ImpostorAtlasBaker
+        from core.impostor_preview import setup_impostor_preview_rig, teardown_impostor_preview_rig
+        from core.impostor_preview_material import create_octahedral_preview_material
+
+        with in_blender_sandbox() as scene:
+            if scene is None or bpy is None:
+                return
+            bpy.ops.object.camera_add(location=(0.0, -8.0, 2.0))
+            orig_cam = bpy.context.active_object
+            assert orig_cam is not None
+            scene.camera = orig_cam
+            mesh_objs = create_hierarchy_fixture("SM_PrevUnity")
+            out_dir = self._get_isolated_export_dir()
+
+            baked = ImpostorAtlasBaker.bake_octahedral_animation_atlas(
+                mesh_objs=mesh_objs, base_name="SM_PrevUnity", output_dir=out_dir,
+                mode="OCTAHEDRAL_SPHERE", atlas_resolution=64, target_engine="UNITY_6", grid_size=2,
+                context=bpy.context, blend_data=bpy.data,
+            )
+            tex_dir = os.path.dirname(baked["BaseColor"])
+            actions_before = len(bpy.data.actions)
+
+            rig = setup_impostor_preview_rig(
+                bpy.context, mesh_objs, "SM_PrevUnity", tex_dir, num_frames=4,
+                target_engine="UNITY_6", create_turntable=True, grid_size=2,
+                impostor_mode="OCTAHEDRAL_SPHERE", blend_data=bpy.data,
+            )
+            preview_cam = bpy.data.objects[rig["camera_object"]]
+            action = preview_cam.animation_data.action if preview_cam.animation_data else None
+            self.assertIsNotNone(action)
+            fcurves = extract_action_fcurves(action)
+            self.assertGreater(len(fcurves), 0)
+            self.assertTrue(all(kp.interpolation == "LINEAR" for fc in fcurves for kp in fc.keyframe_points))
+
+            self.assertTrue(teardown_impostor_preview_rig(bpy.context, "SM_PrevUnity", blend_data=bpy.data))
+            self.assertEqual(scene.camera, orig_cam)
+            self.assertEqual(len(bpy.data.actions), actions_before)
+
+            sphere_mat = create_octahedral_preview_material(
+                "M_LiveUnitySphere", baked["BaseColor"], baked["Normal"], baked["ORM"],
+                grid_size=2, target_engine="UNITY_6", mode="OCTAHEDRAL_SPHERE", blend_data=bpy.data,
+            )
+            self.assertIsNotNone(sphere_mat)
+            if sphere_mat and sphere_mat.node_tree:
+                self.assertEqual(sum(1 for n in sphere_mat.node_tree.nodes if n.type == "INVERT"), 1)
+                bpy.data.materials.remove(sphere_mat, do_unlink=True)

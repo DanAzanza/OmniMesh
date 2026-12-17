@@ -46,19 +46,6 @@ LOG_ONLY_EXCEPT_ALLOWLIST: dict[str, dict[str, tuple[int, str]]] = {
 # Strictly scoped allowlist for cast(Any, ...) justified exclusively by verified Blender stub defects:
 # Key: relative file path -> { target_expr: (max_allowed_occurrences, documented_defect_rationale) }
 ALLOWED_CAST_ANY: dict[str, dict[str, tuple[int, str]]] = {
-    "core/impostor_baker.py": {
-        "cycles_addon.preferences": (1, "Blender stub defect: AddonPreferences subclass lacks Cycles device methods"),
-        "bake_scene.view_settings": (1, "Blender stub defect: Scene.view_settings attributes"),
-        "ctx": (1, "Blender stub defect: Context.temp_override callable return type"),
-        "scene.render": (1, "Blender stub defect: RenderSettings.engine read-only setter"),
-    },
-    "core/impostor_preview.py": {
-        "cam_obj.animation_data.action": (1, "Blender stub defect: Action.fcurves legacy/layered action attribute"),
-    },
-    "core/impostor_preview_material.py": {
-        "norm_img.colorspace_settings": (1, "Blender stub defect: ColorManagedInputColorspaceSettings name setter"),
-        "orm_img.colorspace_settings": (1, "Blender stub defect: ColorManagedInputColorspaceSettings name setter"),
-    },
     "core/scene_setup.py": {
         "COLLECTION_COLOR_TAGS.get('ROOT', 'COLOR_08')": (1, "Blender stub defect: Collection.color_tag literal enum"),
         "COLLECTION_COLOR_TAGS.get(role_key, 'NONE')": (1, "Blender stub defect: Collection.color_tag literal enum"),

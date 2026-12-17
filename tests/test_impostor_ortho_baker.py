@@ -161,9 +161,11 @@ def test_bake_ortho_quads_atlas_empty_mock_bdata_and_render_failure_rollback(tmp
     mesh_obj.data.materials = [real_mat]  # type: ignore[assignment]
     imp_obj = _make_six_face_quad_mesh()
 
-    # Negative guard: blend_data is None -> {}
+    from core.exceptions import DependencyInjectionError
+
+    # Negative guard: blend_data is None -> DependencyInjectionError
     with patch.object(ortho_baker, "bpy", MagicMock()):
-        assert (
+        with pytest.raises(DependencyInjectionError, match="blend_data"):
             ortho_baker.bake_ortho_quads_atlas(
                 mesh_objs=[mesh_obj],  # type: ignore[list-item]
                 target_impostor=imp_obj,  # type: ignore[arg-type]
@@ -179,8 +181,6 @@ def test_bake_ortho_quads_atlas_empty_mock_bdata_and_render_failure_rollback(tmp
                 context=None,
                 blend_data=cast("Any", None),
             )
-            == {}
-        )
 
     # Render exception rolls back materials, removes OM_Bake_* and OrthoCam datablocks
     def _failing_render(_scene: object, _ctx: object) -> None:
@@ -259,3 +259,118 @@ def test_bake_ortho_quads_atlas_writes_unity6_and_ue5_pngs_with_mock_bdata(tmp_p
 
     assert set(res.keys()) == {"BaseColor", "Normal", "ORM"}
     assert all(Path(p).exists() for p in res.values())
+
+
+def test_apply_override_materials_rolls_back_midloop_failure() -> None:
+    """Mid-loop failure in apply_override_materials restores prior meshes and removes inflight overrides."""
+    bdata = MockBlendData()
+    mat_a = bdata.materials.new("MatA")
+    mat_b = bdata.materials.new("MatB")
+    mesh_a = SimpleNamespace(materials=[mat_a])
+    mesh_b = SimpleNamespace(materials=[mat_b])
+    obj_a = SimpleNamespace(name="A", data=mesh_a)
+    obj_b = SimpleNamespace(name="B", data=mesh_b)
+
+    created_overrides: list[object] = []
+
+    def _create_side_effect(src_mat: object, **_kwargs: object) -> object:
+        if src_mat is mat_b:
+            raise RuntimeError("override build boom")
+        ov = bdata.materials.new("OM_Bake_Partial")
+        created_overrides.append(ov)
+        return ov
+
+    with patch("core.impostor_harness.ImpostorShaderHarness.create_unlit_override_material", side_effect=_create_side_effect):
+        with pytest.raises(RuntimeError, match="override build boom"):
+            ortho_baker.apply_override_materials(
+                [obj_a, obj_b],  # type: ignore[list-item]
+                channel_layer="BASE_COLOR",
+                target_engine="UE5",
+                radius=1.0,
+                cam_distance=5.0,
+                blend_data=bdata,  # type: ignore[arg-type]
+            )
+
+    assert list(mesh_a.materials) == [mat_a]
+    assert list(mesh_b.materials) == [mat_b]
+    assert "OM_Bake_Partial" not in bdata.materials
+
+
+def test_composite_ortho_atlases_skips_mismatched_shapes_and_preserves_norm_tile() -> None:
+    """Skips mismatched normal/ORM tile shapes cleanly and does not mutate input norm_tile on 0 dilation."""
+    from core.compat import Vector
+
+    spec = ortho_baker._OrthoFaceSpec(
+        rect=(0, 0, 8, 8),
+        cam_loc=Vector((0.0, -5.0, 0.0)),
+        cam_rot_euler=(1.57, 0.0, 0.0),
+        ortho_scale=2.0,
+    )
+    base_tile = np.zeros((8, 8, 4), dtype=np.uint8)
+    base_tile[2:6, 2:6] = (100, 120, 140, 255)
+    norm_tile = np.full((8, 8, 4), 200, dtype=np.uint8)
+    norm_tile[:, :, 3] = 0
+    norm_tile[2:6, 2:6] = (128, 255, 255, 255)
+    norm_snapshot = norm_tile.copy()
+
+    mismatched_norm = np.zeros((4, 4, 4), dtype=np.uint8)
+    mismatched_orm = np.zeros((4, 4, 4), dtype=np.uint8)
+
+    atlases = ortho_baker._composite_ortho_atlases(
+        [spec],
+        {"BaseColor": [base_tile], "Normal": [norm_tile], "ORM": [mismatched_orm]},
+        res=8,
+        target_engine="UE5",
+        dilation_iterations=0,
+    )
+    assert np.array_equal(norm_tile, norm_snapshot)
+    assert tuple(atlases["Normal"][0, 0]) == (128, 128, 255, 255)
+    assert tuple(atlases["Normal"][3, 3]) == (128, 255, 255, 255)
+
+    atlases_bad_norm = ortho_baker._composite_ortho_atlases(
+        [spec],
+        {"BaseColor": [base_tile], "Normal": [mismatched_norm], "ORM": [mismatched_orm]},
+        res=8,
+        target_engine="UE5",
+        dilation_iterations=0,
+    )
+    assert tuple(atlases_bad_norm["Normal"][3, 3]) == (128, 128, 255, 255)
+
+
+def test_bake_ortho_quads_atlas_raises_on_empty_tiles_and_png_write_failure(tmp_path: Path) -> None:
+    """Raises ImpostorBakeError when zero BaseColor tiles render or PNG export fails."""
+    bdata = MockBlendData()
+    mesh_obj = MockMeshObject("Wing")
+    imp_obj = _make_six_face_quad_mesh()
+
+    with (
+        patch.object(ortho_baker, "bpy", MagicMock()),
+        patch("core.impostor_harness.bpy", MagicMock()),
+        patch("core.impostor_rig.bpy", MagicMock()),
+        patch.object(ortho_baker, "Matrix") as mock_mat_cls,
+    ):
+        mock_mat_cls.return_value.transposed.return_value.to_euler.return_value = (1.57, 0.0, 0.0)
+        with pytest.raises(ImpostorBakeError, match="0 valid BaseColor tiles"):
+            ortho_baker.bake_ortho_quads_atlas(
+                mesh_objs=[mesh_obj],  # type: ignore[list-item]
+                target_impostor=imp_obj,  # type: ignore[arg-type]
+                base_name="Asset",
+                output_dir=str(tmp_path),
+                res=64,
+                max_span=2.0,
+                target_engine="UE5",
+                dilation_iterations=0,
+                configure_cycles_fn=lambda _s, _c: ("CYCLES", []),
+                set_view_transform_fn=lambda _s, _v: None,
+                render_still_fn=lambda _s, _c: None,
+                context=None,
+                blend_data=bdata,  # type: ignore[arg-type]
+            )
+
+    with patch.object(ortho_baker, "write_png_direct", return_value=False):
+        with pytest.raises(ImpostorBakeError, match="Failed writing orthographic atlas"):
+            ortho_baker._write_ortho_atlases(
+                {"BaseColor": np.zeros((4, 4, 4), dtype=np.uint8)},
+                "Asset",
+                str(tmp_path),
+            )

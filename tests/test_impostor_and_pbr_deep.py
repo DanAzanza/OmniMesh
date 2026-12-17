@@ -293,9 +293,13 @@ def test_impostor_preview_material_rig_turntable_and_teardown(tmp_path: Path) ->
 
     import core.impostor_preview_material as prev_mat_mod
 
+    from core.exceptions import DependencyInjectionError
+
     with patch.object(prev_mod, "bpy", fake_bpy), patch.object(prev_mat_mod, "bpy", fake_bpy):
-        assert safe_load_image(str(base_tex), blend_data=None) is None  # type: ignore[arg-type]
-        assert create_octahedral_preview_material("M", str(base_tex), blend_data=None) is None  # type: ignore[arg-type]
+        with pytest.raises(DependencyInjectionError, match="blend_data"):
+            safe_load_image(str(base_tex), blend_data=None)  # type: ignore[arg-type]
+        with pytest.raises(DependencyInjectionError, match="blend_data"):
+            create_octahedral_preview_material("M", str(base_tex), blend_data=None)  # type: ignore[arg-type]
 
         loaded_img = safe_load_image(str(base_tex), blend_data=bdata)
         assert loaded_img is not None

@@ -197,3 +197,83 @@ def test_impostor_baker_and_rig_negative_errors(tmp_path):
     rig_scene = SimpleNamespace(render=_BadRender())
     with pytest.raises(ImpostorBakeError):
         _configure_bake_render_engine(rig_scene, is_bg=True)  # type: ignore[arg-type]
+
+
+def test_compose_atlas_array_bounds_and_invalid_dims() -> None:
+    """Rejects non-positive atlas dimensions and skips out-of-bounds tile slots without failing."""
+    import pytest
+
+    with pytest.raises(ValueError, match="positive integers"):
+        ImpostorAtlasBaker.compose_atlas_array([], grid_cols=0, grid_rows=2, tile_w=8, tile_h=8)
+    with pytest.raises(ValueError, match="positive integers"):
+        ImpostorAtlasBaker.compose_atlas_array([], grid_cols=2, grid_rows=2, tile_w=0, tile_h=8)
+
+    valid_tile = np.full((8, 8, 4), 210, dtype=np.uint8)
+    oob_tile = np.full((8, 8, 4), 50, dtype=np.uint8)
+    atlas = ImpostorAtlasBaker.compose_atlas_array(
+        [(valid_tile, (1, 0)), (oob_tile, (2, 0)), (oob_tile, (-1, 1))],
+        grid_cols=2,
+        grid_rows=2,
+        tile_w=8,
+        tile_h=8,
+        dilation_iterations=0,
+    )
+    assert atlas.shape == (16, 16, 4)
+    assert tuple(atlas[0, 8]) == (210, 210, 210, 210)
+    assert tuple(atlas[8, 0]) == (0, 0, 0, 0)
+    assert tuple(atlas[0, 0]) == (0, 0, 0, 0)
+
+
+def test_compose_octahedral_tiles_neutral_normal_and_orm_fallbacks() -> None:
+    """Fills empty Normal background with (128,128,255) before dilation and synthesizes neutral ORM fallback."""
+    base_tile = np.zeros((8, 8, 4), dtype=np.uint8)
+    base_tile[3:5, 3:5] = (180, 120, 60, 255)
+    norm_tile = np.zeros((8, 8, 4), dtype=np.uint8)
+    norm_tile[3:5, 3:5] = (128, 250, 255, 255)
+    raw = {"BaseColor": {(0, 0): base_tile}, "Normal": {(0, 0): norm_tile}, "Depth": {}, "ORM": {}}
+
+    ue5_tiles = ImpostorAtlasBaker._compose_octahedral_tiles(raw, grid_size=1, target_engine="UE5", dilation_iterations=1)
+    assert tuple(ue5_tiles["Normal"][0][0][0, 0]) == (128, 128, 255, 255)
+    assert tuple(ue5_tiles["Normal"][0][0][3, 3]) == (128, 250, 255, 255)
+    assert tuple(ue5_tiles["ORM"][0][0][0, 0]) == (255, 128, 0, 255)
+
+    unity_tiles = ImpostorAtlasBaker._compose_octahedral_tiles(
+        raw, grid_size=1, target_engine="UNITY_6", dilation_iterations=0
+    )
+    assert tuple(unity_tiles["ORM"][0][0][0, 0]) == (0, 255, 0, 128)
+
+
+def test_try_enable_cycles_backend_disables_other_devices_and_handles_runtime_error() -> None:
+    """Disables non-matching Cycles devices on success and records failure reason on RuntimeError."""
+    cuda_dev = MagicMock(type="CUDA", name="CUDA_0", use=True)
+    optix_dev = MagicMock(type="OPTIX", name="RTX_OPTIX", use=False)
+    optix_dev.name = "RTX_OPTIX"
+    cpref = MagicMock(devices=[cuda_dev, optix_dev])
+    scene = MagicMock()
+    failed: list[str] = []
+
+    names = ImpostorAtlasBaker._try_enable_cycles_backend(cpref, "OPTIX", scene, failed)
+    assert names == ["RTX_OPTIX"]
+    assert optix_dev.use is True
+    assert cuda_dev.use is False
+    assert failed == []
+
+    cpref.get_devices.side_effect = RuntimeError("driver crash")
+    assert ImpostorAtlasBaker._try_enable_cycles_backend(cpref, "CUDA", scene, failed) is None
+    assert len(failed) == 1 and "CUDA" in failed[0]
+
+
+def test_write_octahedral_atlases_error_paths(tmp_path) -> None:
+    """Raises ImpostorBakeError when BaseColor tiles are empty or PNG export returns False."""
+    import pytest
+    from core.exceptions import ImpostorBakeError
+
+    empty_composed: dict[str, list[tuple[np.ndarray, tuple[int, int]]]] = {"BaseColor": [], "Normal": [], "ORM": []}
+    with pytest.raises(ImpostorBakeError, match="0 valid view tiles"):
+        ImpostorAtlasBaker._write_octahedral_atlases(empty_composed, "Tree", str(tmp_path), grid_size=1, tile_res=4)
+
+    tile = np.zeros((4, 4, 4), dtype=np.uint8)
+    composed = {"BaseColor": [(tile, (0, 0))], "Normal": [(tile, (0, 0))], "ORM": [(tile, (0, 0))]}
+    with patch("core.impostor_baker.write_png_direct", return_value=False):
+        with pytest.raises(ImpostorBakeError, match="Failed writing octahedral atlas"):
+            ImpostorAtlasBaker._write_octahedral_atlases(composed, "Tree", str(tmp_path), grid_size=1, tile_res=4)
