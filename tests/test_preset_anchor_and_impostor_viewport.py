@@ -128,6 +128,30 @@ def test_compute_preset_anchor_position_with_extrema_and_detected_wheels() -> No
         (1.0, 5.1, -0.55),
     )
 
+    # FLOAT_LEFT_KEEL is on -X (left in Blender), FLOAT_RIGHT_KEEL on +X (right in Blender)
+    fl = compute_preset_anchor_position("FLOAT_LEFT_KEEL", [0.0, 0.0, 0.0], {}, bbox_min, bbox_max)
+    fr = compute_preset_anchor_position("FLOAT_RIGHT_KEEL", [0.0, 0.0, 0.0], {}, bbox_min, bbox_max)
+    assert fl.x < 0.0 and fr.x > 0.0
+
+    # Aircraft EXTREMA fallbacks when extrema={} map to expected bbox edges
+    _approx_vec(
+        compute_preset_anchor_position("EXTREMA_NOSE", [0.0, 0.0, 0.0], {}, bbox_min, bbox_max), (0.0, 4.0, 1.0)
+    )
+    _approx_vec(
+        compute_preset_anchor_position("EXTREMA_WING_L", [0.0, 0.0, 0.0], {}, bbox_min, bbox_max), (-2.0, 0.0, 1.0)
+    )
+    _approx_vec(
+        compute_preset_anchor_position("EXTREMA_FIN", [0.0, 0.0, 0.0], {}, bbox_min, bbox_max), (0.0, -4.0, 3.0)
+    )
+
+    # Inverted bbox_min/bbox_max normalizes cleanly; non-finite bbox rejects with ValueError
+    _approx_vec(
+        compute_preset_anchor_position("FLOAT_LEFT_KEEL", [0.0, 0.0, 0.0], {}, bbox_max, bbox_min),
+        (fl.x, fl.y, fl.z),
+    )
+    with pytest.raises(ValueError, match="finite"):
+        compute_preset_anchor_position("AABB_CENTER", [0.0, 0.0, 0.0], {}, Vector((float("nan"), 0.0, 0.0)), bbox_max)
+
 
 def _clear_active_timers() -> None:
     impostor_viewport_ops._ACTIVE_TIMERS.clear()

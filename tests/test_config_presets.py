@@ -611,3 +611,49 @@ def test_config_presets_strict_validation_symlink_and_cache_isolation(
     fb = get_config_preset("nonexistent")
     assert fb["include_spatial"] is True and isinstance(fb["spatial"], list)
     assert ConfigPresetManager.delete_preset("plane_general_aviation") is False
+    monkeypatch.undo()
+    ConfigPresetManager.load_presets(force_reload=True)
+
+
+def test_preset_spawner_empty_blend_data_seaplane_and_di(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify DI enforcement, empty MockBlendData lights/cameras truthiness fix, light_type/offset_m, and msfs_class."""
+    from core.exceptions import DependencyInjectionError
+    from core.preset_spawner import ConfigPresetSpawner
+    from tests.conftest import MockBlendData
+
+    ConfigPresetManager.load_presets(force_reload=True)
+    with pytest.raises(DependencyInjectionError, match="blend_data"):
+        ConfigPresetSpawner.spawn_preset_objects(MagicMock(), "Sea", {}, blend_data=None)  # type: ignore[arg-type]
+
+    # Empty MockBlendData has 0 lights and 0 cameras (truthiness False!) -> must NOT skip spatial, lights, or cameras
+    bdata = MockBlendData()
+    assert len(bdata.lights) == 0 and len(bdata.cameras) == 0
+    cols = {r: bdata.collections.new(f"Seaplane_{r}") for r in ("SPATIAL", "LIGHTS", "CAMERAS", "INTERACTIONS")}
+    ctx = MagicMock(scene=bdata.scenes[0], blend_data=bdata)
+    seaplane = get_config_preset("plane_seaplane")
+
+    monkeypatch.setattr("core.preset_spawner.safe_remove_collection_objects", lambda *a, **kw: 0)
+    monkeypatch.setattr("core.interaction_volumes.create_interaction_volume", lambda **_kw: None)
+    assert ConfigPresetSpawner._spawn_interactions(ctx, "Seaplane", [{"name": "NoneCheck"}], blend_data=bdata) == 0
+
+    bdata.lights.new = MagicMock(side_effect=lambda name, type="POINT": MagicMock(name=name, light_kind=type))  # type: ignore[method-assign]
+    added = ConfigPresetSpawner.spawn_preset_objects(
+        context=ctx,
+        asset_name="Seaplane",
+        preset_data=seaplane,
+        blend_data=bdata,
+        bpy_module=MagicMock(),
+        get_base_meshes_fn=lambda _c, _a: [],
+        get_import_collection_fn=lambda _c, _a, r: cols[r.upper()],
+    )
+    assert added > 0
+    # Contact points carry BOTH msfs_class and msfs_point_class
+    spatial_pt0 = next(o for o in cols["SPATIAL"].objects if o.get("msfs_key") == "point.0")
+    assert spatial_pt0["msfs_class"] == 4 and spatial_pt0["msfs_point_class"] == 4
+    # Spot light created from "light_type": 5
+    spot_calls = [c for c in bdata.lights.new.call_args_list if c.kwargs.get("type") == "SPOT"]  # type: ignore[attr-defined]
+    assert len(spot_calls) == 1
+    # Both cameras without explicit "id" in plane_seaplane spawned and applied offset_m
+    cam_ids = {o.get("msfs_id") for o in cols["CAMERAS"].objects}
+    assert "CAMERAS:CameraDefinition.0" in cam_ids and "CAMERAS:CameraDefinition.1" in cam_ids
+    assert len(list(cols["INTERACTIONS"].objects)) == 0  # None return did not increment count

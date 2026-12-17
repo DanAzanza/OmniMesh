@@ -170,6 +170,43 @@ class TestPresetsAndBatchPipeline(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     ops.import_engine_project(directory="/invalid/engine/path_xyz")
 
+    def test_config_preset_spawner_empty_scene_seaplane_live(self) -> None:
+        """Verify ConfigPresetSpawner populates spatial, spot lights, and cameras on a scene with 0 lights/cameras."""
+        try:
+            from core.preset_spawner import ConfigPresetSpawner
+        except (ImportError, ValueError):
+            from ...core.preset_spawner import ConfigPresetSpawner
+
+        with in_blender_sandbox() as scene:
+            if scene is None or bpy is None:
+                return
+            for light in list(bpy.data.lights):
+                bpy.data.lights.remove(light)
+            for cam in list(bpy.data.cameras):
+                bpy.data.cameras.remove(cam)
+            self.assertEqual(len(bpy.data.lights), 0)
+            self.assertEqual(len(bpy.data.cameras), 0)
+
+            mesh_objs = create_hierarchy_fixture("FloatPlane")
+            self.assertTrue(len(mesh_objs) >= 1)
+            seaplane = ConfigPresetManager.get_preset("plane_seaplane")
+            added = ConfigPresetSpawner.spawn_preset_objects(
+                bpy.context,
+                "FloatPlane",
+                seaplane,
+                blend_data=bpy.data,
+            )
+            self.assertGreater(added, 10)
+            self.assertTrue(any(light.type == "SPOT" for light in bpy.data.lights))
+            cam_titles = {o.get("msfs_title") for o in bpy.data.objects if o.get("msfs_section") == "CAMERAS"}
+            self.assertIn("Pilot", cam_titles)
+            self.assertIn("Left_Float_View", cam_titles)
+            pt0 = next((o for o in bpy.data.objects if o.get("msfs_key") == "point.0"), None)
+            self.assertIsNotNone(pt0)
+            if pt0 is not None:
+                self.assertEqual(pt0.get("msfs_class"), 4)
+                self.assertEqual(pt0.get("msfs_point_class"), 4)
+
 
 if __name__ == "__main__":
     unittest.main()

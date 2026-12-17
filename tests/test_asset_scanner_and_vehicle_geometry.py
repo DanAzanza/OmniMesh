@@ -332,3 +332,45 @@ def test_wheel_contact_z_and_static_cg_height() -> None:
     assert compute_static_cg_height_ft(
         [2.0], cg_world_z=1.0, gear_state="COMPRESSED", compression_m=0.0, meters_to_feet=3.28084
     ) == pytest.approx(0.0)
+
+
+def test_vehicle_geometry_hardened_filters_percentile_and_boundaries() -> None:
+    """Verify percentile_clamp outlier rejection, flight vs light regex, tokenized wheels, and finite guards."""
+    from core.vehicle_geometry import (
+        compute_static_cg_height_ft,
+        find_wheel_contact_z,
+        is_structural_airframe_object,
+    )
+
+    assert is_structural_airframe_object("Flight_Control_Wing") is True
+    assert is_structural_airframe_object("Flight_Deck_Floor") is True
+    assert is_structural_airframe_object("NavLight_Red") is False
+
+    # Rogue -100.0 and +100.0 outliers at <1% and >99% must be clamped away by percentile_clamp=95.0
+    wing_samples = [(-5.0 + 0.1 * i, 0.0, 0.0) for i in range(101)]
+    pts_with_outliers = np.array(
+        [(-100.0, 0.0, 0.0), (100.0, 0.0, 0.0), *wing_samples],
+        dtype=np.float32,
+    )
+    ext = detect_airframe_extrema(pts_with_outliers, percentile_clamp=95.0)
+    assert ext["Scrape_Wing_L"][0] > -6.0
+    assert ext["Scrape_Wing_R"][0] < 6.0
+
+    with pytest.raises(TypeError, match="Blender Object"):
+        extract_world_vertices_numpy("Fuselage")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="radius_m"):
+        find_wheel_contact_z(np.zeros((1, 3), dtype=np.float32), (0.0, 0.0), radius_m=-0.1)
+    with pytest.raises(ValueError, match="finite"):
+        compute_static_cg_height_ft([float("nan")], 1.0, "COMPRESSED", 0.0, 3.28)
+
+    # Tokenized wheel slots: "Gear_Nose" is NOT rear, "Wheel_Rim_Right" IS right (not rear), 0-vert empty ignored
+    wheels = detect_wheel_submeshes(
+        [
+            _FakeMeshObj("Gear_Nose", [(0.0, 3.0, -0.5), (0.1, 3.1, -0.4), (-0.1, 2.9, -0.3)]),  # type: ignore[list-item]
+            _FakeMeshObj("Wheel_Rim_Right", [(1.0, 0.0, -0.6), (1.1, 0.1, -0.5), (0.9, -0.1, -0.4)]),  # type: ignore[list-item]
+            _FakeMeshObj("Wheel_Zero_Empty", [], bound_box=[(0.0, 0.0, 0.0)] * 8),  # type: ignore[list-item]
+        ]
+    )
+    assert "WHEEL_NOSE" in wheels and "WHEEL_REAR_R" not in wheels
+    assert "WHEEL_RIGHT" in wheels
+    assert len(wheels) == 3  # WHEEL_NOSE, WHEEL_FRONT, WHEEL_RIGHT

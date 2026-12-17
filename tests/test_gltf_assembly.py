@@ -75,12 +75,16 @@ def test_deduplicate_materials_remaps_and_purges() -> None:
 
 def test_deduplicate_materials_empty_or_none_bdata() -> None:
     from typing import Any, cast
+    import pytest
+    from core.exceptions import DependencyInjectionError
 
-    # None blend_data should be resilient and not crash
+    # None blend_data must fail closed with DependencyInjectionError
     slot = DummyMaterialSlot(material=DummyMaterial("Fuselage.001"))
     obj = DummyObject("Mesh", material_slots=[slot])
-    assert GLTFAssemblyEngine.deduplicate_materials([obj], blend_data=cast(Any, None)) == 0
-    assert GLTFAssemblyEngine.deduplicate_materials([], blend_data=cast(Any, None)) == 0
+    with pytest.raises(DependencyInjectionError, match="blend_data"):
+        GLTFAssemblyEngine.deduplicate_materials([obj], blend_data=cast(Any, None))
+    with pytest.raises(DependencyInjectionError, match="blend_data"):
+        GLTFAssemblyEngine.deduplicate_materials([], blend_data=cast(Any, None))
 
 
 def test_retarget_armatures_to_master() -> None:
@@ -114,8 +118,103 @@ def test_retarget_armatures_to_master() -> None:
 
 
 def test_retarget_armatures_none_or_empty() -> None:
+    from types import SimpleNamespace
     from typing import Any, cast
+    from unittest.mock import patch
+    import pytest
+    from core import gltf_assembly
+    from core.exceptions import DependencyInjectionError, ImportPipelineError
 
-    assert GLTFAssemblyEngine.retarget_armatures_to_master(None, [], blend_data=cast(Any, None)) == 0
+    with pytest.raises(DependencyInjectionError, match="blend_data"):
+        GLTFAssemblyEngine.retarget_armatures_to_master(None, [], blend_data=cast(Any, None))
     obj = DummyObject("Mesh")
-    assert GLTFAssemblyEngine.retarget_armatures_to_master(None, [obj], blend_data=cast(Any, None)) == 0
+    assert GLTFAssemblyEngine.retarget_armatures_to_master(None, [obj], blend_data=MockBlendData()) == 0
+    with pytest.raises(DependencyInjectionError, match="blend_data"):
+        GLTFAssemblyEngine.import_gltf_into_collection(None, "model.gltf", None, blend_data=cast(Any, None))
+
+    # Null-byte path fails fast with ImportPipelineError
+    with pytest.raises(ImportPipelineError, match="null byte"):
+        GLTFAssemblyEngine.import_gltf_into_collection(None, "bad\x00path.gltf", None, blend_data=MockBlendData())
+
+    # 1. Deduplicate 4-digit suffix (.1000)
+    bdata = MockBlendData()
+    canon = DummyMaterial("Wing", users=2)
+    dup4 = DummyMaterial("Wing.1000", users=0)
+    bdata.materials._items["Wing"] = canon
+    bdata.materials._items["Wing.1000"] = dup4
+    slot = DummyMaterialSlot(material=dup4)
+    assert GLTFAssemblyEngine.deduplicate_materials([DummyObject("M", material_slots=[slot])], blend_data=bdata) == 1
+    assert slot.material is canon and "Wing.1000" not in bdata.materials
+
+    # 2. 2-pass retarget handles mesh BEFORE redundant armature, preserves BONE parent, retargets constraints, skips already-master mods
+    master = DummyObject("MasterRig", obj_type="ARMATURE")
+    dup_rig = DummyObject("DupRig", obj_type="ARMATURE")
+    bdata.objects._items["DupRig"] = dup_rig
+    mod_changed = DummyModifier("ARMATURE", target=dup_rig)
+    mod_unchanged = DummyModifier("ARMATURE", target=master)
+    mpi_sentinel = MagicMock()
+    mpi_sentinel.copy.return_value = "copied_mpi"
+    bone_child = SimpleNamespace(
+        name="Socket_Gear",
+        type="EMPTY",
+        parent=dup_rig,
+        parent_type="BONE",
+        parent_bone="GearBone",
+        matrix_parent_inverse=mpi_sentinel,
+        modifiers=[],
+        constraints=[],
+    )
+    con_child = DummyObject("WingMesh", modifiers=[mod_changed, mod_unchanged], parent=dup_rig)
+    con_child.constraints = [SimpleNamespace(type="CHILD_OF", target=dup_rig)]  # type: ignore[attr-defined]
+    assert (
+        GLTFAssemblyEngine.retarget_armatures_to_master(
+            master,
+            [con_child, bone_child, dup_rig],  # type: ignore[list-item]
+            blend_data=bdata,
+        )
+        == 1
+    )
+    assert mod_changed.object is master
+    assert bone_child.parent is master and bone_child.parent_type == "BONE" and bone_child.parent_bone == "GearBone"
+    assert bone_child.matrix_parent_inverse == "copied_mpi"
+    assert con_child.constraints[0].target is master  # type: ignore[attr-defined]
+    assert "DupRig" not in bdata.objects
+
+    # 3. bind_manifest_to_omnimesh handles unsorted LODs, sparse lod_mesh_map, and missing tier 0
+    class _PropList(list):
+        def add(self):
+            item = SimpleNamespace(
+                name="",
+                lod_index=0,
+                level_index=0,
+                screen_size_pct=100.0,
+                generated_obj=None,
+                actual_tris=0,
+                actual_triangles=0,
+                state="PLANNED",
+            )
+            self.append(item)
+            return item
+
+    lod_tool = SimpleNamespace(
+        export_base_name="",
+        is_configured=False,
+        lods=_PropList(),
+        base_triangles=999,
+        cull_screen_size_pct=0.0,
+        active_lod_index=2,
+    )
+    ctx = SimpleNamespace(scene=SimpleNamespace(lod_tool=lod_tool))
+    manifest = SimpleNamespace(
+        asset_name="Jet",
+        exterior_model=SimpleNamespace(lods=[SimpleNamespace(min_size=5.0), SimpleNamespace(min_size=40.0)]),
+        models={},
+    )
+    sparse_m = SimpleNamespace(type="MESH", data=SimpleNamespace(polygons=[None] * 12, loops=[], loop_triangles=[]))
+    with patch.object(gltf_assembly, "bpy", MagicMock()):
+        gltf_assembly.bind_manifest_to_omnimesh(ctx, manifest, {2: [sparse_m]})  # type: ignore[arg-type]
+    assert lod_tool.base_triangles == 0
+    assert len(lod_tool.lods) == 3
+    assert lod_tool.lods[0].screen_size_pct == 100.0 and lod_tool.lods[0].state == "PLANNED"
+    assert lod_tool.lods[1].screen_size_pct == 40.0
+    assert lod_tool.lods[2].actual_tris == 12 and lod_tool.lods[2].state == "BAKED"
