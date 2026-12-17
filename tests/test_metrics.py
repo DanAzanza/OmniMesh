@@ -223,3 +223,26 @@ def test_compute_recommended_lod_tiers_adaptive_sizing_and_bounds():
     # Zero/negative boundary falls back safely to min_tiers=2
     empty = compute_recommended_lod_tiers(0)
     assert len(empty) == 2
+
+
+def test_metrics_non_finite_and_invalid_boundaries() -> None:
+    """Verify pure metrics reject non-finite/bool scalar inputs and compute_bounding_sphere skips NaN points."""
+    with pytest.raises(ValueError, match="finite"):
+        compute_vertical_fov(float("nan"), 1.0)
+    with pytest.raises(ValueError, match="finite"):
+        compute_distance_from_screen_size(float("inf"), 0.5, 1.0)
+    with pytest.raises(ValueError, match="finite"):
+        compute_screen_size_from_distance(1.0, float("nan"), 1.0)
+    with pytest.raises(ValueError, match="finite"):
+        compute_coupled_tolerances(1.0, 0.5, 0.08, local_curvature_radius=float("inf"))
+    with pytest.raises(ValueError, match="finite"):
+        generate_logarithmic_screen_tiers(4, float("nan"))
+    with pytest.raises(ValueError, match="finite"):
+        compute_distance_hysteresis_interval(float("inf"), 0.05)
+
+    # Non-finite coordinates ignored; if all points invalid, returns fallback unit sphere at origin
+    c, r = compute_bounding_sphere([(float("nan"), 0.0, 0.0), None])
+    assert (c[0], c[1], c[2]) == (0.0, 0.0, 0.0) and r == 1.0
+    c2, r2 = compute_bounding_sphere([(float("nan"), 0.0, 0.0), (2.0, 0.0, 0.0), (-2.0, 0.0, 0.0)])
+    assert pytest.approx((c2[0], c2[1], c2[2])) == (0.0, 0.0, 0.0)
+    assert pytest.approx(r2) == 2.0

@@ -110,9 +110,26 @@ def test_asset_scanner_missing_context_and_tree_traversal() -> None:
     scene = SimpleNamespace(collection=scene_root)
     ctx: Any = SimpleNamespace(scene=scene, view_layer=None, active_object=None, selected_objects=[])
 
-    # Fallback recursive scene.collection walk when blend_data=None
+    # Empty blend_data missing context vs explicit DependencyInjectionError when blend_data is None
     with patch.object(asset_scanner, "bpy", fake_bpy):
-        assert asset_scanner.get_available_asset_names(ctx, blend_data=None) == ["DA62"]  # type: ignore[arg-type]
+        with pytest.raises(asset_scanner.DependencyInjectionError, match="blend_data"):
+            asset_scanner.get_available_asset_names(ctx, blend_data=None)  # type: ignore[arg-type]
+
+        explicit_bdata: Any = SimpleNamespace(
+            collections=_CollDict({c.name: c for c in (lod0_coll, hidden_coll, lod1_coll, config_coll)})
+        )
+        assert asset_scanner.get_available_asset_names(ctx, blend_data=explicit_bdata) == ["DA62"]
+
+        # Auxiliary collections & trigger meshes must be excluded, while _LOD1_Replica prefix is preserved
+        aux_imp = _FakeCollection("DA62_Interactions", objects=[fuselage])
+        aux_att = _FakeCollection("DA62_Attachments", objects=[fuselage])
+        replica_col = _FakeCollection("Jet_LOD1_Replica", objects=[_FakeMeshObj("Jet_LOD1_Replica_Mesh", [(0, 0, 0)])])
+        bdata2: Any = SimpleNamespace(
+            collections=_CollDict(
+                {"DA62_Interactions": aux_imp, "DA62_Attachments": aux_att, "Jet_LOD1_Replica": replica_col}
+            )
+        )
+        assert asset_scanner.get_available_asset_names(ctx, blend_data=bdata2) == ["Jet_LOD1_Replica"]
 
 
 def test_asset_scanner_resolve_name_base_meshes_and_scan_state() -> None:
@@ -168,8 +185,14 @@ def test_asset_scanner_resolve_name_base_meshes_and_scan_state() -> None:
         empty_bdata: Any = SimpleNamespace(collections=_CollDict({}))
         assert asset_scanner.resolve_effective_asset_name(ctx, None, blend_data=empty_bdata) == "Asset"
 
-        # Missing collection fallback in get_asset_collection and get_asset_base_meshes
-        assert asset_scanner.get_asset_collection(ctx, "Plane", blend_data=None) == c_lod0  # type: ignore[arg-type]
+        # Explicit blend_data DI enforcement + active-object fallback when asset collection is missing
+        with pytest.raises(asset_scanner.DependencyInjectionError, match="blend_data"):
+            asset_scanner.get_asset_collection(ctx, "Plane", blend_data=None)  # type: ignore[arg-type]
+        assert asset_scanner.get_asset_collection(ctx, "Plane", blend_data=bdata) == c_lod0
+        trig_mesh = _FakeMeshObj("Plane_Click", [(0, 0, 0)], props={"_is_trigger": True})
+        role_trig = _FakeMeshObj("Plane_Volume", [(0, 0, 0)], props={"_omnimesh_role": "INTERACTION_VOLUME"})
+        c_lod0.objects.extend([trig_mesh, role_trig])
+        assert asset_scanner.get_asset_base_meshes(ctx, "Plane", blend_data=bdata) == [body]
         ctx.selected_objects = []
         ctx.active_object = body
         assert asset_scanner.get_asset_base_meshes(ctx, "UnknownAsset", blend_data=empty_bdata) == [body]

@@ -39,9 +39,4 @@ LOG_ONLY_EXCEPT_ALLOWLIST: dict[str, dict[str, tuple[int, str]]] = {
 
 # Strictly scoped allowlist for cast(Any, ...) justified exclusively by verified Blender stub defects:
 # Key: relative file path -> { target_expr: (max_allowed_occurrences, documented_defect_rationale) }
-ALLOWED_CAST_ANY: dict[str, dict[str, tuple[int, str]]] = {
-    "core/scene_setup.py": {
-        "COLLECTION_COLOR_TAGS.get('ROOT', 'COLOR_08')": (1, "Blender stub defect: Collection.color_tag literal enum"),
-        "COLLECTION_COLOR_TAGS.get(role_key, 'NONE')": (1, "Blender stub defect: Collection.color_tag literal enum"),
-    },
-}
+ALLOWED_CAST_ANY: dict[str, dict[str, tuple[int, str]]] = {}

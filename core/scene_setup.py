@@ -13,10 +13,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import logging
+import math
 import re
-from typing import TYPE_CHECKING, Any, Optional, cast
+from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 
 from .compat import set_length_unit
+from .exceptions import CollectionHierarchyError, DependencyInjectionError
 
 logger = logging.getLogger(__name__)
 
@@ -31,10 +33,22 @@ else:
         bpy = None
         BlendData = object
 
+CollectionColorTag = Literal[
+    "NONE",
+    "COLOR_01",
+    "COLOR_02",
+    "COLOR_03",
+    "COLOR_04",
+    "COLOR_05",
+    "COLOR_06",
+    "COLOR_07",
+    "COLOR_08",
+]
+
 # Native Outliner Collection Color Tags (Blender 4.0+)
 # COLOR_01: Red, COLOR_02: Orange, COLOR_03: Yellow, COLOR_04: Green,
 # COLOR_05: Blue, COLOR_06: Violet/Purple, COLOR_07: Pink, COLOR_08: Brown/Neutral
-COLLECTION_COLOR_TAGS: dict[str, str] = {
+COLLECTION_COLOR_TAGS: dict[str, CollectionColorTag] = {
     "ROOT": "COLOR_08",
     "LOD0": "COLOR_04",
     "LOD": "COLOR_05",
@@ -43,51 +57,51 @@ COLLECTION_COLOR_TAGS: dict[str, str] = {
     "CONFIG": "COLOR_06",
 }
 
+_DUP_SUFFIX_RE = re.compile(r"\.\d{3,}$")
+_LOD_SUFFIX_RE = re.compile(r"_LOD\d+$")
+_TECH_SUFFIXES: tuple[str, ...] = (
+    "_Submodel_Previews",
+    "_Interactions",
+    "_Attachments",
+    "_Colliders",
+    "_Collider",
+    "_Triggers",
+    "_Helpers",
+    "_Helper",
+    "_Impostor",
+    "_Cameras",
+    "_Spatial",
+    "_Config",
+    "_Lights",
+    "_Chunks",
+    "_HLOD",
+    "_Mesh",
+)
+
+
+class _ColorTagProto(Protocol):
+    color_tag: CollectionColorTag
+
 
 def sanitize_asset_name(raw_name: str) -> str:
-    """
-    Cleanses an object or collection name into a valid, canonical OmniMesh asset identifier.
-    Strips trailing Blender duplicate suffixes (e.g. '.001'), known technical/LOD suffixes,
-    and replaces invalid filesystem/XML characters with underscores.
-    """
+    """Cleanses an object or collection name into a canonical OmniMesh asset identifier."""
     if not raw_name or not str(raw_name).strip():
         return "Asset"
 
     name = str(raw_name).strip()
-
-    # 1. Strip Blender duplicate numeric suffix (.001, .002, etc.)
-    name = re.sub(r"\.\d{3,}$", "", name)
-
-    # 2. Strip known OmniMesh technical and LOD suffixes
-    for n in range(11):
-        if name.endswith(f"_LOD{n}"):
-            name = name[: -len(f"_LOD{n}")]
+    while True:
+        prev = name
+        name = _DUP_SUFFIX_RE.sub("", name)
+        name = _LOD_SUFFIX_RE.sub("", name)
+        for sfx in _TECH_SUFFIXES:
+            if name.endswith(sfx):
+                name = name[: -len(sfx)]
+                break
+        if name == prev:
             break
 
-    for sfx in (
-        "_Colliders",
-        "_Collider",
-        "_Helpers",
-        "_Helper",
-        "_Config",
-        "_Spatial",
-        "_Lights",
-        "_Cameras",
-        "_Attachments",
-        "_Interactions",
-        "_Impostor",
-        "_Chunks",
-        "_HLOD",
-        "_Mesh",
-    ):
-        if name.endswith(sfx):
-            name = name[: -len(sfx)]
-            break
-
-    # 3. Replace non-alphanumeric characters (except underscores and hyphens)
     cleaned = re.sub(r"[^\w\-]", "_", name)
-    cleaned = re.sub(r"_+", "_", cleaned).strip("_")
-
+    cleaned = re.sub(r"_+", "_", cleaned).strip("_-")
     return cleaned or "Asset"
 
 
@@ -104,6 +118,16 @@ class SceneStandardOptions:
     enable_cavity: bool = True
     enable_backface_culling: bool = True
 
+    def __post_init__(self) -> None:
+        if isinstance(self.unit_scale, bool) or not math.isfinite(self.unit_scale) or self.unit_scale <= 0.0:
+            raise ValueError(f"unit_scale must be finite and > 0, got {self.unit_scale!r}")
+        if isinstance(self.fps, bool) or int(self.fps) < 1:
+            raise ValueError(f"fps must be >= 1, got {self.fps!r}")
+        if isinstance(self.clip_start, bool) or not math.isfinite(self.clip_start) or self.clip_start <= 0.0:
+            raise ValueError(f"clip_start must be finite and > 0, got {self.clip_start!r}")
+        if isinstance(self.clip_end, bool) or not math.isfinite(self.clip_end) or self.clip_end <= self.clip_start:
+            raise ValueError(f"clip_end must be finite and > clip_start ({self.clip_start}), got {self.clip_end!r}")
+
 
 @dataclass(slots=True)
 class AssetCollectionOptions:
@@ -116,27 +140,54 @@ class AssetCollectionOptions:
     apply_color_tags: bool = True
 
 
+def _apply_viewport_space_settings(space_in: bpy.types.SpaceView3D | object, opts: SceneStandardOptions) -> None:
+    """Applies clipping and overlay/shading options to a single SpaceView3D instance."""
+    space = cast("bpy.types.SpaceView3D", space_in)
+    space.clip_start = float(opts.clip_start)
+    space.clip_end = float(opts.clip_end)
+
+    overlay = space.overlay
+    if overlay is not None:
+        overlay.show_stats = bool(opts.enable_stats)
+
+    shading = space.shading
+    if shading is not None:
+        shading.show_cavity = bool(opts.enable_cavity)
+        if opts.enable_cavity:
+            shading.cavity_type = "BOTH"
+        shading.show_backface_culling = bool(opts.enable_backface_culling)
+
+
+def _configure_window_viewports(wm: bpy.types.WindowManager | None, opts: SceneStandardOptions) -> int:
+    """Applies game viewport settings to every open VIEW_3D space across windows."""
+    if not wm or not wm.windows:
+        return 0
+    viewports_count = 0
+    for window in wm.windows:
+        screen = window.screen
+        if not screen or not screen.areas:
+            continue
+        spaces_3d = (
+            space for area in screen.areas if area.type == "VIEW_3D" for space in area.spaces if space.type == "VIEW_3D"
+        )
+        for space in spaces_3d:
+            _apply_viewport_space_settings(space, opts)
+            viewports_count += 1
+    return viewports_count
+
+
 def configure_game_scene_settings(
     scene: bpy.types.Scene | None,
     options: SceneStandardOptions | None = None,
     *,
     context: bpy.types.Context | None = None,
 ) -> dict[str, Any]:
-    """
-    Configures Blender scene and viewport parameters to game engine development standards.
-    Safely executes in headless CI / CLI batch environments where no window manager exists.
-    """
-    result: dict[str, Any] = {
-        "scene_configured": False,
-        "viewports_updated": 0,
-    }
-
+    """Configures Blender scene and viewport parameters to game engine development standards."""
+    result: dict[str, Any] = {"scene_configured": False, "viewports_updated": 0}
     if not scene:
         return result
 
     opts = options or SceneStandardOptions()
-
-    # 1. Metric Unit Standards
     try:
         unit_settings = scene.unit_settings
         if unit_settings is not None:
@@ -147,7 +198,6 @@ def configure_game_scene_settings(
         result["unit_settings_warning"] = str(exc)
         logger.debug("Could not set unit_settings: %s", exc)
 
-    # 2. Game Frame Rate Standards (fps + fps_base)
     try:
         if scene.render is not None:
             scene.render.fps = int(opts.fps)
@@ -157,62 +207,72 @@ def configure_game_scene_settings(
         logger.debug("Could not set render.fps: %s", exc)
 
     result["scene_configured"] = True
-
-    # 3. Viewport Shading, Clipping & Overlay Inspections (Safely traversed)
-    ctx = context
-    wm = ctx.window_manager if ctx else None
-    viewports_count = 0
-
-    if wm and wm.windows:
-        try:
-            for window in wm.windows:
-                screen = window.screen
-                if not screen or not screen.areas:
-                    continue
-                for area in screen.areas:
-                    if area.type == "VIEW_3D":
-                        for space in area.spaces:
-                            if space.type == "VIEW_3D":
-                                _apply_viewport_space_settings(
-                                    space,
-                                    clip_start=opts.clip_start,
-                                    clip_end=opts.clip_end,
-                                    enable_stats=opts.enable_stats,
-                                    enable_cavity=opts.enable_cavity,
-                                    enable_backface_culling=opts.enable_backface_culling,
-                                )
-                                viewports_count += 1
-        except (AttributeError, ReferenceError, RuntimeError, TypeError) as exc:
-            result["viewport_traversal_warning"] = str(exc)
-            logger.debug("Viewport space traversal skipped or partially failed: %s", exc)
-
-    result["viewports_updated"] = viewports_count
+    wm = context.window_manager if context else None
+    try:
+        result["viewports_updated"] = _configure_window_viewports(wm, opts)
+    except (AttributeError, ReferenceError, RuntimeError, TypeError) as exc:
+        result["viewport_traversal_warning"] = str(exc)
+        logger.debug("Viewport space traversal skipped or partially failed: %s", exc)
     return result
 
 
-def _apply_viewport_space_settings(
-    space_in: bpy.types.SpaceView3D | object,
-    *,
-    clip_start: float,
-    clip_end: float,
-    enable_stats: bool,
-    enable_cavity: bool,
-    enable_backface_culling: bool,
-) -> None:
-    """Applies clipping and overlay/shading options to a single SpaceView3D instance."""
-    space = cast("bpy.types.SpaceView3D", space_in)
-    space.clip_start = float(clip_start)
-    space.clip_end = float(clip_end)
+def _ensure_root_asset_collection(
+    bdata_cols: bpy.types.BlendDataCollections,
+    scene_collection: bpy.types.Collection,
+    clean_asset: str,
+    apply_color_tags: bool,
+) -> bpy.types.Collection:
+    """Finds or creates {AssetName} under scene_collection and tags it."""
+    root_col = bdata_cols.get(clean_asset)
+    if root_col is None:
+        root_col = bdata_cols.new(clean_asset)
+        scene_collection.children.link(root_col)
+    elif root_col.name not in scene_collection.children:
+        try:
+            scene_collection.children.link(root_col)
+        except RuntimeError as exc:
+            logger.error("Root collection '%s' link to scene failed: %s", clean_asset, exc)
+            raise CollectionHierarchyError(f"Root collection '{clean_asset}' link to scene failed: {exc}") from exc
 
-    overlay = space.overlay
-    if overlay is not None:
-        overlay.show_stats = bool(enable_stats)
+    root_col["_omnimesh_role"] = "MODEL_ROOT"
+    if apply_color_tags:
+        cast(_ColorTagProto, root_col).color_tag = COLLECTION_COLOR_TAGS.get("ROOT", "COLOR_08")
+    return root_col
 
-    shading = space.shading
-    if shading is not None:
-        shading.show_cavity = bool(enable_cavity)
-        shading.cavity_type = "BOTH"
-        shading.show_backface_culling = bool(enable_backface_culling)
+
+def _ensure_sub_collection(
+    bdata_cols: bpy.types.BlendDataCollections,
+    root_col: bpy.types.Collection,
+    scene_collection: bpy.types.Collection,
+    role_key: str,
+    sub_name: str,
+    apply_color_tags: bool,
+) -> bpy.types.Collection:
+    """Finds or creates a role subcollection nested cleanly under root_col."""
+    sub_col = bdata_cols.get(sub_name)
+    if sub_col is None:
+        sub_col = bdata_cols.new(sub_name)
+        root_col.children.link(sub_col)
+    else:
+        if sub_col.name not in root_col.children:
+            try:
+                root_col.children.link(sub_col)
+            except RuntimeError as exc:
+                logger.error("Subcollection '%s' link under '%s' failed: %s", sub_name, root_col.name, exc)
+                raise CollectionHierarchyError(
+                    f"Subcollection '{sub_name}' link under '{root_col.name}' failed: {exc}"
+                ) from exc
+        if scene_collection.children is not None and sub_col.name in scene_collection.children:
+            try:
+                scene_collection.children.unlink(sub_col)
+            except RuntimeError as exc:
+                logger.error("Subcollection '%s' unlink from scene failed: %s", sub_name, exc)
+                raise CollectionHierarchyError(f"Subcollection '{sub_name}' unlink from scene failed: {exc}") from exc
+
+    sub_col["_omnimesh_role"] = role_key
+    if apply_color_tags:
+        cast(_ColorTagProto, sub_col).color_tag = COLLECTION_COLOR_TAGS.get(role_key, "NONE")
+    return sub_col
 
 
 def setup_asset_collections(
@@ -222,97 +282,93 @@ def setup_asset_collections(
     *,
     bpy_module: object = None,
     blend_data: BlendData,
-) -> dict[str, Any]:
-    """
-    Creates or retrieves the standardized OmniMesh asset collection hierarchy:
-    Scene Collection
-       └── {AssetName} (Root, COLOR_08)
-            ├── {AssetName}_LOD0 (COLOR_04)
-            ├── {AssetName}_Colliders (COLOR_02)
-            ├── {AssetName}_Helpers (COLOR_03)
-            └── {AssetName}_Config (COLOR_06) [Optional]
-    """
+) -> dict[str, bpy.types.Collection]:
+    """Creates or retrieves the standardized OmniMesh asset collection hierarchy."""
+    if blend_data is None:
+        raise DependencyInjectionError("setup_asset_collections requires explicit blend_data injection.")
     _bpy = bpy_module if bpy_module is not None else bpy
     if not _bpy or not context:
         return {}
 
-    bdata = blend_data
-    if not bdata:
-        return {}
-    bdata_cols = bdata.collections if bdata else None
+    bdata_cols = blend_data.collections
     if bdata_cols is None:
         return {}
 
-    scene = context.scene if context else None
+    scene = context.scene
     if not scene or not scene.collection:
         return {}
 
     opts = options or AssetCollectionOptions()
     clean_asset = sanitize_asset_name(asset_name)
-    collections: dict[str, Any] = {}
+    root_col = _ensure_root_asset_collection(bdata_cols, scene.collection, clean_asset, opts.apply_color_tags)
+    collections: dict[str, bpy.types.Collection] = {"root": root_col}
 
-    # 1. Root Collection {AssetName}
-    root_col = bdata_cols.get(clean_asset)
-    if not root_col:
-        root_col = bdata_cols.new(clean_asset)
-        scene.collection.children.link(root_col)
-    elif root_col.name not in scene.collection.children:
-        try:
-            scene.collection.children.link(root_col)
-        except RuntimeError as exc:
-            collections["link_warning"] = str(exc)
-            logger.debug("Root collection link skipped: %s", exc)
-
-    root_col["_omnimesh_role"] = "MODEL_ROOT"
-    if opts.apply_color_tags:
-        root_col.color_tag = cast(Any, COLLECTION_COLOR_TAGS.get("ROOT", "COLOR_08"))
-
-    collections["root"] = root_col
-
-    # Helper function for nested sub-collections
-    def _ensure_sub_collection(role_key: str, sub_name: str) -> bpy.types.Collection | None:
-        sub_col = bdata_cols.get(sub_name)
-        if not sub_col:
-            sub_col = bdata_cols.new(sub_name)
-            root_col.children.link(sub_col)
-        else:
-            if sub_col.name not in root_col.children:
-                try:
-                    root_col.children.link(sub_col)
-                except RuntimeError as exc:
-                    collections[f"sub_link_{role_key}"] = str(exc)
-                    logger.debug("Subcollection link skipped: %s", exc)
-            # Unlink from scene.collection if misplaced there directly
-            if scene.collection.children is not None and sub_col.name in scene.collection.children:
-                try:
-                    scene.collection.children.unlink(sub_col)
-                except RuntimeError as exc:
-                    collections[f"sub_unlink_{role_key}"] = str(exc)
-                    logger.debug("Subcollection unlink from scene skipped: %s", exc)
-
-        sub_col["_omnimesh_role"] = role_key
-        if opts.apply_color_tags:
-            sub_col.color_tag = cast(Any, COLLECTION_COLOR_TAGS.get(role_key, "NONE"))
-        return sub_col
-
-    # 2. LOD0 Collection
-    if opts.create_lod0:
-        collections["lod0"] = _ensure_sub_collection("LOD0", f"{clean_asset}_LOD0")
-
-    # 3. Colliders Collection
-    if opts.create_colliders:
-        col_col = _ensure_sub_collection("COLLIDERS", f"{clean_asset}_Colliders")
-        collections["colliders"] = col_col
-
-    # 4. Helpers Collection
-    if opts.create_helpers:
-        collections["helpers"] = _ensure_sub_collection("HELPERS", f"{clean_asset}_Helpers")
-
-    # 5. Config Collection (Optional)
-    if opts.create_config:
-        collections["config"] = _ensure_sub_collection("CONFIG", f"{clean_asset}_Config")
+    sub_specs = (
+        (opts.create_lod0, "lod0", "LOD0", f"{clean_asset}_LOD0"),
+        (opts.create_colliders, "colliders", "COLLIDERS", f"{clean_asset}_Colliders"),
+        (opts.create_helpers, "helpers", "HELPERS", f"{clean_asset}_Helpers"),
+        (opts.create_config, "config", "CONFIG", f"{clean_asset}_Config"),
+    )
+    for enabled, dict_key, role_key, sub_name in sub_specs:
+        if enabled:
+            collections[dict_key] = _ensure_sub_collection(
+                bdata_cols, root_col, scene.collection, role_key, sub_name, opts.apply_color_tags
+            )
 
     return collections
+
+
+def _resolve_object_target(
+    obj: bpy.types.Object,
+    raw_name: str,
+    collections_map: dict[str, Any],
+) -> tuple[bpy.types.Collection | None, str, str]:
+    """Maps an object to (target_collection, summary_bucket, skip_bucket)."""
+    root_col = collections_map.get("root")
+    lod0_col = collections_map.get("lod0")
+    helpers_col = collections_map.get("helpers")
+    config_col = collections_map.get("config")
+
+    obj_type = obj.type
+    if obj_type == "MESH":
+        return (lod0_col, "moved_to_lod0", "") if lod0_col else (root_col, "moved_to_root", "")
+    if obj_type == "ARMATURE":
+        return root_col, "moved_to_root", ""
+    if obj_type in ("LIGHT", "CAMERA"):
+        return (config_col, "moved_to_config", "") if config_col else (None, "", "skipped_unsupported")
+    if obj_type == "EMPTY":
+        if raw_name.startswith(("SOCKET_", "ATTACH_POINT_")) and lod0_col:
+            return lod0_col, "moved_to_lod0", ""
+        if helpers_col:
+            return helpers_col, "moved_to_helpers", ""
+        return root_col, "moved_to_root", ""
+    return None, "", "skipped_unsupported"
+
+
+def _unlink_from_other_collections(
+    obj: bpy.types.Object,
+    raw_name: str,
+    display_name: str,
+    target_col: bpy.types.Collection,
+    scene: bpy.types.Scene | None,
+    summary: dict[str, Any],
+) -> None:
+    """Unlinks an object from previous collections and scene root after linking to target_col."""
+    for col in list(obj.users_collection or []):
+        if col != target_col and col.objects is not None and raw_name in col.objects:
+            try:
+                col.objects.unlink(obj)
+            except (RuntimeError, ReferenceError) as exc:
+                summary.setdefault("unlink_warnings", []).append(f"{display_name}: {exc}")
+                logger.debug("Object unlink from collection skipped: %s", exc)
+
+    if scene and scene.collection and scene.collection != target_col:
+        if scene.collection.objects is not None and raw_name in scene.collection.objects:
+            try:
+                scene.collection.objects.unlink(obj)
+            except (RuntimeError, ReferenceError) as exc:
+                summary.setdefault("unlink_warnings", []).append(f"{display_name} scene: {exc}")
+                logger.debug("Object unlink from scene collection skipped: %s", exc)
 
 
 def assign_objects_to_asset_hierarchy(
@@ -322,18 +378,7 @@ def assign_objects_to_asset_hierarchy(
     *,
     unlink_from_others: bool = True,
 ) -> dict[str, Any]:
-    """
-    Classifies selected objects by datablock type and links them to their appropriate
-    hierarchy collection:
-    - MESH -> _LOD0
-    - ARMATURE -> {AssetName} Root (Preserves SharedRigAnchor across all LOD tiers)
-    - LIGHT / CAMERA -> _Config (if present) or skipped
-    - EMPTY -> _LOD0 (if socket/attach point), otherwise _Helpers
-    - CURVE / FONT / SURFACE -> Skipped
-
-    Enforces linking hygiene: links to target collection BEFORE unlinking from previous
-    collections to prevent zero-user datablock orphan deletion.
-    """
+    """Routes scene objects by type into standardized hierarchy collections using link-first hygiene."""
     summary: dict[str, Any] = {
         "moved_to_lod0": [],
         "moved_to_root": [],
@@ -342,98 +387,37 @@ def assign_objects_to_asset_hierarchy(
         "skipped_library": [],
         "skipped_unsupported": [],
     }
-
     if not objects or not collections_map:
         return summary
-
-    root_col = collections_map.get("root")
-    lod0_col = collections_map.get("lod0")
-    helpers_col = collections_map.get("helpers")
-    config_col = collections_map.get("config")
 
     for obj in objects:
         if not obj:
             continue
-
-        obj_name = obj.name or "Unnamed"
-
-        # 1. Library-linked datablock guard (cannot modify external library membership)
+        raw_name = obj.name
+        display_name = raw_name or "Unnamed"
         if obj.library is not None:
-            summary["skipped_library"].append(obj_name)
+            summary["skipped_library"].append(display_name)
             continue
 
-        obj_type = obj.type
-        target_col: Optional[bpy.types.Collection] = None
-        target_category = ""
-
-        if obj_type == "MESH":
-            if lod0_col:
-                target_col = lod0_col
-                target_category = "moved_to_lod0"
-            else:
-                target_col = root_col
-                target_category = "moved_to_root"
-
-        elif obj_type == "ARMATURE":
-            # SharedRigAnchor: Master Armatures must stay at the Root collection
-            target_col = root_col
-            target_category = "moved_to_root"
-
-        elif obj_type in ("LIGHT", "CAMERA"):
-            if config_col:
-                target_col = config_col
-                target_category = "moved_to_config"
-            else:
-                summary["skipped_unsupported"].append(obj_name)
-                continue
-
-        elif obj_type == "EMPTY":
-            is_socket = obj_name.startswith(("SOCKET_", "ATTACH_POINT_"))
-            if is_socket and lod0_col:
-                target_col = lod0_col
-                target_category = "moved_to_lod0"
-            elif helpers_col:
-                target_col = helpers_col
-                target_category = "moved_to_helpers"
-            else:
-                target_col = root_col
-                target_category = "moved_to_root"
-
-        else:
-            # Unsupported geometry types (CURVE, FONT, SURFACE, LATTICE, etc.)
-            summary["skipped_unsupported"].append(obj_name)
+        target_col, target_category, skip_bucket = _resolve_object_target(obj, raw_name, collections_map)
+        if skip_bucket:
+            summary[skip_bucket].append(display_name)
             continue
-
         if not target_col:
             continue
 
-        # 2. Defensive link-first, unlink-after pattern
-        if target_col.objects is not None and obj_name not in target_col.objects:
+        if target_col.objects is not None and raw_name not in target_col.objects:
             try:
                 target_col.objects.link(obj)
             except RuntimeError as exc:
-                summary.setdefault("link_warnings", []).append(f"{obj_name} -> {target_col.name}: {exc}")
-                logger.warning("Could not link %s to %s: %s", obj_name, target_col.name, exc)
+                summary.setdefault("link_warnings", []).append(f"{display_name} -> {target_col.name}: {exc}")
+                logger.warning("Could not link %s to %s: %s", display_name, target_col.name, exc)
                 continue
 
         if unlink_from_others:
-            for col in list(obj.users_collection or []):
-                if col != target_col and col.objects is not None and obj_name in col.objects:
-                    try:
-                        col.objects.unlink(obj)
-                    except (RuntimeError, ReferenceError) as exc:
-                        summary.setdefault("unlink_warnings", []).append(f"{obj_name}: {exc}")
-                        logger.debug("Object unlink from collection skipped: %s", exc)
-
-            if scene and scene.collection and scene.collection != target_col:
-                if scene.collection.objects is not None and obj_name in scene.collection.objects:
-                    try:
-                        scene.collection.objects.unlink(obj)
-                    except (RuntimeError, ReferenceError) as exc:
-                        summary.setdefault("unlink_warnings", []).append(f"{obj_name} scene: {exc}")
-                        logger.debug("Object unlink from scene collection skipped: %s", exc)
+            _unlink_from_other_collections(obj, raw_name, display_name, target_col, scene, summary)
 
         if target_category:
-            summary[target_category].append(obj_name)
+            summary[target_category].append(display_name)
 
     return summary

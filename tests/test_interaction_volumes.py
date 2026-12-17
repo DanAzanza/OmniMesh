@@ -29,21 +29,20 @@ from core.interaction_volumes import (
 
 
 def test_engine_interaction_naming_schemes():
-    """Verify engine-specific naming conventions guarantee trigger semantics."""
+    """Verify engine-specific naming conventions guarantee trigger semantics and avoid false UE matches."""
     asset = "Cessna172"
     role = "BUTTON"
     name = "MasterBattery"
 
-    # MSFS MouseRect collider
     msfs_name = get_engine_interaction_name(asset, role, name, "MSFS")
     assert msfs_name == "Collision_BUTTON_MasterBattery"
 
-    # Unreal non-blocking trigger (never UCX_)
     ue_name = get_engine_interaction_name(asset, role, name, "UNREAL")
     assert ue_name == "INTERACT_BUTTON_MasterBattery"
     assert not ue_name.startswith("UCX_")
+    assert get_engine_interaction_name(asset, role, name, "UE5") == "INTERACT_BUTTON_MasterBattery"
+    assert get_engine_interaction_name(asset, role, name, "QUEUE") == "Cessna172_BUTTON_MasterBattery"
 
-    # Unity trigger volume
     unity_name = get_engine_interaction_name(asset, role, name, "UNITY")
     assert unity_name == "TRIGGER_BUTTON_MasterBattery"
 
@@ -178,15 +177,54 @@ def test_create_interaction_volume_parenting(monkeypatch):
 
 
 def test_create_interaction_volume_without_blend_data_fails_closed(monkeypatch):
-    from typing import Any, cast
+    from typing import cast
+    import pytest
+    from core.exceptions import DependencyInjectionError
 
     monkeypatch.setattr(iv, "bpy", MagicMock())
 
-    vol = create_interaction_volume(
-        context=None,
-        asset_name="FailAsset",
-        name="Click",
-        blend_data=cast(Any, None),
-    )
+    with pytest.raises(DependencyInjectionError, match="blend_data"):
+        create_interaction_volume(
+            context=None,
+            asset_name="FailAsset",
+            name="Click",
+            blend_data=cast(Any, None),
+        )
 
-    assert vol is None
+
+def test_create_interaction_volume_size_shape_and_rollback(monkeypatch) -> None:
+    """Verify positive-finite size validation, unknown shape normalization to BOX, and failure rollback."""
+    import pytest
+
+    mock_mesh = MagicMock(materials=[])
+    mock_bdata = MagicMock()
+    mock_bdata.meshes.new.return_value = mock_mesh
+    created_obj = MockObject("Plane_BUTTON_Test", mock_mesh)
+    mock_bdata.objects.new.return_value = created_obj
+    monkeypatch.setattr(iv, "bpy", MagicMock())
+    monkeypatch.setattr(iv, "create_or_update_material_preset", lambda **kwargs: None)
+
+    for bad_size in ((0.0, 0.1, 0.1), (-0.1, 0.1, 0.1), (float("nan"), 0.1, 0.1), (0.1, 0.1)):
+        with pytest.raises(ValueError, match="size"):
+            create_interaction_volume(None, "Plane", size=bad_size, blend_data=mock_bdata)
+
+    monkeypatch.setattr(
+        iv, "get_or_create_engine_import_collection", lambda *a, **kw: MockCollection("Plane_Interactions")
+    )
+    vol = create_interaction_volume(
+        None,
+        "Plane",
+        name="Knob",
+        shape="OCTAHEDRON",
+        role="KNOB",
+        blend_data=mock_bdata,
+    )
+    assert vol is not None and vol["_omnimesh_interaction_shape"] == "BOX"
+
+    failing_coll = MockCollection("Broken")
+    failing_coll.objects.link.side_effect = RuntimeError("link denied")
+    monkeypatch.setattr(iv, "get_or_create_engine_import_collection", lambda *a, **kw: failing_coll)
+    with pytest.raises(RuntimeError, match="link denied"):
+        create_interaction_volume(None, "Plane", name="Broken", blend_data=mock_bdata)
+    mock_bdata.objects.remove.assert_called_once_with(created_obj, do_unlink=True)
+    mock_bdata.meshes.remove.assert_called_once_with(mock_mesh)

@@ -103,8 +103,11 @@ def test_simulator_record_evaluate_scrub_and_reset() -> None:
     simulator.LODSimulatorEngine._visibility_snapshot.clear()
 
     with patch.object(simulator, "bpy", MagicMock()), patch.object(simulator, "Vector", Vector):
+        from core.exceptions import DependencyInjectionError
+
         rec_invalid = simulator.LODAssetRecord("Missing", "Hero")
-        rec_invalid.update_bounds_and_tiers(blend_data=None)  # type: ignore[arg-type]
+        with pytest.raises(DependencyInjectionError, match="blend_data"):
+            rec_invalid.update_bounds_and_tiers(blend_data=None)  # type: ignore[arg-type]
         assert rec_invalid.is_valid is False
 
         bdata_empty = SimpleNamespace(collections={"EmptyCol": SimpleNamespace(objects=[])})
@@ -151,8 +154,11 @@ def test_simulator_record_evaluate_scrub_and_reset() -> None:
         scrub = simulator.LODSimulatorEngine.evaluate_distance_scrub(ctx, 20.0, blend_data=bdata_empty)  # type: ignore[arg-type]
         assert scrub["root_name"] == "Hero"
 
-        # reset_distance_scrub with blend_data=None builds map from tracked assets
-        simulator.LODSimulatorEngine.reset_distance_scrub(ctx, blend_data=None)  # type: ignore[arg-type]
+        # reset_distance_scrub with blend_data=None raises DependencyInjectionError; valid objects container restores snapshot
+        with pytest.raises(DependencyInjectionError, match="blend_data"):
+            simulator.LODSimulatorEngine.reset_distance_scrub(ctx, blend_data=None)  # type: ignore[arg-type]
+        obj_map = SimpleNamespace(objects={"Hero_LOD0": o_lod0, "Hero_LOD1": o_lod1})
+        simulator.LODSimulatorEngine.reset_distance_scrub(ctx, blend_data=obj_map)  # type: ignore[arg-type]
         assert o_lod0.hide_get() is False and o_lod1.hide_get() is True
         assert simulator.LODSimulatorEngine._visibility_snapshot == {}
 
@@ -523,3 +529,98 @@ def test_side_by_side_skips_nested_child_and_shared_parent(monkeypatch):
         lod_ops_mod._resolve_sbs_transform_target(lod1_parent, shared_parents=shared_parents, tier_mesh_set=lod1_set)
         is lod1_parent
     )
+
+
+def test_simulator_camera_local_portrait_ortho_override_and_ancestor_unhide() -> None:
+    """Verify local-camera selection, extreme portrait FOV clamping, ortho virtual override, and ancestor un-hide."""
+    from core import simulator as sim_mod
+
+    # 1. use_local_camera=True selects space_3d.camera; False selects scene.camera
+    cam_scene_mat = MagicMock()
+    cam_scene_mat.translation = Vector((0.0, -10.0, 0.0))
+    cam_local_mat = MagicMock()
+    cam_local_mat.translation = Vector((0.0, -50.0, 0.0))
+    scene_cam = SimpleNamespace(
+        type="CAMERA",
+        matrix_world=cam_scene_mat,
+        data=SimpleNamespace(
+            type="PERSP", sensor_fit="AUTO", angle=math.radians(60), angle_y=math.radians(40), ortho_scale=10.0
+        ),
+    )
+    local_cam = SimpleNamespace(
+        type="CAMERA",
+        matrix_world=cam_local_mat,
+        data=SimpleNamespace(
+            type="PERSP", sensor_fit="AUTO", angle=math.radians(60), angle_y=math.radians(30), ortho_scale=10.0
+        ),
+    )
+    scene_obj: Any = SimpleNamespace(
+        camera=scene_cam,
+        render=SimpleNamespace(resolution_x=800, resolution_y=1200, pixel_aspect_x=1.0, pixel_aspect_y=1.0),
+    )
+    reg3d_cam = SimpleNamespace(is_perspective=True, view_perspective="CAMERA")
+    with patch("core.simulator_math.Vector", Vector):
+        pos_scene, _, _ = sim_mod.extract_viewport_camera_params(
+            SimpleNamespace(use_local_camera=False, camera=local_cam, lens=50.0), reg3d_cam, None, scene_obj
+        )
+        pos_local, _, _ = sim_mod.extract_viewport_camera_params(
+            SimpleNamespace(use_local_camera=True, camera=local_cam, lens=50.0), reg3d_cam, None, scene_obj
+        )
+        assert pos_scene[1] == pytest.approx(-10.0)
+        assert pos_local[1] == pytest.approx(-50.0)
+
+        # Extreme narrow portrait free viewport must clamp FOV cleanly below pi
+        inv_m = MagicMock()
+        inv_m.translation = Vector((0.0, -5.0, 0.0))
+        reg3d_free = SimpleNamespace(
+            is_perspective=True,
+            view_perspective="PERSP",
+            view_matrix=SimpleNamespace(inverted=lambda: inv_m),
+            view_distance=5.0,
+        )
+        _, fov_extreme, _ = sim_mod.extract_viewport_camera_params(
+            SimpleNamespace(use_local_camera=False, camera=None, lens=12.0),
+            reg3d_free,
+            SimpleNamespace(width=50, height=1000),
+            scene_obj,
+        )
+        assert 0.0 < fov_extreme < math.pi
+
+    # 2. Orthographic virtual_override_pct must not call tan(ortho_extent/2)
+    assert math.isfinite(sim_mod.compute_virtual_screen_override_pct(2.0, 10.0, math.pi, True))
+    assert sim_mod.compute_virtual_screen_override_pct(2.0, 10.0, float("nan"), True) == pytest.approx(0.01)
+
+    rec = sim_mod.LODAssetRecord("Hero_LOD0", "Hero")
+    rec.tier_objects = {0: [_make_obj("Hero_LOD0", polygons=20)], 1: [_make_obj("Hero_LOD1", polygons=10)]}
+    rec.tier_screen_pcts = [100.0, 30.0]
+    rec.radius = 2.0
+    rec.is_valid = True
+    sim_mod.LODSimulatorEngine._tracked_assets = {"Hero": rec}
+    try:
+        ctx: Any = SimpleNamespace(
+            view_layer=MagicMock(layer_collection=None),
+            scene=SimpleNamespace(camera=None),
+            window_manager=SimpleNamespace(windows=[]),
+            active_object=None,
+        )
+        with patch.object(sim_mod, "bpy", MagicMock()):
+            ortho_ups = sim_mod.LODSimulatorEngine.update_simulation_tick(
+                ctx, (0.0, -10.0, 0.0), 40.0, False, virtual_override_pct=15.0
+            )
+            assert ortho_ups[0]["current_tier"] == 1 and math.isfinite(ortho_ups[0]["distance_m"])
+            assert sim_mod.LODSimulatorEngine.evaluate_distance_scrub(ctx, float("nan"), blend_data=MagicMock()) == {}
+    finally:
+        sim_mod.LODSimulatorEngine._tracked_assets.clear()
+
+    # 3. _ensure_collection_visible un-hides ancestor LayerCollections
+    target_coll = SimpleNamespace(name="Sub", hide_viewport=True)
+    child_lc = SimpleNamespace(collection=target_coll, exclude=True, hide_viewport=True, children=[])
+    parent_lc = SimpleNamespace(
+        collection=SimpleNamespace(name="Parent"), exclude=True, hide_viewport=True, children=[child_lc]
+    )
+    root_lc = SimpleNamespace(
+        collection=SimpleNamespace(name="Root"), exclude=False, hide_viewport=False, children=[parent_lc]
+    )
+    sim_mod._ensure_collection_visible(target_coll, SimpleNamespace(layer_collection=root_lc))  # type: ignore[arg-type]
+    assert parent_lc.exclude is False and parent_lc.hide_viewport is False
+    assert child_lc.exclude is False and child_lc.hide_viewport is False

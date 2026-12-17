@@ -126,10 +126,19 @@ def test_collection_clone_dag_sibling_collection_lifecycle():
     c1_cached = CollectionCloneDAG.get_or_create_sibling_collection(root_c, 1, "Aircraft", blend_data=cast(Any, bdata))
     assert c1_cached is c1
 
-    # 4. Missing blend_data fails closed
-    assert (
-        CollectionCloneDAG.get_or_create_sibling_collection(root_c, 2, "Aircraft", blend_data=cast(Any, None)) is None
-    )
+    # 4. Missing blend_data fails closed with DependencyInjectionError
+    import pytest
+
+    with pytest.raises(DependencyInjectionError, match="blend_data"):
+        CollectionCloneDAG.get_or_create_sibling_collection(root_c, 2, "Aircraft", blend_data=cast(Any, None))
+    with pytest.raises(DependencyInjectionError, match="blend_data"):
+        CollectionCloneDAG.clone_collection_hierarchy(root_c, root_c, 1, "Aircraft", blend_data=cast(Any, None))
+    with pytest.raises(DependencyInjectionError, match="blend_data"):
+        CollectionCloneDAG.wrap_loose_objects_into_root_collection([], "Asset", blend_data=cast(Any, None))
+    with pytest.raises(DependencyInjectionError, match="blend_data"):
+        get_or_create_engine_import_collection(bdata.scenes[0], "Asset", "ROOT", blend_data=cast(Any, None))
+    with pytest.raises(DependencyInjectionError, match="blend_data"):
+        safe_remove_collection_objects(root_c, blend_data=cast(Any, None))
 
 
 def test_collection_clone_dag_wrap_loose_objects():
@@ -395,3 +404,88 @@ def test_merge_static_lod0_meshes_merges_static_and_excludes_rigged(monkeypatch)
     assert bdata.objects.get("Wall_B") is None
     assert bdata.objects.get("Flag_Cloth") is rigged
     assert bdata.objects.get("BlendFace") is shape_keyed
+
+
+def test_hierarchy_guard_aabb_pivot_variant_and_datablock_cleanup() -> None:
+    """Verify LayerCollectionGuard path-keying/restore, AABB midpoint pivot, longest variant, and orphan cleanup."""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    from core.hierarchy import LayerCollectionGuard
+
+    # 1. LayerCollectionGuard keys by path and unhides + restores ancestor & child even with ReferenceError child
+    leaf_shared_a = SimpleNamespace(
+        collection=SimpleNamespace(name="Shared"), exclude=True, hide_viewport=True, children=[]
+    )
+    leaf_shared_b = SimpleNamespace(
+        collection=SimpleNamespace(name="Shared"), exclude=True, hide_viewport=True, children=[]
+    )
+    branch_a = SimpleNamespace(
+        collection=SimpleNamespace(name="BranchA"), exclude=True, hide_viewport=True, children=[leaf_shared_a]
+    )
+    branch_b = SimpleNamespace(
+        collection=SimpleNamespace(name="BranchB"), exclude=True, hide_viewport=True, children=[leaf_shared_b]
+    )
+    root_lc = SimpleNamespace(
+        collection=SimpleNamespace(name="Scene Collection"),
+        exclude=False,
+        hide_viewport=False,
+        children=[branch_a, branch_b],
+    )
+    vl = SimpleNamespace(layer_collection=root_lc)
+    target_col = SimpleNamespace(name="Shared")
+
+    class _StaleLayerNode:
+        @property
+        def collection(self) -> Any:
+            raise ReferenceError("gone")
+
+    with LayerCollectionGuard(vl, [target_col]):  # type: ignore[arg-type,list-item]
+        assert branch_a.exclude is False and branch_a.hide_viewport is False
+        assert leaf_shared_a.exclude is False and leaf_shared_a.hide_viewport is False
+        assert leaf_shared_b.exclude is False and leaf_shared_b.hide_viewport is False
+        # Inject stale child before __exit__
+        branch_b.children.append(_StaleLayerNode())
+    assert branch_a.exclude is True and branch_a.hide_viewport is True
+    assert leaf_shared_a.exclude is True and leaf_shared_a.hide_viewport is True
+
+    # 2. AABB midpoint pivot ignores dense vertex cluster skewing
+    bdata = MockBlendData()
+    dense_cluster = [(-10.0, 0.0, 2.0) for _ in range(100)] + [(10.0, 4.0, -1.0)]
+    skew_obj = MockMeshObject("SkewMesh", poly_count=1)
+    skew_obj.data.vertices = [SimpleNamespace(co=p) for p in dense_cluster]
+    skew_obj.matrix_world = MagicMock()
+    skew_obj.matrix_world.__matmul__.side_effect = lambda co: co
+    _coll, pivot = CollectionCloneDAG.wrap_loose_objects_into_root_collection(
+        [cast(Any, skew_obj)], "SkewAsset", blend_data=cast(Any, bdata)
+    )
+    assert pivot is not None
+    assert (pivot.location[0], pivot.location[1], pivot.location[2]) == (0.0, 2.0, -1.0)
+
+    # 3. Longest-prefix variant match picks "Car_Sport" over "Car"
+    scene = bdata.scenes[0]
+    scene.collection.children.link(bdata.collections.new("Car"))
+    scene.collection.children.link(bdata.collections.new("Car_Sport"))
+    variant_col = get_or_create_engine_import_collection(scene, "Car_Sport_GT", "ROOT", blend_data=cast(Any, bdata))
+    assert variant_col is not None
+    assert variant_col["_omnimesh_role"] == "VARIANT"
+    assert variant_col["_omnimesh_parent"] == "Car_Sport"
+    assert variant_col["_omnimesh_variant_id"] == "GT"
+
+    # 4. safe_remove_collection_objects cleans up ARMATURE, LIGHT, CAMERA single-user datablocks
+    cleanup_col = bdata.collections.new("Cleanup_Col")
+    for otype, cont_attr, uname in (
+        ("ARMATURE", "armatures", "ArmData"),
+        ("LIGHT", "lights", "LightData"),
+        ("CAMERA", "cameras", "CamData"),
+    ):
+        db = MagicMock(users=1)
+        db.name = uname
+        getattr(bdata, cont_attr)[uname] = db
+        obj = bdata.objects.new(f"Obj_{otype}")
+        obj.type = otype
+        obj.data = db
+        cleanup_col.objects.link(obj)
+    assert safe_remove_collection_objects(cleanup_col, blend_data=cast(Any, bdata)) == 3
+    assert bdata.armatures.get("ArmData") is None
+    assert bdata.lights.get("LightData") is None
+    assert bdata.cameras.get("CamData") is None

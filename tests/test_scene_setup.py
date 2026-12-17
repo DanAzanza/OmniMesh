@@ -200,12 +200,15 @@ def test_sanitize_asset_name():
     assert sanitize_asset_name("MyVehicle.001") == "MyVehicle"
     assert sanitize_asset_name("FighterJet_LOD0") == "FighterJet"
     assert sanitize_asset_name("FighterJet_LOD1.002") == "FighterJet"
+    assert sanitize_asset_name("Jet_LOD0_Mesh.001") == "Jet"
+    assert sanitize_asset_name("Ship_Config_Spatial") == "Ship"
     assert sanitize_asset_name("SportsCar_Colliders") == "SportsCar"
     assert sanitize_asset_name("Airplane_Helpers") == "Airplane"
     assert sanitize_asset_name("Helicopter_Config") == "Helicopter"
     assert sanitize_asset_name("Asset With Spaces & Symbols!") == "Asset_With_Spaces_Symbols"
     assert sanitize_asset_name("") == "Asset"
     assert sanitize_asset_name("   ") == "Asset"
+    assert sanitize_asset_name("---") == "Asset"
 
 
 def test_configure_game_scene_settings_headless():
@@ -402,3 +405,42 @@ def test_assign_objects_to_asset_hierarchy_records_link_warnings() -> None:
     assert "link_warnings" in summary
     assert any("BrokenMesh" in entry and "link rejected" in entry for entry in summary["link_warnings"])
     assert "BrokenMesh" not in summary["moved_to_lod0"]
+
+
+def test_scene_setup_validation_cavity_di_and_clean_return() -> None:
+    """Verify SceneStandardOptions validation, cavity preservation, DI fail-closed, and clean collection dicts."""
+    import pytest
+    from core.exceptions import CollectionHierarchyError, DependencyInjectionError
+
+    with pytest.raises(ValueError, match="unit_scale"):
+        SceneStandardOptions(unit_scale=0.0)
+    with pytest.raises(ValueError, match="unit_scale"):
+        SceneStandardOptions(unit_scale=float("nan"))
+    with pytest.raises(ValueError, match="fps"):
+        SceneStandardOptions(fps=0)
+    with pytest.raises(ValueError, match="clip_end"):
+        SceneStandardOptions(clip_start=1.0, clip_end=0.5)
+
+    # enable_cavity=False must leave shading.cavity_type untouched
+    scene = DummyScene()
+    space = DummySpaceView3D()
+    space.shading.cavity_type = "WORLD"
+    ctx = DummyContext(scene=scene, wm=DummyWindowManager([DummyWindow(DummyScreen([DummyArea([space])]))]))
+    configure_game_scene_settings(scene, options=SceneStandardOptions(enable_cavity=False), context=ctx)
+    assert space.shading.show_cavity is False
+    assert space.shading.cavity_type == "WORLD"
+
+    # blend_data=None fails closed with DependencyInjectionError
+    with pytest.raises(DependencyInjectionError, match="blend_data"):
+        setup_asset_collections(ctx, "Test", blend_data=None)  # type: ignore[arg-type]
+
+    # Collection link failure raises CollectionHierarchyError instead of polluting collection dict
+    dummy_bpy = DummyBpy()
+    dummy_bpy.data.collections.new("OrphanRoot")
+
+    def _fail_scene_link(_col: Any) -> None:
+        raise RuntimeError("scene locked")
+
+    scene.collection.children.link = _fail_scene_link  # type: ignore[method-assign]
+    with pytest.raises(CollectionHierarchyError, match="OrphanRoot"):
+        setup_asset_collections(ctx, "OrphanRoot", bpy_module=dummy_bpy, blend_data=dummy_bpy.data)
