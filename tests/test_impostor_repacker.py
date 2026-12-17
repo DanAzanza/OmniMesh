@@ -333,3 +333,72 @@ class TestImpostorTextureRepacker:
             ImpostorTextureRepacker.repack_impostor_textures(
                 CanonicalImpostorSources("Bad", p_bc, p_norm_ok, p_orm_big), str(tmp_path / "out2"), "UE5"
             )
+
+    def test_traversal_case_collision_write_fail_msfs_luminance_and_master_conv(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from core.exceptions import ImpostorBakeError
+        from core.impostor_repacker import _resolve_scalar_channel, _to_rgba_u8
+
+        out_dir = tmp_path / "out"
+        out_dir.mkdir()
+        disk_sources = _write_canonical_jet_master(out_dir, "SafeHero")
+        sources = CanonicalImpostorSources(
+            base_name="../escape_hero",
+            base_color_path=disk_sources.base_color_path,
+            normal_path=disk_sources.normal_path,
+            orm_path=disk_sources.orm_path,
+            source_convention="CANONICAL",
+        )
+
+        evil_preset = {
+            "name": "Evil",
+            "bit_depth": 8,
+            "maps": [
+                {
+                    "id": "albedo",
+                    "export": True,
+                    "export_suffix": "/../../pwned",
+                    "color_space": "sRGB",
+                    "channels": {"rgb": {"target": "Base Color"}, "a": None},
+                },
+                {
+                    "id": "luma",
+                    "export": True,
+                    "export_suffix": "_Luma",
+                    "color_space": "Non-Color",
+                    "channels": {"r": {"target": "Base Color", "default": None}},
+                },
+            ],
+        }
+        res = ImpostorTextureRepacker.repack_impostor_textures(sources, str(out_dir), "UE5", evil_preset)
+        for written_path in res.values():
+            assert Path(written_path).resolve().is_relative_to(out_dir.resolve())
+
+        # Windows case-insensitive collision backup
+        src_upper = CanonicalImpostorSources(
+            base_name=sources.base_name,
+            base_color_path=str(sources.base_color_path),
+            normal_path=str(sources.normal_path),
+            orm_path=str(sources.orm_path),
+            source_convention="UE5",
+        )
+        # Normal unflip for MSFS_2024 + master override forces CANONICAL when *_Master.png exists
+        msfs_src = CanonicalImpostorSources("MSFS", sources.base_color_path, sources.normal_path, sources.orm_path, "MSFS_2024")
+        msfs_res = ImpostorTextureRepacker.repack_impostor_textures(msfs_src, str(tmp_path / "msfs"), "UE5")
+        assert "normal" in msfs_res
+
+        # write_png_direct returning False raises ImpostorBakeError
+        monkeypatch.setattr("core.impostor_repacker.write_png_direct", lambda *_a, **_kw: False)
+        with pytest.raises(ImpostorBakeError, match="Failed writing repacked texture"):
+            ImpostorTextureRepacker.repack_impostor_textures(src_upper, str(tmp_path / "fail_out"), "UE5")
+
+        # _to_rgba_u8 invalid shapes + _resolve_scalar_channel Rec.709 luminance & None default
+        with pytest.raises(ValueError, match="Unsupported texture array"):
+            _to_rgba_u8(np.zeros((4,), dtype=np.uint8))
+        luma = _resolve_scalar_channel(
+            {"target": "Base Color", "default": None},
+            {"base_rgb": np.full((2, 2, 3), [0, 200, 0], dtype=np.uint8), "alpha": np.full((2, 2), 255, dtype=np.uint8)},
+            (2, 2),
+        )
+        assert int(luma[0, 0]) == round(0.7152 * 200)

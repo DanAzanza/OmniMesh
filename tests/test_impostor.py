@@ -61,11 +61,16 @@ def test_camera_space_tangent_normal_encoding():
     assert math.isclose(ny, 0.0, abs_tol=1e-5)
     assert math.isclose(nz, 1.0, abs_tol=1e-5)
 
-    # Test DirectX green flip
-    nx, ny, nz = ImpostorMath.compute_camera_space_tangent_normal(
-        n_world, cam_right, cam_up, cam_forward, flip_green=True
+    # Test DirectX green flip on non-zero ny
+    n_tilted = Vector((0.0, 0.5, 0.8660254))
+    _nx_o, ny_ogl, _nz_o = ImpostorMath.compute_camera_space_tangent_normal(
+        n_tilted, cam_right, cam_up, cam_forward, flip_green=False
     )
-    assert math.isclose(ny, -0.0, abs_tol=1e-5)
+    _nx_d, ny_dx, _nz_d = ImpostorMath.compute_camera_space_tangent_normal(
+        n_tilted, cam_right, cam_up, cam_forward, flip_green=True
+    )
+    assert math.isclose(ny_dx, -ny_ogl, abs_tol=1e-5)
+    assert abs(ny_ogl) > 0.1
 
 
 def test_morphological_dilation_alpha_protection():
@@ -85,16 +90,23 @@ def test_morphological_dilation_alpha_protection():
 
 
 def test_impostor_mesh_builder_null_safety():
-    assert ImpostorMeshBuilder.build_cross_quads() is None or hasattr(ImpostorMeshBuilder.build_cross_quads(), "verts")
-    assert ImpostorMeshBuilder.build_star_quads() is None or hasattr(ImpostorMeshBuilder.build_star_quads(), "verts")
-    assert ImpostorMeshBuilder.build_single_camera_quad() is None or hasattr(
-        ImpostorMeshBuilder.build_single_camera_quad(), "verts"
-    )
+    iq = ImpostorMeshBuilder.build_intersecting_quads()
+    oct_bm = ImpostorMeshBuilder.build_octahedral_cutout_polygon()
+    assert iq is None or hasattr(iq, "verts")
+    assert oct_bm is None or hasattr(oct_bm, "verts")
 
 
 def test_impostor_manager_null_safety():
-    assert ImpostorManager.create_impostor_material("TestAsset", blend_data=None) is None  # type: ignore[arg-type]
-    assert ImpostorManager.generate_impostor_for_objects([], "TestAsset", blend_data=None) is None  # type: ignore[arg-type]
+    from typing import Any, cast
+    import pytest
+    from core.exceptions import DependencyInjectionError
+
+    with pytest.raises(DependencyInjectionError, match="blend_data"):
+        ImpostorManager.create_impostor_material("TestAsset", blend_data=cast(Any, None))
+    with pytest.raises(DependencyInjectionError, match="blend_data"):
+        ImpostorManager.generate_impostor_for_objects([], "TestAsset", blend_data=cast(Any, None))
+    with pytest.raises(DependencyInjectionError, match="blend_data"):
+        ImpostorManager.bind_baked_textures_to_material(None, blend_data=cast(Any, None))
 
 
 def test_morphological_dilate_no_toroidal_wrap():

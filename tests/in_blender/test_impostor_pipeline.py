@@ -462,3 +462,75 @@ class TestImpostorPipeline(unittest.TestCase):
             self.assertIsNone(bpy.data.collections.get("SM_PrevRig_Preview_Rig"))
             self.assertIsNone(bpy.data.materials.get("M_SM_PrevRig_Octahedral_Preview"))
             self.assertFalse(teardown_impostor_preview_rig(bpy.context, "MissingRig", blend_data=bpy.data))
+
+    def test_live_camera_world_less_bake_hygiene_and_reroute_harness(self) -> None:
+        """Verify camera/world-less octahedral bake leaves zero leaked datablocks and handles NodeReroute."""
+        from core.impostor_baker import ImpostorAtlasBaker
+        from core.impostor_harness import ImpostorShaderHarness
+
+        with in_blender_sandbox():
+            if bpy is None:
+                return
+            mesh_objs = create_hierarchy_fixture("SM_HygieneCheck")
+            # Remove every pre-existing camera and world to prove empty-collection truthiness immunity
+            for cam_o in [o for o in list(bpy.data.objects) if o.type == "CAMERA"]:
+                bpy.data.objects.remove(cam_o, do_unlink=True)
+            for c_d in list(bpy.data.cameras):
+                bpy.data.cameras.remove(c_d, do_unlink=True)
+            for w_d in list(bpy.data.worlds):
+                bpy.data.worlds.remove(w_d, do_unlink=True)
+            self.assertEqual(len(bpy.data.cameras), 0)
+            self.assertEqual(len(bpy.data.worlds), 0)
+
+            counts_before = (
+                len(bpy.data.scenes),
+                len(bpy.data.cameras),
+                len(bpy.data.worlds),
+                len(bpy.data.actions),
+                len(bpy.data.materials),
+                len(bpy.data.images),
+            )
+            out_dir = self._get_isolated_export_dir()
+            baked = ImpostorAtlasBaker.bake_octahedral_animation_atlas(
+                mesh_objs=mesh_objs,
+                base_name="SM_HygieneCheck",
+                output_dir=out_dir,
+                mode="OCTAHEDRAL_HEMI",
+                atlas_resolution=64,
+                target_engine="UE5",
+                grid_size=2,
+                context=bpy.context,
+                blend_data=bpy.data,
+            )
+            self.assertIn("BaseColor", baked)
+            counts_after = (
+                len(bpy.data.scenes),
+                len(bpy.data.cameras),
+                len(bpy.data.worlds),
+                len(bpy.data.actions),
+                len(bpy.data.materials),
+                len(bpy.data.images),
+            )
+            self.assertEqual(counts_before, counts_after)
+
+            # Live Blender NodeReroute + ShaderNodeMix + Alpha pass verification
+            src_mat = bpy.data.materials.new("M_LiveRerouteHarness")
+            src_mat.use_nodes = True
+            assert src_mat.node_tree is not None
+            nt = src_mat.node_tree
+            bsdf = next(n for n in nt.nodes if n.type == "BSDF_PRINCIPLED")
+            mix = cast(Any, nt.nodes.new(type="ShaderNodeMix"))
+            mix.data_type = "RGBA"
+            mix.inputs[6].default_value = (0.1, 0.7, 0.2, 1.0)
+            reroute = nt.nodes.new(type="NodeReroute")
+            nt.links.new(mix.outputs[2], reroute.inputs[0])
+            nt.links.new(reroute.outputs[0], bsdf.inputs["Base Color"])
+            bsdf.inputs["Alpha"].default_value = 0.5  # type: ignore[union-attr]
+
+            ov_mat = ImpostorShaderHarness.create_unlit_override_material(
+                src_mat, channel_layer="BASE_COLOR", blend_data=bpy.data
+            )
+            self.assertIsNotNone(ov_mat)
+            if ov_mat and ov_mat.node_tree:
+                self.assertTrue(any(n.type == "MIX" for n in ov_mat.node_tree.nodes))
+                self.assertEqual(ov_mat.surface_render_method, "BLENDED")

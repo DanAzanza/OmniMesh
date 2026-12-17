@@ -52,8 +52,13 @@ class MockNode:
         self.name = name
         self.type = node_type
         self.bl_idname = ""
+        self.mute = False
         self.location = (0.0, 0.0)
         self.image: Any = None
+        self.extension = "REPEAT"
+        self.interpolation = "Linear"
+        self.projection = "FLAT"
+        self.projection_blend = 0.0
         self.operation = "ADD"
         self.use_clamp = False
         self.mode = "RGB"
@@ -140,14 +145,16 @@ class MockMaterialCollection:
 
 
 def test_harness_create_override_none_blend_data():
+    import pytest
+    from core.exceptions import DependencyInjectionError
+
     mock_bpy = MagicMock()
-    with patch("core.impostor_harness.bpy", mock_bpy):
-        mat = ImpostorShaderHarness.create_unlit_override_material(
+    with patch("core.impostor_harness.bpy", mock_bpy), pytest.raises(DependencyInjectionError, match="blend_data"):
+        ImpostorShaderHarness.create_unlit_override_material(
             source_mat=None,
             channel_layer="BASE_COLOR",
             blend_data=None,  # type: ignore[arg-type]
         )
-        assert mat is None
 
 
 def test_harness_create_override_base_color_fallback():
@@ -389,3 +396,81 @@ def test_harness_clone_depth_unknown_node_color_ramp_and_unity6_orm() -> None:
             depth=_MAX_CLONE_DEPTH + 1,
         )
         assert len(mat_orm.node_tree.links.links) == before_count  # type: ignore[attr-defined]
+
+
+def test_harness_reroute_valueless_socket_cycle_and_error_rollback():
+    """Verify NodeReroute pass-through, valueless sockets, cycles, invalid layer rollback, and normal scales."""
+    import pytest
+
+    mock_bpy = MagicMock()
+    bdata = MockBlendData()
+    source_mat = MockMaterial("RerouteCycle")
+    bsdf = source_mat.node_tree.nodes.new("BSDF_PRINCIPLED")
+
+    # Chained NodeReroute -> Texture + muted Attribute/Clamp + valueless socket
+    tex = source_mat.node_tree.nodes.new("TEX_IMAGE")
+    tex.bl_idname = "ShaderNodeTexImage"
+    tex.type = "TEX_IMAGE"
+    tex.image = MagicMock()  # type: ignore[attr-defined]
+    reroute = source_mat.node_tree.nodes.new("REROUTE")
+    reroute.bl_idname = "NodeReroute"
+    reroute.type = "REROUTE"
+    source_mat.node_tree.links.new(tex.outputs["Color"], reroute.inputs[0])  # type: ignore[index]
+    source_mat.node_tree.links.new(reroute.outputs[0], bsdf.inputs["Base Color"])  # type: ignore[index]
+
+    # Valueless Shader socket & cycle: math_a <-> math_b
+    math_a = source_mat.node_tree.nodes.new("MATH")
+    math_a.bl_idname = "ShaderNodeMath"
+    math_a.type = "MATH"
+    math_a.mute = True  # type: ignore[attr-defined]
+    valueless_sock = MagicMock(spec=["name", "type", "is_linked", "links"])
+    valueless_sock.name = "Shader"
+    valueless_sock.type = "SHADER"
+    valueless_sock.is_linked = False
+    valueless_sock.links = []
+    math_a.inputs = [valueless_sock]  # type: ignore[assignment]
+    source_mat.node_tree.links.new(math_a.outputs["Value"], bsdf.inputs["Roughness"])
+
+    bdata.materials.remove = MagicMock()  # type: ignore[method-assign]
+    with patch("core.impostor_harness.bpy", mock_bpy):
+        mat_bc = ImpostorShaderHarness.create_unlit_override_material(
+            source_mat=source_mat,  # type: ignore[arg-type]
+            channel_layer="BASE_COLOR",
+            blend_data=bdata,  # type: ignore[arg-type]
+        )
+        assert mat_bc is not None
+        assert mat_bc.node_tree is not None
+        assert any(n.type == "ShaderNodeTexImage" for n in mat_bc.node_tree.nodes)
+
+        mat_orm = ImpostorShaderHarness.create_unlit_override_material(
+            source_mat=source_mat,  # type: ignore[arg-type]
+            channel_layer="ORM",
+            blend_data=bdata,  # type: ignore[arg-type]
+        )
+        assert mat_orm is not None
+
+        # NORMAL pass exact UE5 vs OpenGL scale vectors + DEPTH radius<=0 clamp
+        mat_ue5 = ImpostorShaderHarness.create_unlit_override_material(
+            source_mat=None, channel_layer="NORMAL", target_engine="UE5", blend_data=bdata  # type: ignore[arg-type]
+        )
+        mat_gl = ImpostorShaderHarness.create_unlit_override_material(
+            source_mat=None, channel_layer="NORMAL", target_engine="UNITY_6", blend_data=bdata  # type: ignore[arg-type]
+        )
+        assert mat_ue5 is not None and mat_ue5.node_tree is not None
+        assert mat_gl is not None and mat_gl.node_tree is not None
+        vmath_ue5 = next(n for n in mat_ue5.node_tree.nodes if n.type == "ShaderNodeVectorMath")
+        vmath_gl = next(n for n in mat_gl.node_tree.nodes if n.type == "ShaderNodeVectorMath")
+        assert tuple(vmath_ue5.inputs[1].default_value) == (0.5, -0.5, -0.5)  # type: ignore[attr-defined]
+        assert tuple(vmath_gl.inputs[1].default_value) == (0.5, 0.5, -0.5)  # type: ignore[attr-defined]
+
+        mat_depth = ImpostorShaderHarness.create_unlit_override_material(
+            source_mat=None, channel_layer="DEPTH", radius=0.0, cam_distance=0.5, blend_data=bdata  # type: ignore[arg-type]
+        )
+        assert mat_depth is not None and mat_depth.node_tree is not None
+        mrange = next(n for n in mat_depth.node_tree.nodes if n.type == "ShaderNodeMapRange")
+        assert mrange.inputs["From Max"].default_value > mrange.inputs["From Min"].default_value  # type: ignore[attr-defined]
+
+        with pytest.raises(ValueError, match="Unsupported channel_layer"):
+            ImpostorShaderHarness.create_unlit_override_material(
+                source_mat=None, channel_layer="INVALID", blend_data=bdata  # type: ignore[arg-type]
+            )

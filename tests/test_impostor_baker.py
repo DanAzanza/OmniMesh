@@ -85,13 +85,13 @@ def test_impostor_atlas_tile_composition_and_dilation():
 
 def test_impostor_baker_null_safety():
     from typing import Any, cast
+    import pytest
+    from core.exceptions import DependencyInjectionError
     from tests.conftest import MockBlendData
 
     bdata = MockBlendData()
-    # Verify headless execution without blender runs cleanly without crashing
-    guard = EphemeralBakeSceneGuard(blend_data=cast(Any, None))
-    with guard as scene:
-        assert scene is None
+    with pytest.raises(DependencyInjectionError, match="blend_data"):
+        EphemeralBakeSceneGuard(blend_data=cast(Any, None))
 
     cam = ImpostorCameraRig.setup_camera(None, (0, 0, 0), 1.0, 2.0, blend_data=bdata)
     assert cam is None
