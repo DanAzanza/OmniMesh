@@ -109,12 +109,7 @@ def test_config_preset_user_lifecycle(tmp_path: Path, monkeypatch: pytest.Monkey
     custom = {
         "name": "User Custom Jet",
         "category": "PLANE",
-        "spatial": {
-            "datum": {"anchor": "AABB_CENTER"},
-            "contact_points": [
-                {"id": "CONTACT_POINTS:point.0", "name": "NoseGear", "anchor": "EXTREMA_NOSE", "class": 1}
-            ],
-        },
+        "spatial": [{"id": "CONTACT_POINTS:point.0", "name": "NoseGear", "anchor": "EXTREMA_NOSE", "class": 1}],
         "exits": [{"id": "EXITS:exit.0", "name": "MainDoor", "anchor": "EXTREMA_WINGTIP_L", "exit_type": 0}],
         "engines": [
             {"id": "GENERALENGINEDATA:Engine.0", "name": "Turbine", "anchor": "AABB_CENTER", "engine_index": 1}
@@ -128,6 +123,7 @@ def test_config_preset_user_lifecycle(tmp_path: Path, monkeypatch: pytest.Monkey
 
     loaded = ConfigPresetManager.get_preset(preset_id)
     assert loaded["name"] == "User Custom Jet"
+    assert loaded["spatial"] == custom["spatial"]
     assert not ConfigPresetManager.is_builtin(preset_id)
 
     # Duplication
@@ -557,3 +553,61 @@ def test_preset_spawner_raises_on_extrema_and_interaction_errors(monkeypatch: py
             [{"name": "DoorTrigger"}],
             blend_data=MagicMock(),
         )
+
+
+def test_config_presets_strict_validation_symlink_and_cache_isolation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rejects non-string names & non-list sections, preserves null boolean defaults, guards symlinks & cache."""
+    import os
+
+    assert ConfigPresetManager.validate_preset_schema({"name": None}) is None
+    assert ConfigPresetManager.validate_preset_schema({"name": 123}) is None
+    assert ConfigPresetManager.validate_preset_schema({"name": "BadDict", "spatial": {"k": 1}}) is None
+    assert ConfigPresetManager.validate_preset_schema({"name": "BadStr", "spatial": "abc"}) is None
+    assert ConfigPresetManager.validate_preset_schema({"name": "BadNull", "lights": None}) is None
+    assert ConfigPresetManager.validate_preset_schema({"name": "BadElem", "exits": ["not_a_dict"]}) is None
+
+    null_bools = ConfigPresetManager.validate_preset_schema(
+        {"name": "NullBools", "is_scenery": None, "include_spatial": None, "include_lights": None}
+    )
+    assert null_bools is not None
+    assert null_bools["is_scenery"] is False
+    assert null_bools["include_spatial"] is True
+    assert null_bools["include_lights"] is True
+
+    user_dir = tmp_path / "user"
+    outside_dir = tmp_path / "outside"
+    user_dir.mkdir()
+    outside_dir.mkdir()
+    (user_dir / "corrupt.json").write_text("{bad json", encoding="utf-8")
+    outside_file = outside_dir / "escape.json"
+    outside_file.write_text('{"name": "Escaped"}', encoding="utf-8")
+    try:
+        os.symlink(outside_file, user_dir / "escaped_link.json")
+    except (OSError, NotImplementedError):
+        pass
+
+    monkeypatch.setattr(ConfigPresetManager, "get_user_dir", classmethod(lambda cls: user_dir))
+    loaded = ConfigPresetManager.load_presets(force_reload=True)
+    assert "escaped_link" not in loaded
+    assert "corrupt" not in loaded
+
+    with pytest.raises(PermissionError):
+        save_config_preset({"name": "Plane GA"}, custom_id="plane_general_aviation")
+
+    # Deep copy isolation + empty-registry fallback completeness
+    fetched = get_config_preset("plane_general_aviation")
+    fetched["spatial"].append({"id": "POISON"})
+    assert not any(entry.get("id") == "POISON" for entry in get_config_preset("plane_general_aviation")["spatial"])
+
+    empty_b = tmp_path / "empty_builtin"
+    empty_u = tmp_path / "empty_user"
+    empty_b.mkdir()
+    empty_u.mkdir()
+    monkeypatch.setattr(ConfigPresetManager, "get_builtin_dir", classmethod(lambda cls: empty_b))
+    monkeypatch.setattr(ConfigPresetManager, "get_user_dir", classmethod(lambda cls: empty_u))
+    ConfigPresetManager.load_presets(force_reload=True)
+    fb = get_config_preset("nonexistent")
+    assert fb["include_spatial"] is True and isinstance(fb["spatial"], list)
+    assert ConfigPresetManager.delete_preset("plane_general_aviation") is False

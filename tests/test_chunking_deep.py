@@ -307,12 +307,12 @@ def test_recenter_pivot_stationary_chunk_slicer():
 
     # Empty vertices
     empty = MockBoundBoxObject()
-    empty.data = MagicMock(vertices=[])
+    empty.data = MagicMock(vertices=[], users=1)
     recenter_pivot_stationary(empty)  # type: ignore[arg-type]
 
     # Already centered
     centered = MockBoundBoxObject()
-    centered.data = MagicMock(vertices=[MockVertex(-1, 0, 0), MockVertex(1, 0, 0)])
+    centered.data = MagicMock(vertices=[MockVertex(-1, 0, 0), MockVertex(1, 0, 0)], users=1)
     recenter_pivot_stationary(centered)  # type: ignore[arg-type]
     assert abs(centered.data.vertices[0].co.x - (-1.0)) < 1e-4
 
@@ -320,7 +320,7 @@ def test_recenter_pivot_stationary_chunk_slicer():
     offset = MockBoundBoxObject()
     v1 = MockVertex(10, 0, 0)
     v2 = MockVertex(20, 0, 0)
-    offset.data = MagicMock(vertices=[v1, v2])
+    offset.data = MagicMock(vertices=[v1, v2], users=1)
     offset.matrix_world = Matrix.Identity(4) if Matrix else MagicMock()
     recenter_pivot_stationary(offset)  # type: ignore[arg-type]
     assert abs(v1.co.x - (-5.0)) < 1e-4

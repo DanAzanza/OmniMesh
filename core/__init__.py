@@ -7,10 +7,14 @@ material optimization, collision decomposition, and normal handling.
 """
 
 from .exceptions import (
+    AnimationError,
     CollectionHierarchyError,
     DecimationError,
+    DependencyInjectionError,
     ExportPipelineError,
+    ImportPipelineError,
     ImpostorBakeError,
+    MaterialError,
     OmniMeshError,
     RiggingError,
     TopologyError,
@@ -24,4 +28,8 @@ __all__ = [
     "ExportPipelineError",
     "ImpostorBakeError",
     "RiggingError",
+    "AnimationError",
+    "MaterialError",
+    "ImportPipelineError",
+    "DependencyInjectionError",
 ]

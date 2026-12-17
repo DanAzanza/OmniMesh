@@ -152,6 +152,7 @@ def test_recenter_pivot_stationary_logic():
     v0 = MockMeshVert((10.0, 20.0, 0.0))
     v1 = MockMeshVert((30.0, 40.0, 10.0))
     mock_obj.data.vertices = [v0, v1]
+    mock_obj.data.users = 1
     mock_obj.matrix_world = None
 
     # Center is at (20, 30, 5)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from datetime import datetime
+import errno
 import logging
 import os
 from pathlib import Path
@@ -28,12 +29,31 @@ class _BpyWithUtilsProto(Protocol):
 
 DEFAULT_RETRY_DELAYS: tuple[float, ...] = (0.05, 0.1, 0.2, 0.4)
 _INVALID_FILENAME_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_DOS_DEVICE_NAMES: frozenset[str] = frozenset(
+    {
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        *(f"COM{i}" for i in range(1, 10)),
+        *(f"LPT{i}" for i in range(1, 10)),
+    }
+)
+_MAX_FILENAME_LEN = 200
+_TRANSIENT_ERRNOS: frozenset[int] = frozenset({errno.EACCES, errno.EPERM, errno.EBUSY, errno.EAGAIN})
 
 
 def sanitize_filename(name: str, fallback: str = "Asset") -> str:
-    """Replaces filesystem-unsafe characters in ``name`` with underscores."""
+    """Replaces unsafe chars, caps length, and protects against Windows DOS device names."""
     cleaned = _INVALID_FILENAME_CHARS_RE.sub("_", str(name or "")).strip(" .")
-    return cleaned or fallback
+    if not cleaned:
+        return fallback
+    stem = cleaned.split(".", 1)[0].upper()
+    if stem in _DOS_DEVICE_NAMES:
+        cleaned = f"{cleaned}_file"
+    if len(cleaned) > _MAX_FILENAME_LEN:
+        cleaned = cleaned[:_MAX_FILENAME_LEN].rstrip(" .") or fallback
+    return cleaned
 
 
 def split_drive_portable(path_str: str) -> tuple[str, str]:
@@ -58,11 +78,14 @@ def resolve_blender_path(
         return ""
 
     if raw_filepath.startswith("//"):
-        base_dir = os.path.dirname(blend_filepath) if blend_filepath else ""
-        if base_dir:
-            rel_part = raw_filepath[2:].lstrip("/\\")
-            return os.path.normpath(os.path.join(base_dir, rel_part))
-        return os.path.normpath(raw_filepath) if fallback_raw_on_unsaved else ""
+        rel_part = raw_filepath[2:].lstrip("/\\")
+        if blend_filepath:
+            base_dir = os.path.dirname(os.path.abspath(blend_filepath))
+            if base_dir:
+                return os.path.normpath(os.path.join(base_dir, rel_part))
+        if fallback_raw_on_unsaved:
+            return os.path.normpath(rel_part) if rel_part else "."
+        return ""
 
     if abspath_fn is not None:
         return os.path.normpath(abspath_fn(raw_filepath))
@@ -71,49 +94,61 @@ def resolve_blender_path(
 
 
 def create_timestamped_backup(file_path: Path | str) -> Path | None:
-    """Creates a timestamped ``.bak_YYYYMMDD_HHMMSS`` sibling backup if ``file_path`` exists."""
+    """Creates a unique timestamped ``.bak_YYYYMMDD_HHMMSS`` sibling backup if ``file_path`` exists."""
     src = Path(file_path)
+    if src.is_symlink():
+        raise ExportPipelineError(f"Refusing to back up symlinked file '{src}'.")
     if not src.is_file():
         return None
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     backup_path = src.with_name(f"{src.name}.bak_{stamp}")
+    counter = 1
+    while backup_path.exists():
+        backup_path = src.with_name(f"{src.name}.bak_{stamp}_{counter}")
+        counter += 1
     shutil.copy2(src, backup_path)
     return backup_path
 
 
 def detect_text_file_format(file_path: Path | str) -> tuple[str, bool, str]:
-    """Detects encoding (UTF-8/16 BOM or CP1252 fallback), BOM presence, and line ending."""
+    """Detects encoding (UTF-8/16/32 BOM or CP1252 fallback), BOM presence, and line ending."""
     raw = Path(file_path).read_bytes()
 
     if raw.startswith(b"\xef\xbb\xbf"):
-        has_bom = True
-        encoding = "utf-8-sig"
-    elif raw.startswith(b"\xff\xfe"):
-        has_bom = True
-        encoding = "utf-16-le"
-    elif raw.startswith(b"\xfe\xff"):
-        has_bom = True
-        encoding = "utf-16-be"
-    else:
-        has_bom = False
-        try:
-            raw.decode("utf-8")
-            encoding = "utf-8"
-        except UnicodeDecodeError:
-            encoding = "cp1252"
+        return "utf-8-sig", True, "\r\n" if b"\r\n" in raw else "\n"
+    if raw.startswith(b"\xff\xfe\x00\x00"):
+        return "utf-32-le", True, "\r\n" if b"\r\x00\x00\x00\n\x00\x00\x00" in raw else "\n"
+    if raw.startswith(b"\x00\x00\xfe\xff"):
+        return "utf-32-be", True, "\r\n" if b"\x00\x00\x00\r\x00\x00\x00\n" in raw else "\n"
+    if raw.startswith(b"\xff\xfe"):
+        return "utf-16-le", True, "\r\n" if b"\r\x00\n\x00" in raw else "\n"
+    if raw.startswith(b"\xfe\xff"):
+        return "utf-16-be", True, "\r\n" if b"\x00\r\x00\n" in raw else "\n"
 
-    newline_style = "\r\n" if b"\r\n" in raw else "\n"
-    return encoding, has_bom, newline_style
+    try:
+        raw.decode("utf-8")
+        encoding = "utf-8"
+    except UnicodeDecodeError:
+        encoding = "cp1252"
+
+    return encoding, False, "\r\n" if b"\r\n" in raw else "\n"
 
 
 def _cleanup_temp_file(tmp_path: str) -> None:
     """Removes a leftover temporary file, logging a warning if deletion fails."""
-    if not os.path.exists(tmp_path):
-        return
     try:
         os.remove(tmp_path)
+    except FileNotFoundError:
+        return
     except OSError as exc:
         logger.warning("Failed to remove temporary file '%s': %s", tmp_path, exc)
+
+
+def _is_transient_lock_error(exc: OSError) -> bool:
+    """Returns True for transient sharing/lock errors worth retrying on atomic replace."""
+    if isinstance(exc, PermissionError):
+        return True
+    return exc.errno is not None and exc.errno in _TRANSIENT_ERRNOS
 
 
 def _replace_with_retry(
@@ -127,8 +162,8 @@ def _replace_with_retry(
         try:
             os.replace(tmp_path, target_path)
             return
-        except OSError:
-            if attempt >= len(retry_delays):
+        except OSError as exc:
+            if not _is_transient_lock_error(exc) or attempt >= len(retry_delays):
                 raise
             time.sleep(retry_delays[attempt])
 
@@ -171,6 +206,7 @@ def _write_temp_and_replace(
                 handle.flush()
                 os.fsync(handle.fileno())
         _replace_with_retry(tmp_path, dest, retry_delays)
+        tmp_path = None
     finally:
         if tmp_path is not None:
             _cleanup_temp_file(tmp_path)
@@ -234,23 +270,36 @@ def ensure_directory(path: Path) -> None:
         raise ExportPipelineError(f"Could not create directory '{path}': {exc}") from exc
 
 
-def resolve_user_presets_dir(subdir: str, *, bpy_mod: object | None = None) -> Path:
-    """Resolves and ensures the user custom presets directory for ``subdir``."""
-    custom_root = os.environ.get("OMNIMESH_PRESETS_DIR")
+def resolve_user_presets_root(*, bpy_mod: object | None = None) -> Path:
+    """Resolves the root directory for user presets across env override and Blender scripts dir."""
+    custom_root = (os.environ.get("OMNIMESH_PRESETS_DIR") or "").strip()
     if custom_root:
-        base = Path(custom_root) / subdir
-    elif bpy_mod is not None:
+        return Path(custom_root)
+
+    fallback_root = Path.home() / ".omnimesh" / "presets"
+    if bpy_mod is not None:
+        resolved_root = fallback_root
         try:
             scripts_root = cast(_BpyWithUtilsProto, bpy_mod).utils.user_resource("SCRIPTS")
-            base = (
-                Path(scripts_root) / "omnimesh_presets" / subdir
-                if scripts_root
-                else Path.home() / ".omnimesh" / "presets" / subdir
-            )
-        except (RuntimeError, ValueError, AttributeError, TypeError):
-            base = Path.home() / ".omnimesh" / "presets" / subdir
-    else:
-        base = Path.home() / ".omnimesh" / "presets" / subdir
+            if scripts_root:
+                resolved_root = Path(scripts_root) / "omnimesh_presets"
+        except (RuntimeError, ValueError, AttributeError, TypeError) as exc:
+            logger.debug("Using home fallback presets directory after user_resource lookup failed: %s", exc)
+            resolved_root = fallback_root
+        return resolved_root
 
+    return fallback_root
+
+
+def resolve_user_presets_dir(subdir: str, *, bpy_mod: object | None = None) -> Path:
+    """Resolves, validates confinement of, and ensures the user presets directory for ``subdir``."""
+    clean_sub = (subdir or "").strip()
+    if not clean_sub or clean_sub in {".", ".."} or "/" in clean_sub or "\\" in clean_sub or ":" in clean_sub:
+        raise ValueError(f"Invalid presets subdirectory name: {subdir!r}")
+
+    root = resolve_user_presets_root(bpy_mod=bpy_mod)
+    base = root / clean_sub
+    if not base.resolve().is_relative_to(root.resolve()):
+        raise ValueError(f"Subdirectory {subdir!r} escapes presets root '{root}'.")
     ensure_directory(base)
     return base

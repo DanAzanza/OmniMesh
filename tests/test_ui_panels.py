@@ -309,7 +309,7 @@ def test_lod_ot_apply_all_modifiers(monkeypatch):
     )
 
 
-def test_preset_delete_button_disabled_for_factory_presets():
+def test_preset_delete_button_disabled_for_factory_presets(monkeypatch):
     """Verify that delete button is disabled (enabled=False) for factory presets and enabled for custom."""
     from core.pbr_presets import PBRExportPresetManager, PBRImportPresetManager
 
@@ -339,7 +339,12 @@ def test_preset_delete_button_disabled_for_factory_presets():
     assert enabled_for_factory is False, "X-Button must be disabled (enabled=False) for factory presets"
 
     # Custom preset
-    PBRImportPresetManager.load_presets()["my_custom_import"] = {"_is_builtin": False, "name": "My Custom"}
+    PBRImportPresetManager.load_presets()
+    monkeypatch.setitem(
+        PBRImportPresetManager._get_category_cache(),
+        "my_custom_import",
+        {"_is_builtin": False, "name": "My Custom"},
+    )
     is_custom_builtin = PBRImportPresetManager.is_builtin("my_custom_import")
     assert is_custom_builtin is False
 
@@ -511,7 +516,12 @@ def test_add_panel_draw(monkeypatch):
     # 4. Custom preset (delete enabled)
     from core.config_presets import ConfigPresetManager
 
-    ConfigPresetManager.load_presets()["my_custom_vehicle"] = {"_is_builtin": False, "name": "My Custom"}
+    ConfigPresetManager.load_presets()
+    monkeypatch.setitem(
+        ConfigPresetManager._get_category_cache(),
+        "my_custom_vehicle",
+        {"_is_builtin": False, "name": "My Custom"},
+    )
     mock_layout.box.side_effect = list(modify_boxes)
     mock_box_cfg.reset_mock()
     mock_box_cfg.row.side_effect = [mock_row_p, mock_row_act, mock_row_hlp]

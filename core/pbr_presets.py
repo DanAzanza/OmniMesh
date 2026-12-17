@@ -14,7 +14,7 @@ import time
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from .exceptions import OmniMeshError
-from .io_utils import atomic_write_text, resolve_user_presets_dir
+from .io_utils import atomic_write_text, resolve_user_presets_dir, resolve_user_presets_root
 
 if TYPE_CHECKING:
     import bpy
@@ -160,21 +160,18 @@ class BasePresetManager:
     def _mark_category_initialized(cls) -> None:
         _INITIALIZED_CATEGORIES.add(cls.CATEGORY)
 
+    @staticmethod
+    def _coerce_strict_str(raw: object) -> str:
+        return raw.strip() if isinstance(raw, str) else ""
+
+    @staticmethod
+    def _coerce_strict_bool(raw: object, default: bool) -> bool:
+        return raw if isinstance(raw, bool) else default
+
     @classmethod
     def get_state_file(cls) -> Path:
         """Returns path to the user state JSON file tracking cross-session preferences."""
-        custom_root = os.environ.get("OMNIMESH_PRESETS_DIR")
-        if custom_root:
-            return Path(custom_root) / "user_state.json"
-        if bpy:
-            try:
-                scripts_root = bpy.utils.user_resource("SCRIPTS")
-                if scripts_root:
-                    return Path(scripts_root) / "omnimesh_presets" / "user_state.json"
-            except (RuntimeError, ValueError, AttributeError, TypeError) as exc:
-                logger.debug("Using fallback presets directory after user_resource lookup failed: %s", exc)
-                return Path.home() / ".omnimesh" / "presets" / "user_state.json"
-        return Path.home() / ".omnimesh" / "presets" / "user_state.json"
+        return resolve_user_presets_root(bpy_mod=bpy) / "user_state.json"
 
     @classmethod
     def get_pipeline_state(cls) -> dict[str, Any]:
@@ -413,11 +410,11 @@ class BasePresetManager:
 
     @classmethod
     def load_presets(cls, force_reload: bool = False) -> dict[str, dict[str, Any]]:
-        """Loads built-in and user presets with thread-safe caching."""
+        """Loads built-in and user presets with thread-safe snapshot caching."""
         with cls._get_category_lock():
             cache = cls._get_category_cache()
-            if cache and cls._is_category_initialized() and not force_reload:
-                return cache
+            if cls._is_category_initialized() and not force_reload:
+                return dict(cache)
 
             loaded, builtin_ids = cls._load_builtin_presets()
             u_dir = cls.get_user_dir()
@@ -430,19 +427,20 @@ class BasePresetManager:
             cache.clear()
             cache.update(loaded)
             cls._mark_category_initialized()
-            return cache
+            return dict(cache)
 
     @classmethod
     def get_preset(cls, preset_id: str) -> dict[str, Any]:
-        """Retrieves preset by ID with safe fallback to DEFAULT_PRESET_ID."""
-        presets = cls.load_presets()
-        if preset_id in presets:
-            return presets[preset_id]
-        if cls.DEFAULT_PRESET_ID in presets:
-            return presets[cls.DEFAULT_PRESET_ID]
-        if presets:
-            return next(iter(presets.values()))
-        return {"name": "Fallback Preset", "maps": []}
+        """Retrieves defensive copy of preset by ID with safe fallback to DEFAULT_PRESET_ID."""
+        with cls._get_category_lock():
+            presets = cls.load_presets()
+            if preset_id in presets:
+                return copy.deepcopy(presets[preset_id])
+            if cls.DEFAULT_PRESET_ID in presets:
+                return copy.deepcopy(presets[cls.DEFAULT_PRESET_ID])
+            if presets:
+                return copy.deepcopy(next(iter(presets.values())))
+            return cls._get_minimal_starter("Fallback Preset")
 
     @classmethod
     def is_builtin(cls, preset_id: str) -> bool:
@@ -513,23 +511,22 @@ class BasePresetManager:
 
     @classmethod
     def save_custom_preset(cls, preset_data: dict[str, Any], custom_id: str | None = None) -> str:
-        """Atomically saves a custom preset to disk with Windows retry loop."""
+        """Atomically saves a custom preset to disk with thread-safe cache refresh."""
         validated = cls.validate_preset_schema(preset_data)
         if not validated:
-            raise ValueError("Invalid preset schema. Ensure non-empty name, maps, and channels.")
+            raise ValueError("Invalid preset schema. Ensure non-empty name and valid preset fields.")
 
         validated.pop("description", None)
+        with cls._get_category_lock():
+            pid = cls.sanitize_id(custom_id or validated["name"])
+            if pid in cls.get_builtin_preset_ids():
+                raise PermissionError(f"Cannot overwrite built-in factory preset '{pid}'. Duplicate it instead.")
 
-        pid = cls.sanitize_id(custom_id or validated["name"])
-        builtin_ids = cls.get_builtin_preset_ids()
-        if pid in builtin_ids:
-            raise PermissionError(f"Cannot overwrite built-in factory preset '{pid}'. Duplicate it instead.")
-
-        target_dir = cls.get_user_dir()
-        target_path = cls._ensure_confined_path(target_dir / f"{pid}.json", target_dir)
-        atomic_write_text(target_path, json.dumps(validated, indent=2), prefix="om_pre_")
-        cls.load_presets(force_reload=True)
-        return pid
+            target_dir = cls.get_user_dir()
+            target_path = cls._ensure_confined_path(target_dir / f"{pid}.json", target_dir)
+            atomic_write_text(target_path, json.dumps(validated, indent=2), prefix="om_pre_")
+            cls.load_presets(force_reload=True)
+            return pid
 
     @classmethod
     def has_user_override(cls, preset_id: str) -> bool:
@@ -712,22 +709,23 @@ class BasePresetManager:
     @classmethod
     def delete_custom_preset(cls, preset_id: str) -> bool:
         """Deletes a custom user preset from disk with retry loop. Refuses to delete built-ins."""
-        presets = cls.load_presets()
-        if preset_id not in presets:
-            return False
+        with cls._get_category_lock():
+            presets = cls.load_presets()
+            if preset_id not in presets:
+                return False
 
-        preset = presets[preset_id]
-        if preset.get("_is_builtin", False):
-            logger.warning("Cannot delete built-in %s preset '%s'", cls.CATEGORY, preset_id)
-            return False
+            preset = presets[preset_id]
+            if preset.get("_is_builtin", False):
+                logger.warning("Cannot delete built-in %s preset '%s'", cls.CATEGORY, preset_id)
+                return False
 
-        filepath = preset.get("_filepath")
-        if not filepath:
+            filepath = preset.get("_filepath")
+            if not filepath:
+                return False
+            if cls._remove_preset_file_with_retry(Path(filepath), cls.get_user_dir()):
+                cls.load_presets(force_reload=True)
+                return True
             return False
-        if cls._remove_preset_file_with_retry(Path(filepath), cls.get_user_dir()):
-            cls.load_presets(force_reload=True)
-            return True
-        return False
 
 
 class PBRImportPresetManager(BasePresetManager):

@@ -188,3 +188,77 @@ def test_ensure_directory_and_resolve_user_presets_dir(tmp_path: Path, monkeypat
     res_fb = resolve_user_presets_dir("import", bpy_mod=bpy_err)
     assert res_fb == tmp_path / "fake_home" / ".omnimesh" / "presets" / "import"
     assert res_fb.is_dir()
+
+
+def test_detect_text_file_format_encodings_and_boms(tmp_path: Path) -> None:
+    from core.io_utils import detect_text_file_format
+
+    cases = [
+        ("u8_lf.cfg", b"a=1\nb=2\n", ("utf-8", False, "\n")),
+        ("u8_bom_crlf.cfg", b"\xef\xbb\xbfa=1\r\nb=2\r\n", ("utf-8-sig", True, "\r\n")),
+        ("u16le_crlf.cfg", b"\xff\xfe" + "[CAM]\r\na=1\r\n".encode("utf-16-le"), ("utf-16-le", True, "\r\n")),
+        ("u16be_lf.cfg", b"\xfe\xff" + "[CAM]\na=1\n".encode("utf-16-be"), ("utf-16-be", True, "\n")),
+        ("u32le_crlf.cfg", b"\xff\xfe\x00\x00" + "a\r\nb\r\n".encode("utf-32-le"), ("utf-32-le", True, "\r\n")),
+        ("u32be_lf.cfg", b"\x00\x00\xfe\xff" + "a\nb\n".encode("utf-32-be"), ("utf-32-be", True, "\n")),
+        ("cp1252.cfg", "Flugzeug\xe4\r\n".encode("cp1252"), ("cp1252", False, "\r\n")),
+    ]
+    for fname, payload, expected in cases:
+        f = tmp_path / fname
+        f.write_bytes(payload)
+        assert detect_text_file_format(f) == expected
+
+
+def test_io_security_dos_devices_no_unc_and_subdir_confinement(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+    from core.io_utils import (
+        create_timestamped_backup,
+        resolve_blender_path,
+        resolve_user_presets_dir,
+        sanitize_filename,
+    )
+
+    # DOS device names & max filename cap
+    assert sanitize_filename("CON") == "CON_file"
+    assert sanitize_filename("nul.png") == "nul.png_file"
+    assert sanitize_filename("com1") == "com1_file"
+    assert len(sanitize_filename("x" * 250)) == 200
+
+    # Unsaved // never produces UNC \\path on Windows; cwd-relative scene.blend still resolves
+    unsaved_rel = resolve_blender_path("//textures/a.png", "", fallback_raw_on_unsaved=True)
+    assert not unsaved_rel.startswith("\\\\")
+    assert not unsaved_rel.startswith("//")
+    assert resolve_blender_path("//", None, fallback_raw_on_unsaved=True) == "."
+
+    monkeypatch.chdir(tmp_path)
+    cwd_resolved = resolve_blender_path("//textures/a.png", "scene.blend")
+    assert Path(cwd_resolved) == tmp_path / "textures" / "a.png"
+
+    # Non-transient error does not sleep/retry
+    missing_parent = tmp_path / "no_dir" / "out.txt"
+    with patch("core.io_utils.time.sleep") as mock_sleep, pytest.raises(FileNotFoundError):
+        atomic_write_text(missing_parent, "hi", create_parents=False)
+    mock_sleep.assert_not_called()
+
+    # Sub-second collision counter on backup & symlink refusal
+    orig = tmp_path / "flight.cfg"
+    orig.write_text("v1", encoding="utf-8")
+    bak1 = create_timestamped_backup(orig)
+    bak2 = create_timestamped_backup(orig)
+    assert bak1 is not None and bak2 is not None and bak1 != bak2
+
+    link_path = tmp_path / "link.cfg"
+    try:
+        os.symlink(orig, link_path)
+    except (OSError, NotImplementedError):
+        pass
+    else:
+        with pytest.raises(ExportPipelineError, match="symlink"):
+            create_timestamped_backup(link_path)
+
+    # Whitespace OMNIMESH_PRESETS_DIR ignored & traversal subdirs rejected
+    monkeypatch.setenv("OMNIMESH_PRESETS_DIR", "   ")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "h"))
+    assert resolve_user_presets_dir("config") == tmp_path / "h" / ".omnimesh" / "presets" / "config"
+    for bad_sub in ("", "   ", "..", "../escape", "a/b", "a\\b", "C:sub"):
+        with pytest.raises(ValueError, match="Invalid presets subdirectory"):
+            resolve_user_presets_dir(bad_sub)

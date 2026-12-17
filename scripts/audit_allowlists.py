@@ -21,12 +21,6 @@ LOG_ONLY_EXCEPT_ALLOWLIST: dict[str, dict[str, tuple[int, str]]] = {
     "core/io_utils.py": {
         "_cleanup_temp_file": (1, "teardown: best-effort leftover temp file cleanup in atomic write rollback"),
     },
-    "core/lod_presets.py": {
-        "LODPresetManager._load_user_preset_entry": (
-            1,
-            "optional-parse: tolerant loading of user-supplied LOD preset JSON files",
-        ),
-    },
     "core/msfs/project_scanner.py": {
         "parse_model_options": (1, "optional-parse: tolerant reading of optional [model.options] section"),
         "parse_model_cfg": (1, "optional-parse: tolerant reading of external MSFS model.cfg"),

@@ -314,3 +314,57 @@ def test_gltf_export_per_object_rollback_resilience(tmp_path) -> None:
     assert "StructRNA removed" in warnings[0]
     assert healthy_obj.location == pytest.approx((200.0, 0.0, 0.0))
     assert healthy_obj.scale == pytest.approx((1.0, 1.0, 1.0))
+
+
+def test_core_exports_and_exception_hierarchy() -> None:
+    import core
+    import core.exceptions as exc_mod
+
+    assert set(core.__all__) == set(exc_mod.__all__)
+    for sym in exc_mod.__all__:
+        cls = getattr(exc_mod, sym)
+        assert getattr(core, sym) is cls
+        assert issubclass(cls, exc_mod.OmniMeshError)
+    assert issubclass(exc_mod.DependencyInjectionError, ValueError)
+
+
+@pytest.mark.parametrize("bad_val", [float("nan"), float("inf"), -float("inf"), True, False, "1.0"])
+def test_units_strict_finite_and_sequence_validation(bad_val: object) -> None:
+    with pytest.raises(ValueError):
+        is_non_meter_scene(bad_val)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        bu_to_meters(bad_val, 1.0)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        meters_to_bu(bad_val, 1.0)  # type: ignore[arg-type]
+
+    for bad_scale in (0.0, -0.5, float("nan"), float("inf"), True):
+        with pytest.raises(ValueError):
+            is_non_meter_scene(bad_scale)
+
+    for bad_seq in ("123", b"123", (1.0, 2.0, 3.0, 4.0), (1.0, float("nan"), 0.0), (True, 1.0, 1.0)):
+        with pytest.raises(ValueError):
+            vec_bu_to_meters(bad_seq, 0.01)  # type: ignore[arg-type]
+        with pytest.raises(ValueError):
+            vec_meters_to_bu(bad_seq, 0.01)  # type: ignore[arg-type]
+
+    class _RemovedScene:
+        @property
+        def unit_settings(self):
+            raise ReferenceError("Scene removed")
+
+    assert get_scene_unit_scale(_RemovedScene()) == 1.0  # type: ignore[arg-type]
+
+    class _RemovedParent:
+        @property
+        def matrix_world(self):
+            raise ReferenceError("Object removed")
+
+        @property
+        def scale(self):
+            raise ReferenceError("Object removed")
+
+    assert get_parent_world_scale(_RemovedParent()) == (1.0, 1.0, 1.0)  # type: ignore[arg-type]
+    nan_parent = SimpleNamespace(matrix_world=None, scale=(float("nan"), True, 2.0))
+    assert get_parent_world_scale(nan_parent) == (1.0, 1.0, 1.0)  # type: ignore[arg-type]
+    short_parent = SimpleNamespace(matrix_world=None, scale=(2.0, 3.0))
+    assert get_parent_world_scale(short_parent) == (1.0, 1.0, 1.0)  # type: ignore[arg-type]

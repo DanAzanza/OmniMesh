@@ -287,3 +287,76 @@ def test_asset_enum_items_formatting(monkeypatch: pytest.MonkeyPatch):
     assert item_map["Wasm_Aircraft"][0] == "Wasm_Aircraft [Base / Exterior]"
     assert item_map["Wasm_Aircraft_Interior"][0] == "Wasm_Aircraft_Interior [Cockpit / Interior]"
     assert item_map["Wasm_Aircraft_Floats"][0] == "Wasm_Aircraft_Floats [Variant: Floats]"
+
+
+def test_engine_import_presets_validation_lifecycle_and_confinement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Validates non-string names, null booleans, symlink/corrupt isolation, lifecycle, and empty fallback."""
+    import os
+    from core.engine_import_presets import duplicate_engine_import_preset
+
+    assert EngineImportPresetManager.validate_preset_schema(None) is None
+    assert EngineImportPresetManager.validate_preset_schema({"name": None}) is None
+    assert EngineImportPresetManager.validate_preset_schema({"name": 123}) is None
+
+    null_flags = EngineImportPresetManager.validate_preset_schema(
+        {
+            "name": "GenericProj",
+            "engine": "GENERIC",
+            "model_target": "UNKNOWN_TARGET",
+            "import_geometry": None,
+            "import_spatial": None,
+            "deduplicate_materials": None,
+        }
+    )
+    assert null_flags is not None
+    assert null_flags["engine"] == "GENERIC"
+    assert null_flags["model_target"] == "EXTERIOR_ONLY"
+    assert null_flags["import_geometry"] is True
+    assert null_flags["import_spatial"] is True
+    assert null_flags["deduplicate_materials"] is True
+
+    user_dir = tmp_path / "user"
+    outside_dir = tmp_path / "outside"
+    user_dir.mkdir()
+    outside_dir.mkdir()
+    (user_dir / "corrupt.json").write_text("{not-json", encoding="utf-8")
+    outside_file = outside_dir / "escape.json"
+    outside_file.write_text('{"name": "EscapedImport", "engine": "MSFS_2024"}', encoding="utf-8")
+    try:
+        os.symlink(outside_file, user_dir / "escaped.json")
+    except (OSError, NotImplementedError):
+        pass
+
+    monkeypatch.setattr(EngineImportPresetManager, "get_user_dir", classmethod(lambda cls: user_dir))
+    presets = EngineImportPresetManager.load_presets(force_reload=True)
+    assert "escaped" not in presets and "corrupt" not in presets
+
+    with pytest.raises(PermissionError):
+        save_engine_import_preset({"name": "Overwrite"}, custom_id=DEFAULT_ENGINE_IMPORT_PRESET_ID)
+    assert delete_engine_import_preset(DEFAULT_ENGINE_IMPORT_PRESET_ID) is False
+    with pytest.raises(PermissionError):
+        EngineImportPresetManager.rename_custom_preset(DEFAULT_ENGINE_IMPORT_PRESET_ID, "Hacked")
+
+    dup_id = duplicate_engine_import_preset(DEFAULT_ENGINE_IMPORT_PRESET_ID, "Dup Import")
+    new_id = EngineImportPresetManager.create_new_preset("Scratch Import", template_id="minimal")
+    ren_id = EngineImportPresetManager.rename_custom_preset(new_id, "Renamed Import")
+    assert EngineImportPresetManager.get_preset(ren_id)["name"] == "Renamed Import"
+    assert delete_engine_import_preset(dup_id) is True
+    assert delete_engine_import_preset(ren_id) is True
+
+    # Empty-registry fallback yields full schema keys & cache snapshot isolation
+    p_copy = get_engine_import_preset(DEFAULT_ENGINE_IMPORT_PRESET_ID)
+    p_copy["name"] = "MUTATED"
+    assert get_engine_import_preset(DEFAULT_ENGINE_IMPORT_PRESET_ID)["name"] != "MUTATED"
+
+    empty_b = tmp_path / "empty_b"
+    empty_u = tmp_path / "empty_u"
+    empty_b.mkdir()
+    empty_u.mkdir()
+    monkeypatch.setattr(EngineImportPresetManager, "get_builtin_dir", classmethod(lambda cls: empty_b))
+    monkeypatch.setattr(EngineImportPresetManager, "get_user_dir", classmethod(lambda cls: empty_u))
+    EngineImportPresetManager.load_presets(force_reload=True)
+    fb = get_engine_import_preset("missing")
+    assert fb["engine"] == "MSFS_2024" and fb["model_target"] == "EXTERIOR_ONLY" and fb["import_geometry"] is True

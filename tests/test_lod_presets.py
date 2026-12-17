@@ -524,3 +524,83 @@ def test_lod_presets_security_traversal_and_malformed_json_boundaries(
     assert saved_calls == []
     LODPresetManager.set_last_active_preset("  standard_4tier  ")
     assert saved_calls == [("last_lod_preset", "standard_4tier")]
+
+
+def test_lod_presets_symlink_confinement_tris_parsing_and_hijack_protection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Enforces symlink confinement on load/save/delete, safe _parse_positive_tris, and non-override hijack guard."""
+    import json
+    import os
+    from core.lod_presets import _parse_positive_tris
+
+    for bad_tris in ("+-5", "--5", "²", "0", "-10", float("inf"), float("nan"), True, None):
+        assert _parse_positive_tris(bad_tris) is None
+    assert _parse_positive_tris("250") == 250
+    assert _parse_positive_tris(42.9) == 42
+
+    assert LODPresetManager.validate_preset_schema({"name": None, "tiers": [{"screen_size_pct": 100.0}]}) is None
+    val_null = LODPresetManager.validate_preset_schema(
+        {
+            "name": "NullFlags",
+            "preserve_slot_indexing": None,
+            "tiers": [{"name": None, "screen_size_pct": 100.0, "target_tris_pct": 100.0}],
+            "culling": {"occlusion_enabled": None},
+        }
+    )
+    assert val_null is not None
+    assert val_null["preserve_slot_indexing"] is True
+    assert val_null["tiers"][0]["name"] == "LOD0"
+    assert val_null["culling"]["occlusion_enabled"] is True
+
+    user_dir = tmp_path / "user"
+    outside_dir = tmp_path / "outside"
+    user_dir.mkdir()
+    outside_dir.mkdir()
+
+    # Non-override user file using built-in stem must NOT overwrite factory built-in
+    (user_dir / "standard_4tier.json").write_text(
+        json.dumps(
+            {
+                "name": "User Attempted Hijack",
+                "tiers": [{"name": "LOD0", "screen_size_pct": 100.0, "target_tris_pct": 100.0}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    outside_file = outside_dir / "outside.json"
+    outside_file.write_text(
+        json.dumps(
+            {"name": "Escaped", "tiers": [{"name": "LOD0", "screen_size_pct": 100.0, "target_tris_pct": 100.0}]}
+        ),
+        encoding="utf-8",
+    )
+    real_custom = user_dir / "victim.json"
+    real_custom.write_text(
+        json.dumps({"name": "Victim", "tiers": [{"name": "LOD0", "screen_size_pct": 100.0, "target_tris_pct": 100.0}]}),
+        encoding="utf-8",
+    )
+    try:
+        os.symlink(outside_file, user_dir / "ext_link.json")
+        os.symlink(real_custom, user_dir / "intra_link.json")
+        has_symlink = True
+    except (OSError, NotImplementedError):
+        has_symlink = False
+
+    monkeypatch.setattr(LODPresetManager, "get_user_dir", classmethod(lambda cls: user_dir))
+    loaded = LODPresetManager.load_presets(force_reload=True)
+    assert loaded["standard_4tier"]["_is_builtin"] is True
+    assert "user_standard_4tier" in loaded and loaded["user_standard_4tier"]["_is_builtin"] is False
+    if has_symlink:
+        assert "ext_link" not in loaded
+        assert "intra_link" not in loaded
+        assert LODPresetManager.delete_custom_preset("intra_link") is False
+        assert real_custom.exists()
+        with pytest.raises(ValueError, match="symlink"):
+            LODPresetManager.save_custom_preset(
+                {
+                    "name": "OverwriteLink",
+                    "tiers": [{"name": "LOD0", "screen_size_pct": 100.0, "target_tris_pct": 100.0}],
+                },
+                custom_id="ext_link",
+            )

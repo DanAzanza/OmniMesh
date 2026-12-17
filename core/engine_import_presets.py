@@ -6,9 +6,9 @@ Manages decoupled JSON-based templates for importing full game/simulation engine
 
 from __future__ import annotations
 
-import logging
+import copy
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, Optional
+from typing import TYPE_CHECKING, Any, ClassVar
 
 if TYPE_CHECKING:
     import bpy
@@ -20,8 +20,6 @@ else:
 
 from .io_utils import resolve_user_presets_dir
 from .pbr_presets import BasePresetManager
-
-logger = logging.getLogger(__name__)
 
 DEFAULT_ENGINE_IMPORT_PRESET_ID = "msfs_2024_aircraft"
 
@@ -44,39 +42,37 @@ class EngineImportPresetManager(BasePresetManager):
         return resolve_user_presets_dir("engine_import", bpy_mod=bpy)
 
     @classmethod
-    def validate_preset_schema(cls, data: object) -> Optional[dict[str, Any]]:
+    def validate_preset_schema(cls, data: object) -> dict[str, Any] | None:
         """Validates engine import preset dictionary structure against schema rules."""
         if not isinstance(data, dict):
             return None
 
-        name = str(data.get("name", "")).strip()
+        name = cls._coerce_strict_str(data.get("name"))
         if not name:
             return None
 
-        engine = str(data.get("engine", "MSFS_2024")).strip().upper()
+        engine = (cls._coerce_strict_str(data.get("engine")) or "MSFS_2024").upper()
         if engine not in {"MSFS_2024", "GENERIC"}:
             return None
 
-        model_target = str(data.get("model_target", "EXTERIOR_ONLY")).strip().upper()
+        model_target = (cls._coerce_strict_str(data.get("model_target")) or "EXTERIOR_ONLY").upper()
         if model_target not in {"EXTERIOR_ONLY", "INTERIOR_ONLY", "BOTH_SEPARATE"}:
             model_target = "EXTERIOR_ONLY"
 
-        validated: dict[str, Any] = {
+        return {
             "$schema": cls.SCHEMA_TYPE,
             "name": name,
             "engine": engine,
-            "import_geometry": bool(data.get("import_geometry", True)),
-            "import_spatial": bool(data.get("import_spatial", True)),
-            "import_lights": bool(data.get("import_lights", True)),
-            "import_cameras": bool(data.get("import_cameras", True)),
+            "import_geometry": cls._coerce_strict_bool(data.get("import_geometry"), True),
+            "import_spatial": cls._coerce_strict_bool(data.get("import_spatial"), True),
+            "import_lights": cls._coerce_strict_bool(data.get("import_lights"), True),
+            "import_cameras": cls._coerce_strict_bool(data.get("import_cameras"), True),
             "model_target": model_target,
-            "use_lod0_suffix": bool(data.get("use_lod0_suffix", True)),
-            "auto_assign_screen_pct": bool(data.get("auto_assign_screen_pct", True)),
-            "deduplicate_materials": bool(data.get("deduplicate_materials", True)),
-            "reuse_master_rig": bool(data.get("reuse_master_rig", True)),
+            "use_lod0_suffix": cls._coerce_strict_bool(data.get("use_lod0_suffix"), True),
+            "auto_assign_screen_pct": cls._coerce_strict_bool(data.get("auto_assign_screen_pct"), True),
+            "deduplicate_materials": cls._coerce_strict_bool(data.get("deduplicate_materials"), True),
+            "reuse_master_rig": cls._coerce_strict_bool(data.get("reuse_master_rig"), True),
         }
-
-        return validated
 
     @classmethod
     def _get_minimal_starter(cls, clean_name: str) -> dict[str, Any]:
@@ -98,14 +94,15 @@ class EngineImportPresetManager(BasePresetManager):
 
     @classmethod
     def get_preset(cls, preset_id: str) -> dict[str, Any]:
-        """Retrieves preset by ID with safe fallback and preset_id injected."""
+        """Retrieves preset defensive copy by ID with safe fallback and preset_id injected."""
         presets = cls.load_presets()
         target_id = preset_id
         if target_id not in presets:
             target_id = cls.DEFAULT_PRESET_ID
         if target_id not in presets and presets:
             target_id = next(iter(presets.keys()))
-        data = dict(presets.get(target_id, {"name": "Fallback Preset"}))
+        base = presets.get(target_id)
+        data = copy.deepcopy(base) if base is not None else cls._get_minimal_starter("Fallback Preset")
         data["preset_id"] = target_id
         return data
 
@@ -115,12 +112,12 @@ def get_engine_import_preset(preset_id: str) -> dict[str, Any]:
     return EngineImportPresetManager.get_preset(preset_id)
 
 
-def save_engine_import_preset(preset_data: dict[str, Any], custom_id: Optional[str] = None) -> str:
+def save_engine_import_preset(preset_data: dict[str, Any], custom_id: str | None = None) -> str:
     """Saves custom engine import preset to user presets directory."""
     return EngineImportPresetManager.save_custom_preset(preset_data, custom_id=custom_id)
 
 
-def duplicate_engine_import_preset(source_id: str, new_name: Optional[str] = None) -> str:
+def duplicate_engine_import_preset(source_id: str, new_name: str | None = None) -> str:
     """Duplicates an engine import preset into a user custom preset."""
     return EngineImportPresetManager.duplicate_preset(source_id, new_name=new_name or "")
 
@@ -135,7 +132,7 @@ def list_engine_import_presets() -> list[dict[str, Any]]:
     presets = EngineImportPresetManager.load_presets(force_reload=True)
     items: list[dict[str, Any]] = []
     for pid, pdata in presets.items():
-        entry = dict(pdata)
+        entry = copy.deepcopy(pdata)
         entry["preset_id"] = pid
         items.append(entry)
     return items

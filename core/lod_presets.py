@@ -10,6 +10,7 @@ import json
 import logging
 import math
 from pathlib import Path
+import time
 from typing import TYPE_CHECKING, Any, ClassVar
 
 if TYPE_CHECKING:
@@ -41,6 +42,31 @@ _TRANSIENT_SCHEMA_KEYS: tuple[str, ...] = (
 )
 
 
+def _coerce_strict_bool(raw: object, default: bool) -> bool:
+    """Returns ``raw`` if boolean, else ``default`` (preventing JSON null from flipping True->False)."""
+    return raw if isinstance(raw, bool) else default
+
+
+def _parse_optional_clamped_float(
+    raw: object,
+    low: float,
+    high: float,
+    *,
+    decimals: int | None = None,
+) -> float | None:
+    """Parses a finite numeric float in [low, high], returning None if invalid or non-finite."""
+    if isinstance(raw, bool) or raw is None or not isinstance(raw, (int, float, str)):
+        return None
+    try:
+        val = float(raw)
+    except ValueError:
+        return None
+    if not math.isfinite(val):
+        return None
+    clamped = max(low, min(high, val))
+    return round(clamped, decimals) if decimals is not None else clamped
+
+
 def _coerce_clamped_float(
     raw: object,
     default: float,
@@ -49,17 +75,9 @@ def _coerce_clamped_float(
     *,
     decimals: int | None = None,
 ) -> float:
-    """Parses a finite numeric float, rejecting bool/None/NaN/Inf, and clamps to [low, high]."""
-    if isinstance(raw, bool) or raw is None or not isinstance(raw, (int, float, str)):
-        return default
-    try:
-        val = float(raw)
-    except ValueError:
-        return default
-    if not math.isfinite(val):
-        return default
-    clamped = max(low, min(high, val))
-    return round(clamped, decimals) if decimals is not None else clamped
+    """Parses a finite float clamped to [low, high] with fallback to ``default``."""
+    parsed = _parse_optional_clamped_float(raw, low, high, decimals=decimals)
+    return parsed if parsed is not None else default
 
 
 def _coerce_clamped_int(raw: object, default: int, low: int, high: int) -> int:
@@ -75,42 +93,30 @@ def _coerce_clamped_int(raw: object, default: int, low: int, high: int) -> int:
     return max(low, min(high, int(val)))
 
 
-def _parse_required_clamped_float(raw: object, low: float, high: float, decimals: int) -> float | None:
-    """Parses a required finite numeric float without default fallback, returning None if malformed."""
+def _parse_positive_tris(raw: object) -> int | None:
+    """Parses a positive integer triangle budget safely, returning None when invalid."""
     if isinstance(raw, bool) or raw is None or not isinstance(raw, (int, float, str)):
         return None
     try:
-        val = float(raw)
+        val = float(raw.strip()) if isinstance(raw, str) else float(raw)
     except ValueError:
         return None
-    if not math.isfinite(val):
+    if not math.isfinite(val) or val < 1.0:
         return None
-    return round(max(low, min(high, val)), decimals)
-
-
-def _parse_positive_tris(raw: object) -> int | None:
-    """Parses a positive integer triangle budget, returning None when invalid."""
-    if isinstance(raw, bool) or raw is None:
-        return None
-    if isinstance(raw, (int, float)):
-        return max(1, int(raw)) if math.isfinite(float(raw)) else None
-    if isinstance(raw, str):
-        stripped = raw.strip()
-        if stripped.lstrip("+-").isdigit():
-            return max(1, int(stripped))
-    return None
+    return int(val)
 
 
 def _validate_tier_entry(raw_tier: object, idx: int, budget_mode: str) -> dict[str, Any] | None:
     """Validates and normalizes a single LOD tier dictionary entry."""
     if not isinstance(raw_tier, dict):
         return None
-    tier_name = str(raw_tier.get("name", f"LOD{idx}")).strip() or f"LOD{idx}"
+    raw_name = raw_tier.get("name")
+    tier_name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else f"LOD{idx}"
     default_pct = 100.0 if idx == 0 else 50.0
     raw_screen = raw_tier["screen_size_pct"] if "screen_size_pct" in raw_tier else default_pct
     raw_tris_pct = raw_tier["target_tris_pct"] if "target_tris_pct" in raw_tier else default_pct
-    screen_pct = _parse_required_clamped_float(raw_screen, 0.01, 100.0, 2)
-    tris_pct = _parse_required_clamped_float(raw_tris_pct, 0.001, 100.0, 4)
+    screen_pct = _parse_optional_clamped_float(raw_screen, 0.01, 100.0, decimals=2)
+    tris_pct = _parse_optional_clamped_float(raw_tris_pct, 0.001, 100.0, decimals=4)
     if screen_pct is None or tris_pct is None:
         return None
 
@@ -124,8 +130,7 @@ def _validate_tier_entry(raw_tier: object, idx: int, budget_mode: str) -> dict[s
         if parsed_tris is not None:
             tier_dict["target_tris"] = parsed_tris
         else:
-            raw_tris = raw_tier.get("target_tris")
-            logger.warning("Ignoring invalid target_tris=%r on tier '%s'", raw_tris, tier_name)
+            logger.warning("Ignoring invalid target_tris=%r on tier '%s'", raw_tier.get("target_tris"), tier_name)
             if budget_mode == "ABSOLUTE":
                 tier_dict["target_tris"] = 1000
     return tier_dict
@@ -137,13 +142,13 @@ def _validate_chunking_block(raw_chunk: object) -> dict[str, Any]:
     part_mode = cfg.get("partitioning_mode", "UNIFORM_GRID")
     valid_part = part_mode if part_mode in {"UNIFORM_GRID", "ADAPTIVE_CLUSTERING"} else "UNIFORM_GRID"
     return {
-        "enabled": bool(cfg.get("enabled", False)),
+        "enabled": _coerce_strict_bool(cfg.get("enabled"), False),
         "cell_size": _coerce_clamped_float(cfg.get("cell_size"), 32.0, 1.0, 100000.0),
-        "split_z": bool(cfg.get("split_z", False)),
+        "split_z": _coerce_strict_bool(cfg.get("split_z"), False),
         "cell_size_z": _coerce_clamped_float(cfg.get("cell_size_z"), 32.0, 1.0, 100000.0),
         "partitioning_mode": valid_part,
         "adaptive_target_polys": _coerce_clamped_int(cfg.get("adaptive_target_polys"), 50000, 1000, 50000000),
-        "enable_hlod": bool(cfg.get("enable_hlod", True)),
+        "enable_hlod": _coerce_strict_bool(cfg.get("enable_hlod"), True),
         "hlod_start_tier": _coerce_clamped_int(cfg.get("hlod_start_tier"), 2, 1, 6),
     }
 
@@ -151,18 +156,17 @@ def _validate_chunking_block(raw_chunk: object) -> dict[str, Any]:
 def _validate_impostor_block(raw_imp: object) -> dict[str, Any]:
     """Validates optional billboard/octahedral impostor configuration block."""
     cfg = raw_imp if isinstance(raw_imp, dict) else {}
-    raw_mode = str(cfg.get("mode", "ORTHO_3_AXES"))
+    raw_mode = cfg.get("mode") if isinstance(cfg.get("mode"), str) else "ORTHO_3_AXES"
     valid_mode = raw_mode if raw_mode in {"ORTHO_3_AXES", "OCTAHEDRAL_HEMI", "OCTAHEDRAL_SPHERE"} else "ORTHO_3_AXES"
-    raw_under = cfg.get("render_underside")
-    render_underside = bool(raw_under) if raw_under is not None else (valid_mode == "OCTAHEDRAL_SPHERE")
+    render_underside = _coerce_strict_bool(cfg.get("render_underside"), valid_mode == "OCTAHEDRAL_SPHERE")
     raw_res = str(cfg.get("resolution", "2048"))
     return {
-        "enabled": bool(cfg.get("enabled", False)),
+        "enabled": _coerce_strict_bool(cfg.get("enabled"), False),
         "mode": valid_mode,
         "render_underside": render_underside,
         "grid_size": _coerce_clamped_int(cfg.get("grid_size"), 8, 4, 32),
         "resolution": raw_res if raw_res in {"512", "1024", "2048", "4096"} else "2048",
-        "replace_last_lod": bool(cfg.get("replace_last_lod", True)),
+        "replace_last_lod": _coerce_strict_bool(cfg.get("replace_last_lod"), True),
         "screen_size_pct": _coerce_clamped_float(cfg.get("screen_size_pct"), 1.5, 0.01, 50.0),
     }
 
@@ -171,11 +175,11 @@ def _validate_culling_block(raw_cull: object) -> dict[str, Any]:
     """Validates optional interior occlusion and slender feature culling settings."""
     cfg = raw_cull if isinstance(raw_cull, dict) else {}
     return {
-        "occlusion_enabled": bool(cfg.get("occlusion_enabled", True)),
+        "occlusion_enabled": _coerce_strict_bool(cfg.get("occlusion_enabled"), True),
         "occlusion_lod_start": _coerce_clamped_int(cfg.get("occlusion_lod_start"), 1, 1, 6),
         "occlusion_ray_density": _coerce_clamped_int(cfg.get("occlusion_ray_density"), 16, 4, 64),
-        "occlusion_evaluate_alpha": bool(cfg.get("occlusion_evaluate_alpha", True)),
-        "slender_enabled": bool(cfg.get("slender_enabled", True)),
+        "occlusion_evaluate_alpha": _coerce_strict_bool(cfg.get("occlusion_evaluate_alpha"), True),
+        "slender_enabled": _coerce_strict_bool(cfg.get("slender_enabled"), True),
     }
 
 
@@ -183,8 +187,8 @@ def _validate_pinning_block(raw_pin: object) -> dict[str, Any]:
     """Validates UV seam and material border pinning options."""
     cfg = raw_pin if isinstance(raw_pin, dict) else {}
     return {
-        "pin_uv_seams": bool(cfg.get("pin_uv_seams", True)),
-        "pin_material_borders": bool(cfg.get("pin_material_borders", True)),
+        "pin_uv_seams": _coerce_strict_bool(cfg.get("pin_uv_seams"), True),
+        "pin_material_borders": _coerce_strict_bool(cfg.get("pin_material_borders"), True),
     }
 
 
@@ -194,9 +198,26 @@ def _validate_rigging_block(raw_rig: object) -> dict[str, Any]:
     raw_max_bones = str(cfg.get("max_bone_influences", "4")).strip()
     return {
         "max_bone_influences": raw_max_bones if raw_max_bones in {"4", "8"} else "4",
-        "enable_bone_pruning": bool(cfg.get("enable_bone_pruning", True)),
-        "purge_shape_keys": bool(cfg.get("purge_shape_keys", True)),
+        "enable_bone_pruning": _coerce_strict_bool(cfg.get("enable_bone_pruning"), True),
+        "purge_shape_keys": _coerce_strict_bool(cfg.get("purge_shape_keys"), True),
     }
+
+
+def _unlink_lod_preset_with_retry(target_path: Path) -> None:
+    """Unlinks a confined LOD preset file with short retry backoff for Windows file locks."""
+    last_exc: OSError | None = None
+    for attempt in range(3):
+        try:
+            target_path.unlink()
+            return
+        except OSError as exc:
+            last_exc = exc
+            if attempt < 2:
+                time.sleep(0.05)
+    raise OmniMeshError(
+        f"Failed deleting LOD preset '{target_path}': {last_exc}. "
+        "Verify file permissions and close any external tool holding the JSON file open."
+    ) from last_exc
 
 
 class LODPresetManager(BasePresetManager):
@@ -222,12 +243,12 @@ class LODPresetManager(BasePresetManager):
         if not isinstance(data, dict):
             return None
 
-        name = str(data.get("name", "")).strip()
+        name = cls._coerce_strict_str(data.get("name"))
         raw_tiers = data.get("tiers", [])
         if not name or not isinstance(raw_tiers, list) or len(raw_tiers) == 0:
             return None
 
-        raw_mode = str(data.get("budget_mode", "PERCENTAGE")).strip().upper()
+        raw_mode = cls._coerce_strict_str(data.get("budget_mode") or "PERCENTAGE").upper()
         budget_mode = raw_mode if raw_mode in {"PERCENTAGE", "ABSOLUTE"} else "PERCENTAGE"
 
         valid_tiers = [
@@ -239,7 +260,7 @@ class LODPresetManager(BasePresetManager):
             return None
         valid_tiers.sort(key=lambda item: float(item["screen_size_pct"]), reverse=True)
 
-        raw_ui_mode = str(data.get("ui_mode", "SIMPLE")).strip().upper()
+        raw_ui_mode = cls._coerce_strict_str(data.get("ui_mode") or "SIMPLE").upper()
         tau_raw = data["tau_sse_pct"] if "tau_sse_pct" in data else data.get("tau_sse")
         validated_tau = _coerce_clamped_float(tau_raw, 0.08, 0.01, 5.0)
 
@@ -249,7 +270,7 @@ class LODPresetManager(BasePresetManager):
 
         validated["schema_type"] = cls.SCHEMA_TYPE
         validated["name"] = name
-        validated["version"] = max(3, _coerce_clamped_int(data.get("version"), 2, 1, 999))
+        validated["version"] = _coerce_clamped_int(data.get("version"), 3, 3, 999)
         validated["budget_mode"] = budget_mode
         validated["tiers"] = valid_tiers
         validated["chunking"] = _validate_chunking_block(data.get("chunking"))
@@ -260,7 +281,7 @@ class LODPresetManager(BasePresetManager):
         validated["tau_sse"] = validated_tau
         validated["tau_sse_pct"] = validated_tau
         validated["cull_screen_size_pct"] = _coerce_clamped_float(data.get("cull_screen_size_pct"), 0.5, 0.01, 10.0)
-        validated["preserve_slot_indexing"] = bool(data.get("preserve_slot_indexing", True))
+        validated["preserve_slot_indexing"] = _coerce_strict_bool(data.get("preserve_slot_indexing"), True)
         validated["ui_mode"] = raw_ui_mode if raw_ui_mode in {"SIMPLE", "ADVANCED"} else "SIMPLE"
         validated["simple_tris_ratio"] = _coerce_clamped_float(
             data.get("simple_tris_ratio"), 0.50, 0.10, 0.95, decimals=4
@@ -284,102 +305,32 @@ class LODPresetManager(BasePresetManager):
         }
 
     @classmethod
-    def _load_user_preset_entry(
-        cls,
-        filepath: Path,
-        builtin_ids: set[str],
-    ) -> tuple[str, dict[str, Any]] | None:
-        """Loads and validates a single user JSON preset file, verifying override ownership."""
-        try:
-            with open(filepath, encoding="utf-8") as fh:
-                raw_data = json.load(fh)
-        except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
-            logger.warning("Skipping corrupt LOD preset '%s': %s", filepath.name, exc)
-            return None
-        if not isinstance(raw_data, dict):
-            return None
-
-        pid = filepath.stem.lower()
-        is_override = bool(raw_data.get("_is_builtin_override")) and pid in builtin_ids
-        validated = cls.validate_preset_schema(raw_data)
-        if validated is None:
-            logger.warning("Skipping invalid LOD preset schema in '%s'", filepath.name)
-            return None
-
-        validated["_is_builtin"] = is_override
-        validated["_filepath"] = str(filepath)
-        if is_override:
-            validated["_has_user_override"] = True
-        return pid, validated
-
-    @classmethod
-    def _load_builtin_presets(cls) -> tuple[dict[str, dict[str, Any]], set[str]]:
-        """Loads and validates shipped factory LOD presets from disk."""
-        loaded: dict[str, dict[str, Any]] = {}
-        builtin_ids: set[str] = set()
-        b_dir = cls.get_builtin_dir()
-        if not b_dir.is_dir():
-            return loaded, builtin_ids
-        for p in sorted(b_dir.glob("*.json")):
-            val = cls._load_preset_entry(p, is_builtin=True)
-            if val is None:
-                continue
-            pid = p.stem.lower()
-            builtin_ids.add(pid)
-            loaded[pid] = val
-        return loaded, builtin_ids
-
-    @classmethod
-    def load_presets(cls, force_reload: bool = False) -> dict[str, dict[str, Any]]:
-        """Loads presets allowing user presets to override or extend shipped factory presets."""
-        with cls._get_category_lock():
-            cache = cls._get_category_cache()
-            if cls._is_category_initialized() and not force_reload:
-                return cache
-
-            loaded, builtin_ids = cls._load_builtin_presets()
-            u_dir = cls.get_user_dir()
-            user_files = sorted(u_dir.glob("*.json")) if u_dir.is_dir() else ()
-            for p in user_files:
-                entry = cls._load_user_preset_entry(p, builtin_ids)
-                if entry is not None:
-                    loaded[entry[0]] = entry[1]
-
-            cache.clear()
-            cache.update(loaded)
-            cls._mark_category_initialized()
-            return cache
-
-    @classmethod
     def save_custom_preset(cls, preset_data: dict[str, Any], custom_id: str | None = None) -> str:
-        """Atomically saves a preset to user directory, stamping override metadata for built-in IDs."""
+        """Atomically saves a preset to user directory with confinement and override metadata."""
         validated = cls.validate_preset_schema(preset_data)
         if not validated:
             raise ValueError("Invalid preset schema.")
 
-        pid = cls.sanitize_id(custom_id or validated["name"])
-        if pid in cls.get_builtin_preset_ids():
-            validated["_is_builtin_override"] = True
+        with cls._get_category_lock():
+            pid = cls.sanitize_id(custom_id or validated["name"])
+            if pid in cls.get_builtin_preset_ids():
+                validated["_is_builtin_override"] = True
 
-        target_dir = cls.get_user_dir().resolve()
-        target_path = (target_dir / f"{pid}.json").resolve()
-        if target_path.parent != target_dir:
-            raise ValueError(f"Unsafe LOD preset ID '{pid}' escapes user directory.")
-
-        atomic_write_text(
-            target_path,
-            json.dumps(validated, indent=2),
-            prefix="om_lod_",
-            retry_delays=(0.05, 0.1, 0.2, 0.4, 0.8),
-        )
-
-        cls.load_presets(force_reload=True)
-        return pid
+            user_dir = cls.get_user_dir()
+            target_path = cls._ensure_confined_path(user_dir / f"{pid}.json", user_dir)
+            atomic_write_text(
+                target_path,
+                json.dumps(validated, indent=2),
+                prefix="om_lod_",
+                retry_delays=(0.05, 0.1, 0.2, 0.4, 0.8),
+            )
+            cls.load_presets(force_reload=True)
+            return pid
 
     @classmethod
     def delete_custom_preset(cls, preset_id: str) -> bool:
         """Deletes a custom user preset or resets an overridden built-in preset to factory default."""
-        raw_id = preset_id.strip() if preset_id else ""
+        raw_id = preset_id.strip() if isinstance(preset_id, str) else ""
         if not raw_id:
             return False
         pid = cls.sanitize_id(raw_id)
@@ -387,19 +338,15 @@ class LODPresetManager(BasePresetManager):
             logger.warning("Rejected unsafe or non-canonical LOD preset ID for deletion: %r", preset_id)
             return False
 
-        user_dir = cls.get_user_dir().resolve()
-        target_path = (user_dir / f"{pid}.json").resolve()
-        if target_path.parent != user_dir or not target_path.is_file():
-            return False
-        try:
-            target_path.unlink()
+        with cls._get_category_lock():
+            user_dir = cls.get_user_dir()
+            raw_target = user_dir / f"{pid}.json"
+            if raw_target.is_symlink() or not raw_target.is_file():
+                return False
+            target_path = cls._ensure_confined_path(raw_target, user_dir)
+            _unlink_lod_preset_with_retry(target_path)
             cls.load_presets(force_reload=True)
             return True
-        except OSError as exc:
-            raise OmniMeshError(
-                f"Failed deleting LOD preset '{target_path}': {exc}. "
-                "Verify file permissions and close any external tool holding the JSON file open."
-            ) from exc
 
     @classmethod
     def get_last_active_preset(cls, preset_type: str = "") -> str:

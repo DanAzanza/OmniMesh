@@ -1,20 +1,20 @@
 """
 Unified Headless Fallback & Blender 5.0+ / 5.2 LTS Compatibility Layer for OmniMesh.
 Consolidates headless mathematical primitives (Vector, safe_invert_matrix),
-Blender 5.2+ Slotted/Layered Action F-Curve access, and EEVEE Next material helpers.
+Blender 5.2+ Slotted/Layered Action F-Curve re-exports, and RNA compatibility helpers.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator, Sequence, Sized
+from collections.abc import Callable, Iterable, Sequence, Sized
 import logging
 import math
-import os
 from typing import TYPE_CHECKING, Protocol, TypeVar, cast, runtime_checkable
 
 import numpy as np
 
-from .exceptions import AnimationError, ImportPipelineError, MaterialError, OmniMeshError, TopologyError
+from .action_compat import ensure_action_fcurve, extract_action_fcurves
+from .exceptions import ImportPipelineError, MaterialError, OmniMeshError, TopologyError
 from .lod_protocols import CyclesSettingsProtocol, EeveeSettingsProtocol, LODToolMetaProtocol
 
 if TYPE_CHECKING:
@@ -36,10 +36,15 @@ else:
     except ImportError:
 
         class _VectorFallback(tuple):
-            """Pure Python 3D vector fallback for standalone headless test environments."""
+            """Pure Python 2D-4D vector fallback for standalone headless test environments."""
 
             def __new__(cls, coords: Iterable[float | int]) -> _VectorFallback:
-                return super().__new__(cls, tuple(float(x) for x in coords))
+                vals = tuple(float(x) for x in coords)
+                if not 2 <= len(vals) <= 4:
+                    raise ValueError(f"Vector expects 2 to 4 components, got {len(vals)}")
+                if not all(math.isfinite(v) for v in vals):
+                    raise ValueError(f"Vector components must be finite, got {vals!r}")
+                return super().__new__(cls, vals)
 
             @property
             def x(self) -> float:
@@ -51,29 +56,31 @@ else:
 
             @property
             def z(self) -> float:
-                return float(self[2])
-
-            @property
-            def length(self) -> float:
-                return math.sqrt(self[0] * self[0] + self[1] * self[1] + self[2] * self[2])
+                return float(self[2]) if len(self) >= 3 else 0.0
 
             @property
             def length_squared(self) -> float:
-                return float(self[0] * self[0] + self[1] * self[1] + self[2] * self[2])
+                return float(sum(v * v for v in self))
+
+            @property
+            def length(self) -> float:
+                return math.sqrt(self.length_squared)
 
             def copy(self) -> _VectorFallback:
-                return _VectorFallback((self[0], self[1], self[2]))
+                return _VectorFallback(self)
 
             def normalized(self) -> _VectorFallback:
                 l_val = self.length
-                if l_val < 1e-9:
-                    return _VectorFallback((0.0, 0.0, 0.0))
-                return _VectorFallback((self[0] / l_val, self[1] / l_val, self[2] / l_val))
+                if not math.isfinite(l_val) or l_val < 1e-9:
+                    return _VectorFallback((0.0,) * len(self))
+                return _VectorFallback(v / l_val for v in self)
 
             def dot(self, other: Sequence[float]) -> float:
-                return float(self[0] * other[0] + self[1] * other[1] + self[2] * other[2])
+                return float(sum(a * b for a, b in zip(self, other, strict=True)))
 
             def cross(self, other: Sequence[float]) -> _VectorFallback:
+                if len(self) != 3 or len(other) != 3:
+                    raise ValueError("cross() requires 3D vectors")
                 return _VectorFallback(
                     (
                         self[1] * other[2] - self[2] * other[1],
@@ -83,24 +90,24 @@ else:
                 )
 
             def __neg__(self) -> _VectorFallback:
-                return _VectorFallback((-self[0], -self[1], -self[2]))
+                return _VectorFallback(-v for v in self)
 
             def __add__(self, other: Sequence[float]) -> _VectorFallback:
-                return _VectorFallback((self[0] + other[0], self[1] + other[1], self[2] + other[2]))
+                return _VectorFallback(a + b for a, b in zip(self, other, strict=True))
 
             def __sub__(self, other: Sequence[float]) -> _VectorFallback:
-                return _VectorFallback((self[0] - other[0], self[1] - other[1], self[2] - other[2]))
+                return _VectorFallback(a - b for a, b in zip(self, other, strict=True))
 
             def __mul__(self, scalar: float | int) -> _VectorFallback:
                 s = float(scalar)
-                return _VectorFallback((self[0] * s, self[1] * s, self[2] * s))
+                return _VectorFallback(v * s for v in self)
 
             def __rmul__(self, scalar: float | int) -> _VectorFallback:
                 return self.__mul__(scalar)
 
             def __truediv__(self, scalar: float | int) -> _VectorFallback:
                 s = float(scalar)
-                return _VectorFallback((self[0] / s, self[1] / s, self[2] / s))
+                return _VectorFallback(v / s for v in self)
 
         Vector = _VectorFallback
 
@@ -137,70 +144,6 @@ class _HasCopy(Protocol):
 @runtime_checkable
 class _HasArr(Protocol):
     arr: np.ndarray
-
-
-class _FCurveCollectionProto(Protocol):
-    def new(self, data_path: str = ..., index: int = ...) -> bpy.types.FCurve: ...
-    def __iter__(self) -> Iterator[bpy.types.FCurve]: ...
-
-
-class _SlotCollectionProto(Protocol):
-    def new(self, *args: object, **kwargs: object) -> object: ...
-    def __bool__(self) -> bool: ...
-    def __getitem__(self, idx: int) -> object: ...
-
-
-class _LayerCollectionProto(Protocol):
-    def new(self, *, name: str = ...) -> object: ...
-    def __bool__(self) -> bool: ...
-    def __getitem__(self, idx: int) -> object: ...
-    def __iter__(self) -> Iterator[object]: ...
-
-
-class _StripCollectionProto(Protocol):
-    def new(self, *, type: str = ...) -> object: ...
-    def __bool__(self) -> bool: ...
-    def __getitem__(self, idx: int) -> object: ...
-
-
-class _ChannelbagCollectionProto(Protocol):
-    def new(self, *args: object, **kwargs: object) -> object: ...
-    def __iter__(self) -> Iterator[object]: ...
-
-
-@runtime_checkable
-class _HasLegacyFCurves(Protocol):
-    fcurves: _FCurveCollectionProto
-
-
-@runtime_checkable
-class _HasActionLayers(Protocol):
-    layers: _LayerCollectionProto
-
-
-@runtime_checkable
-class _HasActionSlots(Protocol):
-    slots: _SlotCollectionProto
-
-
-@runtime_checkable
-class _HasActionLayerStrips(Protocol):
-    strips: _StripCollectionProto
-
-
-@runtime_checkable
-class _HasStripChannelbags(Protocol):
-    channelbags: _ChannelbagCollectionProto
-
-
-@runtime_checkable
-class _HasChannelbagForSlot(Protocol):
-    def channelbag_for_slot(self, slot: object) -> object: ...
-
-
-@runtime_checkable
-class _HasChannelbagMethod(Protocol):
-    def channelbag(self, slot: object, ensure: bool = False) -> object: ...
 
 
 class _ColorspaceSettingsProto(Protocol):
@@ -255,10 +198,6 @@ class _RemovableDatablockCollectionProto(Protocol):
     def remove(self, datablock: object, **kwargs: object) -> None: ...
 
 
-class _HasSlotProto(Protocol):
-    slot: object
-
-
 class _HasDefaultValueProto(Protocol):
     default_value: object
 
@@ -268,17 +207,18 @@ class _UsersProto(Protocol):
 
 
 def _matrix_fallback(mat: M, identity_fallback: bool) -> M:
-    """Returns an identity matrix matching ``mat`` type or a safe copy on failure."""
+    """Returns an identity matrix matching ``mat`` dimensions/type or a safe copy on failure."""
     if identity_fallback:
         if Matrix is not None and isinstance(mat, Matrix):
-            return cast(M, Matrix.Identity(4))
+            dim = len(mat) if isinstance(mat, Sized) else 4
+            return cast(M, Matrix.Identity(dim))
         if isinstance(mat, _HasArr) and isinstance(mat.arr, np.ndarray):
             ctor = cast("Callable[[np.ndarray], M]", type(mat))
             return ctor(np.eye(mat.arr.shape[0]))
     return cast(M, mat.copy() if isinstance(mat, _HasCopy) else mat)
 
 
-def safe_invert_matrix(mat: M | None, identity_fallback: bool = True) -> M | None:
+def safe_invert_matrix(mat: M | None, *, identity_fallback: bool = True) -> M | None:
     """Safely inverts a transform matrix, guarding against singular or zero-determinant matrices."""
     if mat is None or not isinstance(mat, _HasInverted):
         return mat
@@ -289,7 +229,7 @@ def safe_invert_matrix(mat: M | None, identity_fallback: bool = True) -> M | Non
                 logger.warning("Singular matrix detected in inversion (det=%s). Returning fallback.", det)
                 return _matrix_fallback(mat, identity_fallback)
         return cast(M, mat.inverted())
-    except (ValueError, AttributeError, RuntimeError) as exc:
+    except (ValueError, TypeError, AttributeError, RuntimeError) as exc:
         logger.warning("Matrix inversion failed (%s). Returning fallback.", exc)
         return _matrix_fallback(mat, identity_fallback)
 
@@ -298,180 +238,15 @@ def invert_matrix_or_none(mat: M | None) -> M | None:
     """Inverts ``mat`` or returns ``None`` if ``mat`` is missing or singular."""
     if mat is None or not isinstance(mat, _HasInverted):
         return None
-    if isinstance(mat, _HasDeterminant):
-        det = mat.determinant()
-        if not math.isfinite(det) or abs(det) < 1e-8:
-            logger.debug("Singular matrix detected in inversion (det=%s).", det)
-            return None
     try:
+        if isinstance(mat, _HasDeterminant):
+            det = mat.determinant()
+            if not math.isfinite(det) or abs(det) < 1e-8:
+                logger.debug("Singular matrix detected in inversion (det=%s).", det)
+                return None
         return cast(M, mat.inverted())
-    except (ValueError, AttributeError, RuntimeError) as exc:
+    except (ValueError, TypeError, AttributeError, ZeroDivisionError, RuntimeError) as exc:
         raise OmniMeshError(f"Matrix inversion failed: {exc}. Ensure the transform matrix is valid.") from exc
-
-
-def _collect_strip_fcurves(strip: object) -> list[bpy.types.FCurve]:
-    """Collects all F-Curves from a strip's channelbags using Blender RNA attributes directly."""
-    collected: list[bpy.types.FCurve] = []
-    cbags = cast("_HasStripChannelbags", strip).channelbags
-    for cb in cast("Iterable[object]", cbags):
-        fcs = cast("_HasLegacyFCurves", cb).fcurves
-        collected.extend(cast("Iterable[bpy.types.FCurve]", fcs))
-    return collected
-
-
-def _collect_mock_layered_fcurves(layers: Iterable[object]) -> list[bpy.types.FCurve]:
-    """Collects F-Curves from protocol-compatible headless mock action layers."""
-    collected: list[bpy.types.FCurve] = []
-    for layer in layers:
-        if not isinstance(layer, _HasActionLayerStrips) or not isinstance(layer.strips, Iterable):
-            continue
-        for strip in layer.strips:
-            if not isinstance(strip, _HasStripChannelbags) or not isinstance(strip.channelbags, Iterable):
-                continue
-            for cb in strip.channelbags:
-                if isinstance(cb, _HasLegacyFCurves) and isinstance(cb.fcurves, Iterable):
-                    collected.extend(cast("Iterable[bpy.types.FCurve]", cb.fcurves))
-    return collected
-
-
-def _is_blender_action(obj: object) -> bool:
-    """Returns True when running in Blender and ``obj`` is a live ``bpy.types.Action``."""
-    return bpy is not None and isinstance(obj, bpy.types.Action)
-
-
-def extract_action_fcurves(action: object) -> list[bpy.types.FCurve]:
-    """Extracts all F-Curves from an Action, supporting legacy Actions and Blender 5.0+ Slotted/Layered Actions."""
-    if not action:
-        return []
-    raw_fcurves: list[bpy.types.FCurve] = []
-    if not _is_blender_action(action):
-        if isinstance(action, _HasLegacyFCurves) and isinstance(action.fcurves, Iterable):
-            raw_fcurves.extend(cast("Iterable[bpy.types.FCurve]", action.fcurves))
-
-    if _is_blender_action(action) or (isinstance(action, _HasActionLayers) and isinstance(action.layers, Iterable)):
-        # Blender bpy_struct RNA properties resolve dynamically and fail runtime_checkable attribute checks.
-        try:
-            if _is_blender_action(action):
-                for layer in cast("_HasActionLayers", action).layers:
-                    for strip in cast("Iterable[object]", cast("_HasActionLayerStrips", layer).strips):
-                        raw_fcurves.extend(_collect_strip_fcurves(strip))
-            else:
-                raw_fcurves.extend(_collect_mock_layered_fcurves(cast("_HasActionLayers", action).layers))
-        except (AttributeError, RuntimeError, ReferenceError, TypeError) as exc:
-            raise AnimationError(
-                f"Failed extracting layered F-Curves from Action: {exc}. Verify Action datablock is valid."
-            ) from exc
-
-    seen: set[tuple[str, int]] = set()
-    unique_fcurves: list[bpy.types.FCurve] = []
-    for fc in raw_fcurves:
-        fc_key = (fc.data_path, fc.array_index)
-        if fc_key not in seen:
-            seen.add(fc_key)
-            unique_fcurves.append(fc)
-    return unique_fcurves
-
-
-def _ensure_action_slot_direct(slot_owner: _HasActionSlots, slot_name: str) -> object:
-    """Retrieves or creates the primary ActionSlot on an object known to expose Action.slots."""
-    slots = slot_owner.slots
-    if slots:
-        return slots[0]
-    try:
-        return slots.new(id_type="OBJECT", name=slot_name)
-    except TypeError:
-        try:
-            return slots.new(name=slot_name)
-        except TypeError:
-            return slots.new(slot_name)
-
-
-def _ensure_action_slot(action: object, slot_name: str) -> object:
-    """Retrieves or creates the primary ActionSlot on a Blender 5.0+ Action."""
-    if not isinstance(action, _HasActionSlots):
-        return None
-    return _ensure_action_slot_direct(action, slot_name)
-
-
-def _get_or_create_blender_channelbag(strip: object, slot: object) -> object:
-    """Retrieves or creates a channelbag on a Blender 5.0+ ActionKeyframeStrip."""
-    if isinstance(strip, _HasChannelbagMethod) and slot is not None:
-        return strip.channelbag(slot, ensure=True)
-    if isinstance(strip, _HasChannelbagForSlot) and slot is not None:
-        cb = strip.channelbag_for_slot(slot)
-        if cb:
-            return cb
-    cbags = cast("_HasStripChannelbags", strip).channelbags
-    for existing in cast("Iterable[object]", cbags):
-        try:
-            existing_slot = cast(_HasSlotProto, existing).slot
-        except AttributeError:
-            existing_slot = None
-        if existing_slot == slot or slot is None:
-            return existing
-    if slot is None:
-        return cbags.new()
-    try:
-        return cbags.new(slot)
-    except TypeError:
-        return cbags.new(slot=slot)
-
-
-def _create_blender_layered_fcurve(
-    action: bpy.types.Action,
-    data_path: str,
-    index: int,
-    slot_name: str,
-) -> bpy.types.FCurve | None:
-    """Creates an FCurve on a live Blender 5.0+ Action via direct RNA attribute access."""
-    slot = _ensure_action_slot_direct(cast("_HasActionSlots", action), slot_name)
-    layers_col = cast("_HasActionLayers", action).layers
-    layer = layers_col[0] if layers_col else layers_col.new(name="BaseLayer")
-    strips_col = cast("_HasActionLayerStrips", layer).strips
-    strip: object = strips_col[0] if strips_col else strips_col.new(type="KEYFRAME")
-    cb = _get_or_create_blender_channelbag(strip, slot)
-    fcs = cast("_HasLegacyFCurves", cb).fcurves
-    return fcs.new(data_path=data_path, index=index)
-
-
-def ensure_action_fcurve(
-    action: object,
-    data_path: str,
-    index: int,
-    slot_name: str = "ArmatureSlot",
-) -> bpy.types.FCurve | None:
-    """Creates an FCurve on an Action, supporting both legacy Actions and Blender 5.0+ Slotted/Layered Actions."""
-    if not action:
-        return None
-
-    if not _is_blender_action(action) and isinstance(action, _HasLegacyFCurves) and action.fcurves is not None:
-        return action.fcurves.new(data_path=data_path, index=index)
-
-    if (bpy is not None and isinstance(action, bpy.types.Action)) or isinstance(
-        action, (_HasActionLayers, _HasActionSlots)
-    ):
-        try:
-            if bpy is not None and isinstance(action, bpy.types.Action):
-                return _create_blender_layered_fcurve(action, data_path, index, slot_name)
-
-            slot = _ensure_action_slot(action, slot_name)
-            layers = cast("_HasActionLayers", action).layers
-            layer = layers.new(name="BaseLayer") if not layers else layers[0]
-            layer_strips = cast("_HasActionLayerStrips", layer).strips
-            strip: object = layer_strips.new(type="KEYFRAME") if not layer_strips else layer_strips[0]
-
-            cb: object = None
-            if isinstance(strip, (_HasChannelbagMethod, _HasChannelbagForSlot, _HasStripChannelbags)):
-                cb = _get_or_create_blender_channelbag(strip, slot)
-
-            if isinstance(cb, _HasLegacyFCurves) and cb.fcurves is not None:
-                return cb.fcurves.new(data_path=data_path, index=index)
-        except (RuntimeError, TypeError, AttributeError) as exc:
-            raise AnimationError(
-                f"Failed to create slotted FCurve '{data_path}[{index}]': {exc}. Verify Action is writable."
-            ) from exc
-
-    return None
 
 
 def set_node_prop(node: bpy.types.Node | None, prop_name: str, value: object) -> None:
@@ -491,7 +266,7 @@ def set_socket_default_value(socket: bpy.types.NodeSocket | None, value: object)
     if socket is None:
         return False
     try:
-        setattr(socket, "default_value", value)  # noqa: B010
+        cast(_HasDefaultValueProto, socket).default_value = value
         return True
     except (AttributeError, TypeError, ValueError) as exc:
         raise MaterialError(
@@ -511,17 +286,32 @@ def get_socket_default_value(socket: bpy.types.NodeSocket | None, fallback: obje
 
 def get_lod_tool(owner: object | None) -> LODToolMetaProtocol | None:
     """Retrieves the registered OmniMesh ``lod_tool`` PropertyGroup from a Scene or Object."""
-    return None if owner is None else cast("LODToolMetaProtocol | None", getattr(owner, "lod_tool", None))
+    if owner is None:
+        return None
+    try:
+        return cast("LODToolMetaProtocol | None", getattr(owner, "lod_tool", None))
+    except ReferenceError:
+        return None
 
 
 def get_scene_cycles(scene: object | None) -> CyclesSettingsProtocol | None:
     """Retrieves optional Cycles render settings from a Blender Scene."""
-    return None if scene is None else cast("CyclesSettingsProtocol | None", getattr(scene, "cycles", None))
+    if scene is None:
+        return None
+    try:
+        return cast("CyclesSettingsProtocol | None", getattr(scene, "cycles", None))
+    except ReferenceError:
+        return None
 
 
 def get_scene_eevee(scene: object | None) -> EeveeSettingsProtocol | None:
     """Retrieves optional EEVEE render settings from a Blender Scene."""
-    return None if scene is None else cast("EeveeSettingsProtocol | None", getattr(scene, "eevee", None))
+    if scene is None:
+        return None
+    try:
+        return cast("EeveeSettingsProtocol | None", getattr(scene, "eevee", None))
+    except ReferenceError:
+        return None
 
 
 def count_mesh_triangles(mesh_data: bpy.types.Mesh | None) -> int:
@@ -531,7 +321,7 @@ def count_mesh_triangles(mesh_data: bpy.types.Mesh | None) -> int:
     try:
         loops: object = mesh_data.loops
         polys: object = mesh_data.polygons
-    except AttributeError:
+    except (AttributeError, ReferenceError):
         return 0
     if not isinstance(loops, Sized) or not isinstance(polys, Sized):
         return 0
@@ -542,70 +332,86 @@ def count_mesh_triangles(mesh_data: bpy.types.Mesh | None) -> int:
     return max(0, n_loops - 2 * n_polys)
 
 
-def import_scene_asset(filepath: str) -> bool:
-    """Dispatches to the appropriate Blender 5.0+ scene import operator by file extension."""
-    if bpy is None:
-        return False
-
-    ext = os.path.splitext(filepath)[1].lower()
-    if ext == ".fbx":
-        bpy.ops.import_scene.fbx(filepath=filepath)
-        return True
-    if ext == ".obj":
-        bpy.ops.wm.obj_import(filepath=filepath)
-        return True
-    if ext in (".gltf", ".glb"):
-        bpy.ops.import_scene.gltf(filepath=filepath)
-        return True
-    return False
-
-
 def ensure_unique_mesh_data(obj: bpy.types.Object | None) -> bool:
     """Isolates shared multi-user mesh data (Copy-on-Write) prior to in-place mutations."""
-    if obj is None or obj.data is None:
+    if obj is None:
         return False
-    if obj.data.users <= 1:
-        return True
     try:
-        copied = obj.data.copy()
+        mesh_data = obj.data
+        if mesh_data is None:
+            return False
+        if mesh_data.users <= 1:
+            return True
+        copied = mesh_data.copy()
         if copied is None:
             raise TopologyError(f"Failed unlinking multi-user mesh for '{obj.name}': copy() returned None.")
         obj.data = copied
         logger.info("Unlinked multi-user mesh data for '%s' prior to in-place mutation", obj.name)
         return True
-    except (RuntimeError, AttributeError) as exc:
+    except (RuntimeError, AttributeError, ReferenceError) as exc:
         raise TopologyError(
-            f"Failed unlinking multi-user mesh for '{obj.name}': {exc}. Verify mesh datablock is valid."
+            f"Failed unlinking multi-user mesh for '{obj}': {exc}. Verify mesh datablock is valid."
         ) from exc
+
+
+def _compute_local_aabb_center(verts: Iterable[bpy.types.MeshVertex]) -> tuple[float, float, float] | None:
+    """Computes local AABB midpoint in one pass, returning None on empty or non-finite vertices."""
+    min_x = min_y = min_z = math.inf
+    max_x = max_y = max_z = -math.inf
+    count = 0
+    for v in verts:
+        co = v.co
+        vx, vy, vz = float(co[0]), float(co[1]), float(co[2])
+        if not (math.isfinite(vx) and math.isfinite(vy) and math.isfinite(vz)):
+            return None
+        if vx < min_x:
+            min_x = vx
+        if vx > max_x:
+            max_x = vx
+        if vy < min_y:
+            min_y = vy
+        if vy > max_y:
+            max_y = vy
+        if vz < min_z:
+            min_z = vz
+        if vz > max_z:
+            max_z = vz
+        count += 1
+    if count == 0:
+        return None
+    return ((min_x + max_x) * 0.5, (min_y + max_y) * 0.5, (min_z + max_z) * 0.5)
 
 
 def recenter_pivot_stationary(obj: bpy.types.Object | None) -> None:
     """Recenters an object's origin to its local AABB midpoint without moving world geometry."""
-    if not obj or obj.type != "MESH" or obj.data is None:
+    if obj is None or obj.type != "MESH" or obj.data is None:
+        return
+    if bpy is not None and (Matrix is None or obj.matrix_world is None):
         return
     mesh = cast("bpy.types.Mesh", obj.data)
     if not mesh.vertices or len(mesh.vertices) == 0:
         return
 
-    verts = mesh.vertices
-    min_co = [min(v.co[i] for v in verts) for i in range(3)]
-    max_co = [max(v.co[i] for v in verts) for i in range(3)]
-    center_coords = [(min_co[i] + max_co[i]) * 0.5 for i in range(3)]
+    center_coords = _compute_local_aabb_center(mesh.vertices)
+    if center_coords is None:
+        return
     center_len = math.sqrt(sum(c * c for c in center_coords))
-    if center_len < 1e-5:
+    if not math.isfinite(center_len) or center_len < 1e-5:
         return
 
+    if not ensure_unique_mesh_data(obj):
+        return
+    mesh = cast("bpy.types.Mesh", obj.data)
     center_offset = Vector(center_coords) if Vector is not None else center_coords
-    for v in verts:
+    for v in mesh.vertices:
         try:
             v.co -= center_offset
         except (TypeError, AttributeError):
             v.co = type(v.co)([v.co[i] - center_coords[i] for i in range(3)])
 
-    if obj.matrix_world is not None and Matrix is not None:
-        trans_mat = Matrix.Translation((center_coords[0], center_coords[1], center_coords[2]))
+    if Matrix is not None and obj.matrix_world is not None:
+        trans_mat = Matrix.Translation(center_coords)
         obj.matrix_world = obj.matrix_world @ trans_mat
-
     mesh.update()
 
 
@@ -660,7 +466,7 @@ def set_length_unit(unit_settings: object | None, unit: str) -> None:
 
 
 def reload_image_buffer(img: object | None) -> bool:
-    """Reloads an image buffer from disk, returning False if reloading fails."""
+    """Reloads an image buffer from disk, returning False only if ``img`` is None; raises ImportPipelineError on failure."""
     if img is None:
         return False
     img_proto = cast(_ReloadableImageProto, img)
@@ -726,19 +532,31 @@ def remove_datablock_safe(
 
 __all__ = [
     "MatrixLike",
+    "MutableDeformVertProtocol",
     "Vector",
     "count_mesh_triangles",
     "ensure_action_fcurve",
     "ensure_unique_mesh_data",
     "extract_action_fcurves",
+    "free_image_buffers",
     "get_lod_tool",
     "get_scene_cycles",
     "get_scene_eevee",
     "get_socket_default_value",
-    "import_scene_asset",
+    "invert_matrix_or_none",
     "recenter_pivot_stationary",
+    "reload_image_buffer",
+    "remove_datablock_safe",
     "run_cleanup_step",
+    "safe_free_bmesh",
     "safe_invert_matrix",
+    "set_armature_pose_position",
+    "set_colorspace_name",
+    "set_euler_rotation",
+    "set_image_generated_color",
+    "set_length_unit",
     "set_node_prop",
+    "set_pose_bone_rotation_mode",
+    "set_render_engine",
     "set_socket_default_value",
 ]

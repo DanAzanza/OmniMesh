@@ -20,6 +20,7 @@ class MockMesh:
         self.materials: list[Any] = []
         self.polygons = [MagicMock()]
         self.vertices: list[Any] = []
+        self.users: int = 1
 
     def update(self) -> None:
         pass

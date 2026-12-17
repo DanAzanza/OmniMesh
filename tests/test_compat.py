@@ -286,3 +286,182 @@ def test_compat_fail_fast_negative_boundaries() -> None:
 
     with pytest.raises(AnimationError):
         ensure_action_fcurve(_BrokenSlottedAction(), "location", 0)
+
+
+def test_vector_fallback_matrix_invert_and_scene_accessor_boundaries() -> None:
+    from typing import Any, cast
+    import numpy as np
+    from core import compat
+    from core.compat import (
+        get_lod_tool,
+        get_scene_cycles,
+        get_scene_eevee,
+        invert_matrix_or_none,
+        run_cleanup_step,
+        safe_invert_matrix,
+    )
+
+    vec_cls = compat.Vector
+    v = vec_cls((3.0, 0.0, 4.0))
+    assert math.isclose(v.length, 5.0)
+    assert math.isclose(v.normalized().x, 0.6)
+    v_zero = vec_cls((0.0, 0.0, 0.0)).normalized()
+    assert (v_zero.x, v_zero.y, v_zero.z) == (0.0, 0.0, 0.0)
+    v_sum = v + vec_cls((1.0, 2.0, -1.0))
+    assert (v_sum.x, v_sum.y, v_sum.z) == (4.0, 2.0, 3.0)
+    v_cross = cast(Any, v.cross(vec_cls((0.0, 1.0, 0.0))))
+    assert (v_cross.x, v_cross.y, v_cross.z) == (-4.0, 0.0, 3.0)
+    assert math.isclose(v.dot(vec_cls((1.0, 2.0, 2.0))), 11.0)
+    if vec_cls.__name__ == "_VectorFallback":
+        uv = vec_cls((0.25, 0.75))
+        assert (uv.x, uv.y, uv.z) == (0.25, 0.75, 0.0)
+        assert math.isclose(uv.length, math.hypot(0.25, 0.75))
+        assert (uv + vec_cls((0.75, 0.25))).length > 1.0
+        assert math.isclose(uv.dot(vec_cls((4.0, 0.0))), 1.0)
+        with pytest.raises(ValueError, match="2 to 4 components"):
+            vec_cls((1.0,))
+        with pytest.raises(ValueError, match="2 to 4 components"):
+            vec_cls((1.0, 2.0, 3.0, 4.0, 5.0))
+        with pytest.raises(ValueError, match="finite"):
+            vec_cls((1.0, float("nan"), 0.0))
+
+    class _Mat3:
+        def __init__(self, arr: np.ndarray, *, boom: bool = False):
+            self.arr = arr
+            self._boom = boom
+
+        def determinant(self) -> float:
+            if self._boom:
+                raise ValueError("non-square")
+            if bool(np.isnan(self.arr).any()):
+                return float("nan")
+            return float(np.linalg.det(self.arr))
+
+        def inverted(self) -> _Mat3:
+            return _Mat3(np.linalg.inv(self.arr))
+
+        def copy(self) -> _Mat3:
+            return _Mat3(self.arr.copy())
+
+    sing3 = _Mat3(np.zeros((3, 3)))
+    fb3 = safe_invert_matrix(sing3, identity_fallback=True)
+    assert fb3 is not None and fb3.arr.shape == (3, 3) and np.allclose(fb3.arr, np.eye(3))
+    no_fb = safe_invert_matrix(sing3, identity_fallback=False)
+    assert no_fb is not sing3 and np.allclose(no_fb.arr, np.zeros((3, 3)))  # type: ignore[union-attr]
+    assert np.allclose(safe_invert_matrix(_Mat3(np.diag([float("nan"), 1.0, 1.0]))).arr, np.eye(3))  # type: ignore[union-attr]
+    with pytest.raises(OmniMeshError, match="Matrix inversion failed"):
+        invert_matrix_or_none(_Mat3(np.zeros((2, 3)), boom=True))
+
+    class _RemovedOwner:
+        @property
+        def lod_tool(self):
+            raise ReferenceError("removed")
+
+        @property
+        def cycles(self):
+            raise ReferenceError("removed")
+
+        @property
+        def eevee(self):
+            raise ReferenceError("removed")
+
+    removed = _RemovedOwner()
+    assert get_lod_tool(removed) is None
+    assert get_scene_cycles(removed) is None
+    assert get_scene_eevee(removed) is None
+
+    warnings: list[str] = []
+    run_cleanup_step(warnings, "step_a", lambda: (_ for _ in ()).throw(ReferenceError("gone")))
+    assert len(warnings) == 1 and "step_a" in warnings[0]
+
+
+def test_action_compat_multislot_and_channelbag_none_fallback() -> None:
+    from types import SimpleNamespace
+    from core.action_compat import ensure_action_fcurve, extract_action_fcurves
+
+    assert extract_action_fcurves(None) == []
+    assert ensure_action_fcurve(None, "location", 0) is None
+
+    # Distinct FCurves across two slots with identical (data_path, array_index) must NOT be dropped
+    fc_a = SimpleNamespace(data_path="location", array_index=0)
+    fc_b = SimpleNamespace(data_path="location", array_index=0)
+    slot_a = SimpleNamespace(name="SlotA")
+    slot_b = SimpleNamespace(name="SlotB")
+
+    class _FallbackStrip:
+        def __init__(self) -> None:
+            self.bag_b = SimpleNamespace(slot=slot_b, fcurves=_FCBag())
+            self.channelbags = [self.bag_b]
+
+        def channelbag(self, _slot: object, ensure: bool = False) -> object:
+            _ = ensure
+            return None
+
+    class _FCBag(list):
+        def new(self, data_path: str, index: int = 0) -> SimpleNamespace:
+            fc = SimpleNamespace(data_path=data_path, array_index=index)
+            self.append(fc)
+            return fc
+
+    strip = _FallbackStrip()
+    action = SimpleNamespace(
+        slots=[slot_b],
+        layers=[SimpleNamespace(strips=[strip])],
+    )
+    created_fc = ensure_action_fcurve(action, "location", 0)
+    assert created_fc is not None and created_fc in strip.bag_b.fcurves
+
+    # Add second channelbag using same data_path + shared reference dup
+    bag_a = SimpleNamespace(slot=slot_a, fcurves=[fc_a])
+    bag_b2 = SimpleNamespace(slot=slot_b, fcurves=[fc_b, fc_a])
+    multi_action = SimpleNamespace(layers=[SimpleNamespace(strips=[SimpleNamespace(channelbags=[bag_a, bag_b2])])])
+    extracted = extract_action_fcurves(multi_action)
+    assert extracted == [fc_a, fc_b]
+
+
+def test_recenter_pivot_stationary_cow_headless_and_nan(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+    from core import compat
+
+    # Live Blender (bpy is not None, Matrix is None / matrix_world is None) leaves mesh untouched
+    verts = [SimpleNamespace(co=[1.0, 1.0, 1.0]), SimpleNamespace(co=[3.0, 3.0, 3.0])]
+    shared_mesh = SimpleNamespace(vertices=verts, users=2, copy=MagicMock())
+    obj = SimpleNamespace(type="MESH", data=shared_mesh, matrix_world=None, name="Cube")
+    monkeypatch.setattr(compat, "bpy", MagicMock())
+    compat.recenter_pivot_stationary(obj)  # type: ignore[arg-type]
+    assert verts[0].co == [1.0, 1.0, 1.0]
+    shared_mesh.copy.assert_not_called()
+
+    # With mock Matrix present: unlinks multi-user mesh (CoW) and shifts verts + matrix_world; NaN vertex aborts safely
+    class _FakeMat:
+        def __init__(self, t: tuple[float, float, float]) -> None:
+            self.t = t
+
+        @classmethod
+        def Translation(cls, coords: tuple[float, float, float]) -> _FakeMat:
+            return cls(tuple(float(c) for c in coords))  # type: ignore[arg-type]
+
+        def __matmul__(self, other: _FakeMat) -> _FakeMat:
+            return _FakeMat((self.t[0] + other.t[0], self.t[1] + other.t[1], self.t[2] + other.t[2]))
+
+    copied_verts = [
+        SimpleNamespace(co=compat.Vector((1.0, 1.0, 1.0))),
+        SimpleNamespace(co=compat.Vector((3.0, 3.0, 3.0))),
+    ]
+    copied_mesh = SimpleNamespace(vertices=copied_verts, users=1, update=MagicMock())
+    shared_mesh2 = SimpleNamespace(
+        vertices=[SimpleNamespace(co=(1.0, 1.0, 1.0)), SimpleNamespace(co=(3.0, 3.0, 3.0))],
+        users=2,
+        copy=MagicMock(return_value=copied_mesh),
+    )
+    obj2 = SimpleNamespace(type="MESH", data=shared_mesh2, matrix_world=_FakeMat((0.0, 0.0, 0.0)), name="Shared")
+    monkeypatch.setattr(compat, "Matrix", _FakeMat)
+    compat.recenter_pivot_stationary(obj2)  # type: ignore[arg-type]
+    assert obj2.data is copied_mesh
+    assert tuple(copied_verts[0].co) == (-1.0, -1.0, -1.0)
+    assert obj2.matrix_world.t == (2.0, 2.0, 2.0)
+
+    nan_mesh = SimpleNamespace(vertices=[SimpleNamespace(co=(0.0, float("nan"), 0.0))], users=1, update=MagicMock())
+    nan_obj = SimpleNamespace(type="MESH", data=nan_mesh, matrix_world=_FakeMat((0.0, 0.0, 0.0)), name="NaN")
+    compat.recenter_pivot_stationary(nan_obj)  # type: ignore[arg-type]
+    nan_mesh.update.assert_not_called()
