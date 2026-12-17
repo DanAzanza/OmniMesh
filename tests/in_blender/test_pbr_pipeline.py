@@ -5,12 +5,14 @@ Blender 4.2+ and 5.2 LTS Compatible.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import contextlib
 import os
 import tempfile
 import unittest
+
+import numpy as np
 
 if TYPE_CHECKING:
     import bpy
@@ -245,7 +247,7 @@ class TestPBRPipeline(unittest.TestCase):
 
     def test_live_packer_orientation_resolver_and_relinker(self) -> None:
         """Verify packed PNG top-down orientation, live resolver colorspace, and relinker reload."""
-        from core.png_writer import read_png_direct
+        from core.png_writer import read_png_direct, write_png_direct
         from core.texture_pool import TexturePoolManager
         from core.texture_relinker import ProjectTextureRelinker
         from core.texture_resolver import PBRTextureResolver
@@ -291,16 +293,93 @@ class TestPBRPipeline(unittest.TestCase):
             self.assertEqual(rel_sum.relinked, 1)
 
             norm_tex: Any = mat.node_tree.nodes.new(type="ShaderNodeTexImage")
-            norm_img_empty: Any = bpy.data.images.new("Empty_Normal", width=2, height=2)
-            norm_img_empty.source = "FILE"
-            norm_img_empty.filepath = "//missing/T_Asset_Normal.png"
-            norm_img_empty.buffers_free()
-            norm_tex.image = norm_img_empty
+            norm_tex.image = None
+            norm_png = os.path.join(self.tmpdir, "Live_M_PackLiveOrient_Normal.png")
+            write_png_direct(norm_png, np.full((2, 2, 3), (128, 128, 255), dtype=np.uint8), bit_depth=8)
             norm_node = mat.node_tree.nodes.new(type="ShaderNodeNormalMap")
             mat.node_tree.links.new(norm_tex.outputs["Color"], norm_node.inputs["Color"])
             mat.node_tree.links.new(norm_node.outputs["Normal"], bsdf.inputs["Normal"])
 
             res_sum = PBRTextureResolver.resolve_material_textures(
-                [mat], [self.tmpdir], blend_filepath=os.path.join(self.tmpdir, "scene.blend"), blend_data=bpy.data
+                [mat],
+                [self.tmpdir],
+                asset_name="Live",
+                blend_filepath=os.path.join(self.tmpdir, "scene.blend"),
+                blend_data=bpy.data,
             )
             self.assertEqual(res_sum.relinked, 1)
+            norm_img = cast("bpy.types.Image | None", norm_tex.image)
+            self.assertIsNotNone(norm_img)
+            assert norm_img is not None
+            norm_cs = norm_img.colorspace_settings
+            assert norm_cs is not None
+            self.assertEqual(norm_cs.name, "Non-Color")
+
+    def test_live_pbr_graph_colorspace_normal_emission_alpha_and_scoped_purge(self) -> None:
+        """Verify live ShaderGraphBuilder OCIO spaces, DirectX normal, Emission/Alpha, and scoped image purge."""
+        from core.pbr_importer import ShaderGraphBuilder
+        from core.png_writer import write_png_direct
+
+        with in_blender_sandbox():
+            if bpy is None:
+                return
+
+            rgb_png = os.path.join(self.tmpdir, "T_Live_BaseColor.png")
+            norm_png = os.path.join(self.tmpdir, "T_Live_Normal_DX.png")
+            emis_png = os.path.join(self.tmpdir, "T_Live_Emissive.png")
+            write_png_direct(rgb_png, np.full((4, 4, 3), 200, dtype=np.uint8), bit_depth=8)
+            write_png_direct(norm_png, np.full((4, 4, 3), (128, 128, 255), dtype=np.uint8), bit_depth=8)
+            write_png_direct(emis_png, np.full((4, 4, 3), 255, dtype=np.uint8), bit_depth=8)
+
+            unrelated_img = bpy.data.images.new("Unrelated_ZeroUser_KeepMe", width=2, height=2)
+            self.assertEqual(unrelated_img.users, 0)
+
+            mat = bpy.data.materials.new(name="M_LivePBRHardened")
+            preset = {
+                "name": "LiveTest",
+                "maps": [
+                    {
+                        "id": "base_color",
+                        "priority": 10,
+                        "color_space": "sRGB",
+                        "channels": {"rgb": {"target": "Base Color"}, "a": {"target": "Alpha"}},
+                    },
+                    {
+                        "id": "normal",
+                        "priority": 10,
+                        "color_space": "Non-Color",
+                        "normal_format": "DIRECTX",
+                        "channels": {"rgb": {"target": "Normal"}},
+                    },
+                    {
+                        "id": "emissive",
+                        "priority": 10,
+                        "color_space": "sRGB",
+                        "channels": {"rgb": {"target": "Emission Color"}},
+                    },
+                ],
+            }
+            ok = ShaderGraphBuilder.build_pbr_graph(
+                mat,
+                {"base_color": rgb_png, "normal": norm_png, "emissive": emis_png},
+                preset=preset,
+                preserve_existing=False,
+                blend_data=bpy.data,
+            )
+            self.assertTrue(ok)
+            self.assertIn("Unrelated_ZeroUser_KeepMe", bpy.data.images)
+            self.assertEqual(mat.surface_render_method, "DITHERED")
+            nt = mat.node_tree
+            assert nt is not None
+            bsdf = next(n for n in nt.nodes if n.type == "BSDF_PRINCIPLED")
+            self.assertAlmostEqual(float(bsdf.inputs["Emission Strength"].default_value), 1.0, places=4)  # type: ignore[union-attr]
+            # DirectX normal inserts SeparateColor -> SUBTRACT -> CombineColor -> NormalMap
+            self.assertTrue(any(n.type == "COMBINE_COLOR" for n in nt.nodes))
+            tex_spaces: dict[str, str] = {}
+            for n in nt.nodes:
+                if n.type == "TEX_IMAGE":
+                    img_val = cast("bpy.types.ShaderNodeTexImage", n).image
+                    if img_val is not None and img_val.colorspace_settings is not None:
+                        tex_spaces[os.path.basename(img_val.filepath)] = img_val.colorspace_settings.name
+            self.assertEqual(tex_spaces.get("T_Live_BaseColor.png"), "sRGB")
+            self.assertEqual(tex_spaces.get("T_Live_Normal_DX.png"), "Non-Color")

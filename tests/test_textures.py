@@ -18,7 +18,7 @@ import numpy as np
 from PIL import Image
 import pytest
 
-from core.pbr_presets import PBRImporterPresetManager, PBRImportPresetManager
+from core.pbr_presets import PBRImportPresetManager
 from core.shader_tracer import ShaderTracer
 from core.textures import TextureChannelPacker, TexturePoolManager
 from tests.conftest import MockBlendData
@@ -414,7 +414,7 @@ def test_texture_pool_manager_wait_empty():
 
 
 def test_pack_material_preset_ue5():
-    preset = PBRImporterPresetManager.get_preset("unreal_engine_5")
+    preset = PBRImportPresetManager.get_preset("unreal_engine_5")
     mat = DummyMaterial()
     with tempfile.TemporaryDirectory() as tmpdir:
         futures = TextureChannelPacker.pack_material_preset(
@@ -442,7 +442,7 @@ def test_pack_material_preset_ue5():
 
 
 def test_pack_material_preset_16bit():
-    preset = PBRImporterPresetManager.get_preset("unreal_engine_5")
+    preset = PBRImportPresetManager.get_preset("unreal_engine_5")
     mat = DummyMaterial()
     with tempfile.TemporaryDirectory() as tmpdir:
         futures = TextureChannelPacker.pack_material_preset(
@@ -468,7 +468,7 @@ def test_pack_material_preset_16bit():
 
 
 def test_pack_material_preset_passthrough():
-    preset = PBRImporterPresetManager.get_preset("standard_pbr_split")
+    preset = PBRImportPresetManager.get_preset("standard_pbr_split")
     mat = DummyMaterial()
     with tempfile.TemporaryDirectory() as tmpdir:
         futures = TextureChannelPacker.pack_material_preset(

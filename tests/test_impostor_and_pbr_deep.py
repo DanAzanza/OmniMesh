@@ -471,7 +471,7 @@ def test_ocio_resolver_shader_graph_builder_and_slot_matcher(tmp_path: Path) -> 
                 "id": "base_color",
                 "name": "Base Color",
                 "suffixes": ["_basecolor"],
-                "colorspace": "sRGB",
+                "color_space": "sRGB",
                 "channels": {
                     "RGB": {"target": "Base Color", "invert": True},
                     "A": {"target": "Alpha", "invert": False},
@@ -481,7 +481,7 @@ def test_ocio_resolver_shader_graph_builder_and_slot_matcher(tmp_path: Path) -> 
                 "id": "orm",
                 "name": "ORM",
                 "suffixes": ["_orm"],
-                "colorspace": "Non-Color",
+                "color_space": "Non-Color",
                 "channels": {
                     "R": {"target": "Ambient Occlusion", "invert": False},
                     "G": {"target": "Roughness", "invert": True},
@@ -492,7 +492,7 @@ def test_ocio_resolver_shader_graph_builder_and_slot_matcher(tmp_path: Path) -> 
                 "id": "normal",
                 "name": "Normal",
                 "suffixes": ["_normal"],
-                "colorspace": "Non-Color",
+                "color_space": "Non-Color",
                 "normal_format": "DIRECTX",
                 "channels": {
                     "RGB": {"target": "Normal", "invert": False},
@@ -502,7 +502,7 @@ def test_ocio_resolver_shader_graph_builder_and_slot_matcher(tmp_path: Path) -> 
                 "id": "displacement",
                 "name": "Displacement",
                 "suffixes": ["_height"],
-                "colorspace": "Non-Color",
+                "color_space": "Non-Color",
                 "channels": {
                     "R": {"target": "Displacement", "invert": False},
                 },

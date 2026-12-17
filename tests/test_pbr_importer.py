@@ -14,13 +14,14 @@ if TYPE_CHECKING:
 else:
     _MockBase = object
 
+from core.exceptions import DependencyInjectionError
 from core.pbr_importer import (
     BatchMaterialSlotMatcher,
     OCIOColorSpaceResolver,
     PBRSemanticClassifier,
     ShaderGraphBuilder,
 )
-from core.pbr_presets import PBRImporterPresetManager
+from core.pbr_presets import PBRImportPresetManager
 
 
 def test_pbr_semantic_classifier_tokens():
@@ -61,7 +62,7 @@ def test_udim_and_resolution_tag_stripping():
 
 
 def test_directx_precedence_over_generic_normal():
-    ue5_preset = PBRImporterPresetManager.get_preset("unreal_engine_5")
+    ue5_preset = PBRImportPresetManager.get_preset("unreal_engine_5")
     res_dx = PBRSemanticClassifier.classify_with_preset("T_Wall_normal_dx.png", ue5_preset)
     assert res_dx is not None
     assert res_dx[0] == "normal"
@@ -73,7 +74,7 @@ def test_directx_precedence_over_generic_normal():
 
 
 def test_classify_with_unity_hdrp_preset():
-    unity_preset = PBRImporterPresetManager.get_preset("unity_hdrp_maskmap")
+    unity_preset = PBRImportPresetManager.get_preset("unity_hdrp_maskmap")
     res_base = PBRSemanticClassifier.classify_with_preset("T_Hero_BaseMap.png", unity_preset)
     assert res_base is not None and res_base[0] == "base_map"
 
@@ -87,7 +88,7 @@ def test_classify_with_unity_hdrp_preset():
 
 
 def test_classify_with_msfs_preset():
-    msfs_preset = PBRImporterPresetManager.get_preset("msfs_2024_comp")
+    msfs_preset = PBRImportPresetManager.get_preset("msfs_2024_comp")
     res_comp = PBRSemanticClassifier.classify_with_preset("A320_Fuselage_COMP.png", msfs_preset)
     assert res_comp is not None and res_comp[0] == "comp"
 
@@ -245,13 +246,21 @@ def test_pbr_bsdf_v2_socket_resolution():
 
 def test_resolve_texture_path_pure_di():
     from typing import Any, cast
+    import pytest
     from tests.conftest import MockBlendData
 
-    # Without blend_data, cannot resolve relative path -> returns absolute
-    res_path, is_rel = ShaderGraphBuilder.resolve_texture_path(
-        "textures/albedo.png", mode="RELATIVE", blend_data=cast(Any, None)
+    # Without blend_data, must fail fast with DependencyInjectionError
+    with pytest.raises(DependencyInjectionError, match="blend_data"):
+        ShaderGraphBuilder.resolve_texture_path("textures/albedo.png", mode="RELATIVE", blend_data=cast(Any, None))
+
+    # Unsaved blend_data keeps absolute path rather than returning broken // relative
+    unsaved_bdata = MockBlendData()
+    unsaved_bdata.filepath = ""
+    unsaved_res, unsaved_rel = ShaderGraphBuilder.resolve_texture_path(
+        "C:/Project/textures/albedo.png", mode="RELATIVE", blend_data=unsaved_bdata
     )
-    assert is_rel is False
+    assert unsaved_rel is False
+    assert unsaved_res.endswith("textures/albedo.png")
 
     # With blend_data and saved filepath
     bdata = MockBlendData()
@@ -271,8 +280,136 @@ def test_resolve_texture_path_pure_di():
 
 
 def test_build_pbr_graph_guards_and_di():
+    from typing import Any, cast
+    import pytest
     from tests.conftest import MockBlendData
+
+    with pytest.raises(DependencyInjectionError, match="blend_data"):
+        ShaderGraphBuilder.build_pbr_graph(MagicMock(), {}, blend_data=cast(Any, None))
 
     bdata = MockBlendData()
     assert ShaderGraphBuilder.build_pbr_graph(None, {}, blend_data=bdata) is False
     assert ShaderGraphBuilder.build_pbr_graph(MagicMock(), {}, blend_data=bdata) is False
+
+
+def test_pbr_classifier_stacked_tags_empty_suffix_and_malformed_preset():
+    """Verify multi-pass tag stripping, empty suffix protection, and malformed preset safety."""
+    assert PBRSemanticClassifier.clean_stem(r"C:\Tex\T_Rock_BaseColor_4k_LOD0.png.dds") == "T_Rock_BaseColor"
+    assert PBRSemanticClassifier.clean_stem("T_Wall_Normal_LOD0_1001.png") == "T_Wall_Normal"
+
+    malformed = {
+        "name": "Bad",
+        "maps": [
+            "not-a-dict",
+            {"id": "empty_sfx", "suffixes": ["", "_", "...", 123]},
+            {"id": "albedo", "suffixes": ["_Diff", "_BC"]},
+        ],
+    }
+    assert PBRSemanticClassifier.classify_with_preset("unrelated_file.png", malformed) is None
+    res = PBRSemanticClassifier.classify_with_preset("T_Crate_Diff_4k_LOD0.png.dds", malformed)
+    assert res is not None and res[0] == "albedo"
+
+
+def test_resolve_channel_route_winners_and_rgb_invert_and_scoped_purge(tmp_path):
+    """Verify route arbitration, ShaderNodeInvert on RGB invert, and scoped orphan image purge."""
+    from tests.conftest import MockBlendData
+
+    preset = {
+        "name": "Test",
+        "maps": [
+            {
+                "id": "orm",
+                "priority": 50,
+                "color_space": "Non-Color",
+                "channels": {"g": {"target": "Roughness", "invert": False}},
+            },
+            {
+                "id": "rough",
+                "priority": 100,
+                "color_space": "Non-Color",
+                "channels": {"r": {"target": "Roughness", "invert": False}},
+            },
+            {
+                "id": "invalid_prio",
+                "priority": None,
+                "color_space": "Non-Color",
+                "channels": {"r": {"target": ""}},
+            },
+        ],
+    }
+    winners = ShaderGraphBuilder._resolve_channel_route_winners(
+        {"orm": "a_orm.png", "rough": "a_r.png", "invalid_prio": "bad.png"}, preset
+    )
+    assert winners["Roughness"]["map_id"] == "rough"
+    assert "" not in winners
+
+    # _resolve_source_socket: ch="rgb", invert=True must create ShaderNodeInvert; ch="a", invert=True with 3-ch -> None
+    created_types: list[str] = []
+
+    def _new_node(type: str):
+        created_types.append(type)
+        n = MagicMock()
+        n.type = type
+        socks = {"Color": MagicMock(), "Value": MagicMock()}
+        n.inputs = MagicMock()
+        n.inputs.get.side_effect = lambda k, d=None: socks.get(k, d)
+        n.outputs = MagicMock()
+        n.outputs.get.side_effect = lambda k, d=None: socks.get(k, d)
+        return n
+
+    fake_nodes = MagicMock()
+    fake_nodes.new.side_effect = _new_node
+    tex_node = MagicMock()
+    tex_node.image = MagicMock(channels=3, name="NoAlpha")
+    tex_node.location.y = 0
+    rgb_sock = MagicMock()
+    tex_node.outputs = {"Color": rgb_sock, "Alpha": MagicMock()}
+
+    out_rgb = ShaderGraphBuilder._resolve_source_socket(tex_node, "rgb", True, fake_nodes, MagicMock(), {})
+    assert out_rgb is not None
+    assert "ShaderNodeInvert" in created_types
+    assert ShaderGraphBuilder._resolve_source_socket(tex_node, "a", True, fake_nodes, MagicMock(), {}) is None
+
+    # Scoped orphan image purge: unrelated 0-user image in blend_data.images is preserved
+    bdata = MockBlendData()
+    bdata.filepath = str(tmp_path / "scene.blend")
+    unrelated_img = MagicMock(users=0, name="UnrelatedHeroImage")
+    old_mat_img = MagicMock(users=0, name="OldMatImage")
+    bdata.images = MagicMock()
+    bdata.images.__iter__.return_value = [unrelated_img, old_mat_img]
+    ShaderGraphBuilder._purge_material_orphan_images(bdata, {old_mat_img})
+    bdata.images.remove.assert_called_once_with(old_mat_img)
+
+
+def test_batch_matcher_deterministic_confinement_and_ocio_is_float(tmp_path):
+    """Verify BatchMaterialSlotMatcher prefers non-aux, skips dirs named .png, and applies Linear OCIO."""
+    class DummySlot:
+        def __init__(self, name: str):
+            self.name = name
+
+    class DummyObj(_MockBase):
+        def __init__(self, slot_names: list[str]):
+            self.material_slots = [DummySlot(n) for n in slot_names]
+
+    # Create a directory mischievously named like a texture + an aux preview vs primary texture
+    (tmp_path / "Mat_Albedo.png").mkdir()
+    (tmp_path / "Mat_BaseColor_preview.png").write_text("aux", encoding="utf-8")
+    (tmp_path / "Mat_BaseColor.png").write_text("primary", encoding="utf-8")
+
+    obj = DummyObj(["Mat"])
+    matched = BatchMaterialSlotMatcher.match_directory_to_slots(obj, str(tmp_path))
+    assert matched["Mat"]["base_color"].endswith("Mat_BaseColor.png")
+
+    # Non-Protocol object raising AttributeError still works via try/except and resolves is_float=True
+    class BrokenRnaSettings:
+        def __init__(self) -> None:
+            self.name = ""
+
+        @property
+        def bl_rna(self):
+            raise AttributeError("no bl_rna")
+
+    img = MagicMock()
+    img.colorspace_settings = BrokenRnaSettings()
+    OCIOColorSpaceResolver.apply_colorspace(img, is_data=False, is_float=True)
+    assert img.colorspace_settings.name == "Linear Rec.709"

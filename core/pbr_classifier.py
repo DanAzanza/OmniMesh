@@ -9,11 +9,11 @@ from __future__ import annotations
 import logging
 import os
 import re
-from typing import Any, Optional
+from typing import Any
 
 from .pbr_presets import (
     DEFAULT_PRESET_ID,
-    PBRImporterPresetManager,
+    PBRImportPresetManager,
 )
 
 logger = logging.getLogger(__name__)
@@ -35,32 +35,54 @@ class PBRSemanticClassifier:
     @classmethod
     def clean_stem(cls, filename: str) -> str:
         """Strips path, extension, UDIMs, and resolution tags from filename."""
-        stem = os.path.splitext(os.path.basename(filename))[0]
-        for pattern in cls.STRIP_PATTERNS:
-            stem = pattern.sub("", stem)
+        normalized = str(filename).replace("\\", "/")
+        basename = normalized.rsplit("/", 1)[-1]
+        if basename.lower().endswith(".png.dds"):
+            stem = basename[:-8]
+        else:
+            stem = os.path.splitext(basename)[0]
+        for _ in range(4):
+            prev = stem
+            for pattern in cls.STRIP_PATTERNS:
+                stem = pattern.sub("", stem)
+            if stem == prev:
+                break
         return stem
 
     @classmethod
-    def classify_with_preset(cls, filename: str, preset: dict[str, Any]) -> Optional[tuple[str, dict[str, Any]]]:
+    def classify_with_preset(cls, filename: str, preset: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
         """
         Classifies filename against a preset's map definitions.
         Sorts all candidate suffixes by length descending to ensure longer tokens
         match before shorter prefixes.
         Returns (map_id, map_dict) or None.
         """
-        clean = cls.clean_stem(filename)
+        if not isinstance(preset, dict):
+            return None
         maps = preset.get("maps", [])
+        if not isinstance(maps, list):
+            return None
 
+        clean = cls.clean_stem(filename)
         candidates: list[tuple[str, str, dict[str, Any]]] = []
         for m in maps:
-            map_id = m.get("id", "")
-            for s in m.get("suffixes", []):
-                candidates.append((s, map_id, m))
+            if not isinstance(m, dict):
+                continue
+            raw_id = m.get("id", "")
+            map_id = raw_id if isinstance(raw_id, str) else ""
+            suffixes = m.get("suffixes", [])
+            if not isinstance(suffixes, list):
+                continue
+            for s in suffixes:
+                if not isinstance(s, str):
+                    continue
+                s_clean = s.lstrip("._-")
+                if s_clean:
+                    candidates.append((s_clean, map_id, m))
 
         candidates.sort(key=lambda x: len(x[0]), reverse=True)
 
-        for suffix, map_id, map_def in candidates:
-            s_clean = suffix.lstrip("._-")
+        for s_clean, map_id, map_def in candidates:
             pattern = re.compile(rf"(?:^|[._-]){re.escape(s_clean)}(?:[._-]|$)", re.IGNORECASE)
             if pattern.search(clean):
                 return map_id, map_def
@@ -68,18 +90,18 @@ class PBRSemanticClassifier:
         return None
 
     @classmethod
-    def classify(cls, filename: str) -> Optional[str]:
+    def classify(cls, filename: str) -> str | None:
         """Backward-compatible fallback classification using default preset."""
-        preset = PBRImporterPresetManager.get_preset(DEFAULT_PRESET_ID)
+        preset = PBRImportPresetManager.get_preset(DEFAULT_PRESET_ID)
         res = cls.classify_with_preset(filename, preset)
-        if res:
-            map_id = res[0].upper()
-            if map_id == "BASE_COLOR":
-                return "BASE_COLOR"
-            if map_id == "ORM":
-                return "PACKED_ORM"
-            if map_id == "NORMAL":
-                normal_fmt = res[1].get("normal_format", "OPENGL")
-                return "NORMAL_DIRECTX" if normal_fmt == "DIRECTX" else "NORMAL_OPENGL"
-            return map_id
-        return None
+        if not res:
+            return None
+        map_id = res[0].upper()
+        if map_id == "BASE_COLOR":
+            return "BASE_COLOR"
+        if map_id == "ORM":
+            return "PACKED_ORM"
+        if map_id == "NORMAL":
+            normal_fmt = str(res[1].get("normal_format", "OPENGL")).upper()
+            return "NORMAL_DIRECTX" if normal_fmt == "DIRECTX" else "NORMAL_OPENGL"
+        return map_id
