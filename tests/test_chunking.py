@@ -15,13 +15,15 @@ else:
 from typing import Any
 from unittest.mock import MagicMock
 
+from core.chunk_merger import HLODClusterMerger
 from core.chunking import (
     AdaptiveCellClusterer,
-    HLODClusterMerger,
     MeshChunkSlicer,
     SpatialGridSpec,
 )
+from core.compat import recenter_pivot_stationary
 from core.decimator import MeshDecimator
+from core.exceptions import DependencyInjectionError, TopologyError
 from core.normals import NormalManager
 
 
@@ -73,6 +75,7 @@ def test_spatial_grid_spec_empty_or_none():
 def test_spatial_grid_spec_calculation():
     # 100m x 50m bounding box
     mock_obj = MagicMock()
+    mock_obj.type = "MESH"
     mock_obj.matrix_world = None
     mock_obj.bound_box = [
         (0.0, 0.0, 0.0),
@@ -110,6 +113,7 @@ def test_spatial_grid_spec_calculation():
 
 def test_spatial_grid_spec_split_z():
     mock_obj = MagicMock()
+    mock_obj.type = "MESH"
     mock_obj.matrix_world = None
     mock_obj.bound_box = [
         (0.0, 0.0, 0.0),
@@ -127,12 +131,12 @@ def test_spatial_grid_spec_split_z():
 
 def test_recenter_pivot_stationary_guard():
     # Null or invalid object must be a safe no-op without mutating state
-    assert MeshChunkSlicer._recenter_pivot_stationary(None) is None
+    assert recenter_pivot_stationary(None) is None
     mock_obj = MagicMock()
     mock_obj.type = "CAMERA"
     sentinel_loc = (1.0, 2.0, 3.0)
     mock_obj.location = sentinel_loc
-    assert MeshChunkSlicer._recenter_pivot_stationary(mock_obj) is None
+    assert recenter_pivot_stationary(mock_obj) is None
     assert mock_obj.location == sentinel_loc
     mock_obj.data.vertices.__iter__.assert_not_called()
 
@@ -151,7 +155,7 @@ def test_recenter_pivot_stationary_logic():
     mock_obj.matrix_world = None
 
     # Center is at (20, 30, 5)
-    MeshChunkSlicer._recenter_pivot_stationary(mock_obj)
+    recenter_pivot_stationary(mock_obj)
     assert abs(v0.co.x - (-10.0)) < 1e-4
     assert abs(v0.co.y - (-10.0)) < 1e-4
     assert abs(v1.co.x - 10.0) < 1e-4
@@ -235,3 +239,51 @@ def test_mesh_chunk_slicer_di_without_bpy_data():
     # When source_obj is None or invalid, returns empty list without error
     chunks = MeshChunkSlicer.slice_and_partition(None, grid, "Test", None, blend_data=MockBlendData())
     assert chunks == []
+
+
+def test_spatial_grid_and_chunker_validation_boundaries():
+    """Verify negative/sub-1m bounds, DependencyInjectionError, partitioning_mode, and singular matrix checks."""
+    import pytest
+    from core.chunking import _collect_cut_seam_vert_indices
+    from tests.conftest import MockBlendData
+
+    mock_obj = MagicMock()
+    mock_obj.type = "MESH"
+    mock_obj.matrix_world = None
+    mock_obj.bound_box = [(0.0, 0.0, 0.0), (1.0, 1.0, 1.0)]
+
+    for bad_val in (0.0, -5.0, float("nan"), True):
+        with pytest.raises(ValueError, match="positive finite"):
+            SpatialGridSpec.from_object(mock_obj, cell_size_meters=bad_val)
+
+    sub_spec = SpatialGridSpec.from_object(mock_obj, cell_size_meters=0.25)
+    assert sub_spec.num_cells_x == 4
+    assert sub_spec.cell_size_x == pytest.approx(0.25)
+
+    with pytest.raises(DependencyInjectionError, match="blend_data"):
+        MeshChunkSlicer.slice_and_partition(mock_obj, sub_spec, "Asset", None, blend_data=None)  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError, match="Unsupported partitioning_mode"):
+        MeshChunkSlicer.slice_and_partition(
+            mock_obj, sub_spec, "Asset", None, partitioning_mode="OCTREE_BOGUS", blend_data=MockBlendData()
+        )
+
+    assert _collect_cut_seam_vert_indices(MagicMock(), None, SpatialGridSpec()) == set()
+
+    # Singular world matrix raises TopologyError during slice_and_partition
+    from unittest.mock import patch
+    import core.chunking as chunking_mod
+
+    singular_obj = MagicMock()
+    singular_obj.type = "MESH"
+    singular_obj.name = "SingularObj"
+    singular_obj.matrix_world.inverted.side_effect = ValueError("not invertible")
+    fake_eval_mesh = MagicMock()
+    fake_eval_mesh.polygons = [MagicMock()]
+    with (
+        patch.object(chunking_mod, "bpy", MagicMock()),
+        patch.object(chunking_mod, "bmesh", MagicMock()),
+        patch.object(chunking_mod.ModifierManager, "get_evaluated_mesh", return_value=(fake_eval_mesh, None)),
+    ):
+        with pytest.raises(TopologyError, match="Singular world matrix"):
+            MeshChunkSlicer.slice_and_partition(singular_obj, sub_spec, "Asset", None, blend_data=MockBlendData())

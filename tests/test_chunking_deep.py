@@ -16,7 +16,7 @@ from core.chunking import (
     MeshChunkSlicer,
     SpatialGridSpec,
 )
-from core.compat import Matrix, Vector
+from core.compat import Matrix, Vector, recenter_pivot_stationary
 
 
 class MockBoundBoxObject:
@@ -39,7 +39,7 @@ class MockBoundBoxObject:
             (10.0, 10.0, 5.0),
             (-10.0, 10.0, 5.0),
         ]
-        self.matrix_world = matrix_world or (Matrix.Identity(4) if Matrix else MagicMock())
+        self.matrix_world = matrix_world or (Matrix.Identity(4) if Matrix else None)
 
 
 class MockBlendData:
@@ -220,9 +220,9 @@ def test_adaptive_clusterer_with_z_split():
     clustered = AdaptiveCellClusterer.cluster_cells(buckets, spec, target_polys_per_cluster=100)
 
     # Z=0 has 2 cells grouped into cluster
-    assert "Cluster_X0-1_Y0-1_Z0" in clustered
+    assert "Cluster_X0-1_Y0-0_Z0" in clustered
     # Z=1 has 1 cell left as individual chunk
-    assert "Cluster_X0-1_Y0-1_Z1" in clustered
+    assert "Chunk_X0_Y0_Z1" in clustered
 
 
 # ==============================================================================
@@ -300,20 +300,20 @@ def test_recenter_pivot_stationary_chunk_slicer():
             self.co = Vector((x, y, z)) if Vector else MagicMock(x=x, y=y, z=z)
 
     # Empty and non-mesh guards
-    MeshChunkSlicer._recenter_pivot_stationary(None)
+    recenter_pivot_stationary(None)
     arm = MockBoundBoxObject()
     arm.type = "ARMATURE"
-    MeshChunkSlicer._recenter_pivot_stationary(arm)  # type: ignore[arg-type]
+    recenter_pivot_stationary(arm)  # type: ignore[arg-type]
 
     # Empty vertices
     empty = MockBoundBoxObject()
     empty.data = MagicMock(vertices=[])
-    MeshChunkSlicer._recenter_pivot_stationary(empty)  # type: ignore[arg-type]
+    recenter_pivot_stationary(empty)  # type: ignore[arg-type]
 
     # Already centered
     centered = MockBoundBoxObject()
     centered.data = MagicMock(vertices=[MockVertex(-1, 0, 0), MockVertex(1, 0, 0)])
-    MeshChunkSlicer._recenter_pivot_stationary(centered)  # type: ignore[arg-type]
+    recenter_pivot_stationary(centered)  # type: ignore[arg-type]
     assert abs(centered.data.vertices[0].co.x - (-1.0)) < 1e-4
 
     # Offset vertices
@@ -322,7 +322,7 @@ def test_recenter_pivot_stationary_chunk_slicer():
     v2 = MockVertex(20, 0, 0)
     offset.data = MagicMock(vertices=[v1, v2])
     offset.matrix_world = Matrix.Identity(4) if Matrix else MagicMock()
-    MeshChunkSlicer._recenter_pivot_stationary(offset)  # type: ignore[arg-type]
+    recenter_pivot_stationary(offset)  # type: ignore[arg-type]
     assert abs(v1.co.x - (-5.0)) < 1e-4
     assert abs(v2.co.x - 5.0) < 1e-4
 
@@ -342,7 +342,7 @@ def test_mesh_chunk_slicer_execution_flow():
     mock_mat = MagicMock()
     mock_mat.inverted.return_value = mock_mat
     mock_mat.to_3x3.return_value.transposed.return_value = mock_mat
-    mock_mat.__matmul__.return_value = Vector((0.0, 0.0, 0.0)) if Vector else MagicMock()
+    mock_mat.__matmul__.side_effect = lambda v: v
     source_obj.matrix_world = mock_mat
 
     mock_eval_mesh = MagicMock(polygons=[MagicMock()])
@@ -366,6 +366,12 @@ def test_mesh_chunk_slicer_execution_flow():
     class MockVec:
         def __init__(self, co):
             self.x, self.y, self.z = co[0], co[1], co[2]
+
+        @property
+        def length(self) -> float:
+            import math
+
+            return math.sqrt(self.x * self.x + self.y * self.y + self.z * self.z)
 
         def normalized(self):
             return self

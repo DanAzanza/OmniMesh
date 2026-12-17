@@ -179,8 +179,9 @@ class TestCollisionDecomposerDeep:
                 geom_ids = {id(g) for g in geom}
                 bm.verts[:] = [v for v in bm.verts if id(v) not in geom_ids]
 
-        def _fake_hull(_bm: Any, input: Any, use_existing_faces: bool = False) -> dict[str, Any]:
+        def _fake_hull(bm: Any, input: Any, use_existing_faces: bool = False) -> dict[str, Any]:
             ext_calls.append(("hull", len(input)))
+            bm.faces[:] = [_FakeBMFace() for _ in range(4)]
             # Intentionally return duplicate unused_vert across both lists to verify deduplication
             return {"geom_unused": [unused_vert], "geom_interior": [unused_vert]}
 
@@ -192,7 +193,7 @@ class TestCollisionDecomposerDeep:
         with patch.object(cd_mod, "bmesh", fake_bmesh), patch.object(cd_mod, "Vector", Vector):
             ok = CollisionDecomposer.harden_convex_hull(bm_needle, max_verts=4)  # type: ignore[arg-type]
             assert ok is True
-            # Planar + needle offsets expand 6 verts -> 18 verts before first hull, then clamped to 4
+            # Planar + needle offsets expand 6 verts -> 30 verts before first hull, then clamped to 4
             assert len(bm_needle.verts) == 4
             assert ("EDGES_FACES", 2) in ext_calls
             assert any(ctx == "hull" for ctx, _ in ext_calls)
@@ -306,13 +307,15 @@ class TestCollisionDecomposerDeep:
 
         # 2. from_mesh raises BMESH_OP_ERRORS -> frees bm_master and re-raises
         bad_load_bm = _FakeBM([])
-        bad_mesh_obj: Any = SimpleNamespace(scale=(1.0, 1.0, 1.0), data=SimpleNamespace(raise_on_load=True))
+        bad_mesh_obj: Any = SimpleNamespace(
+            name="BadMesh", scale=(1.0, 1.0, 1.0), data=SimpleNamespace(raise_on_load=True)
+        )
         eval_obj = SimpleNamespace(to_mesh_clear=MagicMock())
         with (
             patch.object(cd_mod, "bmesh", _make_bmesh_module(new_bm=lambda: bad_load_bm)),
             patch("core.modifiers.ModifierManager.get_evaluated_mesh", return_value=(bad_mesh_obj.data, eval_obj)),
         ):
-            with pytest.raises(RuntimeError, match="corrupt mesh"):
+            with pytest.raises(TopologyError, match="corrupt mesh"):
                 CollisionDecomposer.decompose_mesh_to_hulls(source_obj=bad_mesh_obj)
             assert bad_load_bm.freed is True
             eval_obj.to_mesh_clear.assert_called_once()
@@ -356,10 +359,64 @@ class TestCollisionDecomposerDeep:
             patch.object(cd_mod, "Vector", Vector),
             patch.object(CollisionDecomposer, "measure_hull_concavity", return_value=1.0),
         ):
-            with pytest.raises(RuntimeError, match="bisect boom"):
+            with pytest.raises(TopologyError, match="bisect boom"):
                 CollisionDecomposer.decompose_mesh_to_hulls(
                     bm_source=crash_master,
                     k_target=2,
                     concavity_threshold=0.01,  # type: ignore[arg-type]
                 )
             assert all(c.freed for c in created_bms)
+
+    def test_decomposer_negative_and_boundary_guards(self) -> None:
+        # 1. Empty, wrong-shape, or all-NaN PCA input safely returns default Z-axis fallback
+        for bad_pts in (
+            np.zeros((0, 3), dtype=np.float64),
+            np.zeros((4, 2), dtype=np.float64),
+            np.array([[0.0, 0.0, float("nan")]]),
+        ):
+            c_fb, n_fb = CollisionDecomposer.compute_pca_splitting_plane(bad_pts)
+            assert (c_fb.x, c_fb.y, c_fb.z) == pytest.approx((0.0, 0.0, 0.0))
+            assert (n_fb.x, n_fb.y, n_fb.z) == pytest.approx((0.0, 0.0, 1.0))
+
+        # 2. 0D coincident point cloud rejected cleanly (False)
+        coincident_bm = _FakeBM([_FakeBMVert((1.0, 2.0, 3.0)) for _ in range(4)])
+        with patch.object(cd_mod, "bmesh", _make_bmesh_module()), patch.object(cd_mod, "Vector", Vector):
+            assert CollisionDecomposer.harden_convex_hull(coincident_bm) is False  # type: ignore[arg-type]
+
+        # 3. max_verts < 4 raises ValueError
+        valid_bm = _FakeBM([_FakeBMVert((float(i % 2), float((i // 2) % 2), float(i // 4))) for i in range(6)])
+        with patch.object(cd_mod, "bmesh", _make_bmesh_module()), patch.object(cd_mod, "Vector", Vector):
+            with pytest.raises(ValueError, match="max_verts"):
+                CollisionDecomposer._clamp_hull_vertex_budget(valid_bm, max_verts=3)  # type: ignore[arg-type]
+
+        # 4. k_target <= 0 returns [] without loading bmesh
+        with patch.object(cd_mod, "bmesh", _make_bmesh_module()):
+            assert CollisionDecomposer.decompose_mesh_to_hulls(bm_source=valid_bm, k_target=0) == []  # type: ignore[arg-type]
+
+        # 5. Mid-hardening error frees both current failing cluster and already-hardened hulls exactly once
+        c1 = _FakeBM([_FakeBMVert((float(i % 2), 0.0, float(i // 2))) for i in range(4)])
+        c2 = _FakeBM([_FakeBMVert((float(i % 2), 1.0, float(i // 2))) for i in range(4)])
+        freed_ids: list[int] = []
+
+        for cl in (c1, c2):
+            orig_free = cl.free
+
+            def _record_free(orig=orig_free, obj=cl) -> None:
+                freed_ids.append(id(obj))
+                orig()
+
+            cl.free = _record_free  # type: ignore[method-assign]
+
+        def _harden_side_effect(bm: Any, max_verts: int = 32, scale_factor: float = 1.0) -> bool:
+            if bm is c2:
+                raise TopologyError("harden failed")
+            return True
+
+        with (
+            patch.object(cd_mod, "bmesh", _make_bmesh_module()),
+            patch.object(CollisionDecomposer, "harden_convex_hull", side_effect=_harden_side_effect),
+        ):
+            with pytest.raises(TopologyError, match="harden failed"):
+                CollisionDecomposer._harden_clusters([c1, c2], max_verts_per_hull=16, scale_factor=1.0)  # type: ignore[list-item]
+        assert freed_ids.count(id(c1)) == 1
+        assert freed_ids.count(id(c2)) == 1

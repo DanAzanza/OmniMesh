@@ -212,3 +212,30 @@ class TestCollisionPipeline(unittest.TestCase):
                 # A cube hull must have 8 verts and 12 triangles (not 18 polygons with leftover quads)
                 self.assertEqual(len(c_crate.vertices), 8)
                 self.assertEqual(len(c_crate.polygons), 12)
+
+    def test_collider_removal_preserves_other_asset_colliders(self) -> None:
+        """Verify removing colliders for one asset preserves sibling asset colliders in Blender."""
+        from core.collision import CollisionManager
+
+        with in_blender_sandbox() as scene:
+            if scene is None or bpy is None:
+                return
+            objs_a = create_hierarchy_fixture("SM_KeepAsset")
+            objs_b = create_hierarchy_fixture("SM_PurgeAsset")
+            CollisionManager.generate_colliders_for_objects(
+                objs_a, "SM_KeepAsset", hull_count=1, scene=scene, blend_data=bpy.data
+            )
+            CollisionManager.generate_colliders_for_objects(
+                objs_b, "SM_PurgeAsset", hull_count=1, scene=scene, blend_data=bpy.data
+            )
+            keep_coll = bpy.data.collections.get("SM_KeepAsset_Colliders")
+            purge_coll = bpy.data.collections.get("SM_PurgeAsset_Colliders")
+            self.assertIsNotNone(keep_coll)
+            self.assertIsNotNone(purge_coll)
+            keep_count_before = len(list(keep_coll.objects)) if keep_coll else 0
+            self.assertGreater(keep_count_before, 0)
+
+            removed = CollisionManager.remove_colliders_for_objects(objs_b, "SM_PurgeAsset", blend_data=bpy.data)
+            self.assertGreater(removed, 0)
+            self.assertEqual(len(list(keep_coll.objects)) if keep_coll else 0, keep_count_before)
+            self.assertEqual(len(list(purge_coll.objects)) if purge_coll else 0, 0)

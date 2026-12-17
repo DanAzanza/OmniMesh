@@ -12,7 +12,7 @@ else:
 
 from typing import Any, cast
 
-from core.exceptions import CollectionHierarchyError
+from core.exceptions import CollectionHierarchyError, DependencyInjectionError
 from core.hierarchy import (
     CollectionCloneDAG,
     MeshMergeEngine,
@@ -25,8 +25,16 @@ from tests.conftest import MockBlendData, MockMeshObject
 
 
 class DummyBone(_MockBase):
-    def __init__(self, name: str, matrix_local: Any = None):
+    def __init__(
+        self,
+        name: str,
+        matrix_local: Any = None,
+        use_relative_parent: bool = True,
+        length: float = 0.0,
+    ):
         self.name = name
+        self.use_relative_parent = use_relative_parent
+        self.length = length
         self.matrix_local = matrix_local or [
             [1.0, 0.0, 0.0, 0.0],
             [0.0, 1.0, 0.0, 0.0],
@@ -90,13 +98,13 @@ def test_consolidate_and_merge_meshes_null_or_empty():
 
 
 def test_consolidate_and_merge_meshes_missing_blend_data_fails_closed():
-    """Verify consolidate_and_merge_meshes returns None when blend_data is omitted."""
+    """Verify consolidate_and_merge_meshes raises DependencyInjectionError when blend_data is omitted."""
+    import pytest
+
     dummy_mesh_obj = DummyObject([[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]])
     dummy_mesh_obj.data = object()
-    res = MeshMergeEngine.consolidate_and_merge_meshes(
-        [cast(Any, dummy_mesh_obj)], "Merged", blend_data=cast(Any, None)
-    )
-    assert res is None
+    with pytest.raises(DependencyInjectionError, match="blend_data"):
+        MeshMergeEngine.consolidate_and_merge_meshes([cast(Any, dummy_mesh_obj)], "Merged", blend_data=cast(Any, None))
 
 
 def test_collection_clone_dag_sibling_collection_lifecycle():
@@ -269,6 +277,7 @@ def _make_rig_check_obj(
     obj.matrix_world = MagicMock()
     obj.matrix_world.copy.return_value = obj.matrix_world
     obj.matrix_world.inverted.return_value = obj.matrix_world
+    obj.get.side_effect = lambda _k, default=None: default
     return obj
 
 

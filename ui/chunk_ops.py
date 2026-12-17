@@ -30,7 +30,8 @@ else:
         Operator = object
 
 try:
-    from ..core.chunking import HLODClusterMerger, MeshChunkSlicer, SpatialGridSpec
+    from ..core.chunk_merger import HLODClusterMerger
+    from ..core.chunking import MeshChunkSlicer, SpatialGridSpec
     from ..core.decimator import MeshDecimator
     from ..core.hierarchy import LayerCollectionGuard
     from ..core.materials import MaterialOptimizer
@@ -44,7 +45,8 @@ try:
         safe_report,
     )
 except (ImportError, ValueError):
-    from core.chunking import HLODClusterMerger, MeshChunkSlicer, SpatialGridSpec
+    from core.chunk_merger import HLODClusterMerger
+    from core.chunking import MeshChunkSlicer, SpatialGridSpec
     from core.decimator import MeshDecimator
     from core.hierarchy import LayerCollectionGuard
     from core.materials import MaterialOptimizer
@@ -121,6 +123,7 @@ class LOD_OT_spatial_chunk_and_generate(Operator):
                     target_collection=lod0_coll,
                     partitioning_mode=part_mode,
                     target_cluster_polys=target_polys,
+                    context=context,
                     blend_data=bdata,
                 )
                 chunk_objs_lod0.extend(objs)

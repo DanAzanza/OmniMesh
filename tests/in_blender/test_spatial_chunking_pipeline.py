@@ -57,7 +57,7 @@ class TestSpatialChunkingPipeline(unittest.TestCase):
 
     def test_spatial_chunk_and_hlod_generation(self) -> None:
         """Verify spatial chunking partitions meshes and builds HLOD clusters."""
-        from core.chunking import HLODClusterMerger
+        from core.chunk_merger import HLODClusterMerger
 
         with in_blender_sandbox() as scene:
             if scene is None or bpy is None:
@@ -82,6 +82,48 @@ class TestSpatialChunkingPipeline(unittest.TestCase):
             if merged:
                 mesh_data: Any = merged.data
                 self.assertGreater(len(mesh_data.polygons), 0)
+
+    def test_mirrored_chunk_merge_preserves_positive_signed_volume(self) -> None:
+        """Verify negative-determinant chunk merges reverse winding so outward mesh volume remains positive."""
+        import bmesh
+        from core.chunk_merger import HLODClusterMerger
+
+        with in_blender_sandbox() as scene:
+            if scene is None or bpy is None:
+                return
+
+            def _make_cube(name: str, loc: tuple[float, float, float], scale: tuple[float, float, float]) -> Any:
+                m = bpy.data.meshes.new(f"{name}_Mesh")
+                bm = bmesh.new()
+                bmesh.ops.create_cube(bm, size=1.0)
+                bm.to_mesh(m)
+                bm.free()
+                o = bpy.data.objects.new(name, m)
+                o.location = loc
+                o.scale = scale
+                scene.collection.objects.link(o)
+                return o
+
+            # valid_chunks[0] sets the positive-det reference space; obj_mirrored applies a negative determinant flip
+            obj_ref = _make_cube("RefChunk", (0.0, 0.0, 0.0), (1.0, 1.0, 1.0))
+            obj_mirrored = _make_cube("MirroredChunk", (3.0, 0.0, 0.0), (-1.0, 1.0, 1.0))
+            scene.view_layers[0].update()
+
+            merged = HLODClusterMerger.merge_chunks_for_hlod(
+                [obj_ref, obj_mirrored],
+                "SM_Mirrored_HLOD",
+                None,
+                blend_data=bpy.data,
+            )
+            self.assertIsNotNone(merged)
+            if merged is not None:
+                bm_out = bmesh.new()
+                try:
+                    bm_out.from_mesh(cast(Any, merged.data))
+                    # Two disjoint unit cubes with outward normals must sum to +2.0 signed volume (0.0 if flipped)
+                    self.assertGreater(bm_out.calc_volume(signed=True), 1.8)
+                finally:
+                    bm_out.free()
 
 
 if __name__ == "__main__":

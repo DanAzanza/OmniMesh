@@ -8,7 +8,8 @@ import math
 from unittest.mock import MagicMock
 import numpy as np
 
-from core.collision import CollisionDecomposer, CollisionManager
+from core.collision import CollisionManager
+from core.collision_decomposer import CollisionDecomposer
 
 
 def test_pca_splitting_plane_basic():
@@ -295,6 +296,7 @@ def test_collision_collection_nested_under_root_asset(monkeypatch):
 
     mesh_obj = MagicMock()
     mesh_obj.name = "SM_Plane"
+    mesh_obj.type = "MESH"
     mesh_obj.matrix_world = MagicMock()
     mesh_obj.data = MagicMock()
 
@@ -336,12 +338,14 @@ def test_collision_area_none_data_safeguard(monkeypatch):
 
     obj_valid = MagicMock()
     obj_valid.name = "SM_Valid"
+    obj_valid.type = "MESH"
     p1 = MagicMock()
     p1.area = 5.0
     obj_valid.data.polygons = [p1]
 
     obj_invalid = MagicMock()
     obj_invalid.name = "SM_Invalid"
+    obj_invalid.type = "MESH"
     obj_invalid.data = None
 
     # Must safely calculate total area without raising AttributeError for obj_invalid.data
@@ -438,6 +442,7 @@ def test_allocate_hull_budgets_and_world_area():
 
     # World-scale area multiplies local polygon area by (sx*sy*sz)^(2/3)
     obj = MagicMock()
+    obj.type = "MESH"
     poly = MagicMock()
     poly.area = 2.0
     obj.data.polygons = [poly]
@@ -467,7 +472,7 @@ def test_consolidated_mode_skips_none_data_and_evaluates_modifiers(monkeypatch):
     eval_obj = MagicMock()
     eval_calls: list[str] = []
 
-    def _fake_eval(obj, preserve_armature=True):
+    def _fake_eval(obj, preserve_armature=True, context=None):
         eval_calls.append(obj.name)
         return obj.data, eval_obj
 
@@ -588,3 +593,58 @@ def test_operator_collection_first_and_target_scope(monkeypatch):
         assert gen_mock.call_count == 1
         assert gen_mock.call_args.args[1] == "AssetB"
         assert props.last_generated_collider_count == 1
+
+
+def test_collision_mode_validation_owner_guard_and_context_forwarding(monkeypatch):
+    """Verify invalid mode raises ValueError, removal preserves sibling-owned colliders, and context forwards."""
+    from typing import Any, cast
+
+    import pytest
+    import core.collision as col_mod
+    import core.modifiers as mod_mod
+    from tests.conftest import MockBlendData, MockMeshObject
+
+    mock_bdata = MockBlendData()
+    monkeypatch.setattr(col_mod, "bpy", MagicMock())
+    monkeypatch.setattr(col_mod, "bmesh", MagicMock())
+
+    obj1 = MockMeshObject(name="SM_Door_LOD0", poly_count=4)
+    obj1.matrix_world = MagicMock()
+    with pytest.raises(ValueError, match="Unsupported collision mode"):
+        CollisionManager.generate_colliders_for_objects([obj1], "SM_Door", mode="VOXEL", blend_data=mock_bdata)
+
+    # Cross-asset owner guard: UCX_SM_Door exists in same asset coll, but tagged _om_asset_base='OtherAsset'
+    foreign_col = MagicMock()
+    foreign_col.name = "UCX_SM_Door_01"
+    foreign_col.get.side_effect = lambda k, default=None: (
+        True if k == "_is_collider" else "OtherAsset" if k == "_om_asset_base" else default
+    )
+    mock_objects = MagicMock()
+    mock_objects.__iter__.return_value = [foreign_col]
+    fake_bdata = MagicMock()
+    fake_bdata.objects = mock_objects
+    fake_bdata.collections.get.return_value = None
+    assert CollisionManager.remove_colliders_for_objects([obj1], "SM_Door", blend_data=fake_bdata) == 0
+    mock_objects.remove.assert_not_called()
+
+    # Context forwarding in CONSOLIDATED mode
+    obj2 = MockMeshObject(name="SM_Frame_LOD0", poly_count=4)
+    obj2.matrix_world = MagicMock()
+    seen_contexts: list[object] = []
+    sentinel_ctx = object()
+
+    def _fake_eval(obj, preserve_armature=True, context=None):
+        seen_contexts.append(context)
+        return obj.data, MagicMock()
+
+    monkeypatch.setattr(mod_mod.ModifierManager, "get_evaluated_mesh", _fake_eval)
+    monkeypatch.setattr(col_mod.CollisionDecomposer, "decompose_mesh_to_hulls", lambda *a, **kw: [MagicMock()])
+    CollisionManager.generate_colliders_for_objects(
+        [obj1, obj2],
+        "SM_Door",
+        mode="CONSOLIDATED",
+        hull_count=1,
+        context=cast(Any, sentinel_ctx),
+        blend_data=mock_bdata,  # type: ignore[arg-type]
+    )
+    assert seen_contexts == [sentinel_ctx, sentinel_ctx]

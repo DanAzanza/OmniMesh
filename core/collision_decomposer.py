@@ -5,11 +5,11 @@ Pure geometric decomposition solver for multi-convex collision generation in Omn
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, List, Tuple, cast
+from typing import TYPE_CHECKING, cast
 
 import numpy as np
 
-from .compat import Vector, run_cleanup_step
+from .compat import Vector, run_cleanup_step, safe_free_bmesh
 from .exceptions import TopologyError
 
 if TYPE_CHECKING:
@@ -30,29 +30,129 @@ logger = logging.getLogger(__name__)
 BMESH_OP_ERRORS = (RuntimeError, ValueError, IndexError, ReferenceError)
 
 
+def _add_axis_offset_verts(
+    bm: bmesh.types.BMesh,
+    coords: np.ndarray,
+    axis_vec: Vector,
+    half_thickness: float,
+) -> None:
+    """Appends symmetric positive and negative offset vertices along a principal normal axis."""
+    ox = axis_vec.x * half_thickness
+    oy = axis_vec.y * half_thickness
+    oz = axis_vec.z * half_thickness
+    for co in coords:
+        cx, cy, cz = float(co[0]), float(co[1]), float(co[2])
+        bm.verts.new((cx + ox, cy + oy, cz + oz))
+        bm.verts.new((cx - ox, cy - oy, cz - oz))
+
+
+def _extrude_degenerate_dimensions(
+    bm: bmesh.types.BMesh,
+    coords: np.ndarray,
+    s: np.ndarray,
+    vh: np.ndarray,
+    effective_thickness: float,
+) -> None:
+    """Thickens 2D planar sheets or 1D collinear needles symmetrically before 3D hull computation."""
+    s_max = float(s[0])
+    rel_s1 = float(s[1]) / s_max
+    rel_s2 = float(s[2]) / s_max
+    half_thick = 0.5 * effective_thickness
+
+    if rel_s2 < 1e-3:
+        normal = Vector((float(vh[2][0]), float(vh[2][1]), float(vh[2][2]))).normalized()
+        if normal.length < 1e-8:
+            normal = Vector((0.0, 0.0, 1.0))
+        _add_axis_offset_verts(bm, coords, normal, half_thick)
+
+        if rel_s1 < 1e-3:
+            normal_sec = Vector((float(vh[1][0]), float(vh[1][1]), float(vh[1][2]))).normalized()
+            if normal_sec.length < 1e-8:
+                normal_sec = Vector((0.0, 1.0, 0.0))
+            _add_axis_offset_verts(bm, coords, normal_sec, half_thick)
+
+
+def _avg_scale_from_vec(s: object) -> float:
+    """Computes clamped mean absolute axis scale from a 3-element scale vector."""
+    seq = cast("tuple[float, float, float]", s)
+    return max(1e-4, (abs(float(seq[0])) + abs(float(seq[1])) + abs(float(seq[2]))) / 3.0)
+
+
+def _compute_world_scale_factor(source_obj: bpy.types.Object | None) -> float:
+    """Computes average world-space object scale factor with safe fallback."""
+    if source_obj is None:
+        return 1.0
+    try:
+        if source_obj.matrix_world is not None:
+            return _avg_scale_from_vec(source_obj.matrix_world.to_scale())
+    except (AttributeError, TypeError, ValueError):
+        return _avg_scale_from_vec(source_obj.scale)
+    return _avg_scale_from_vec(source_obj.scale)
+
+
+def _load_source_bmesh(
+    source_obj: bpy.types.Object | None,
+    bm_source: bmesh.types.BMesh | None,
+    context: bpy.types.Context | None,
+) -> bmesh.types.BMesh | None:
+    """Builds the initial decomposition BMesh from bm_source or evaluated source_obj."""
+    if bmesh is None:
+        return None
+    if bm_source is not None:
+        return bm_source.copy()
+    if source_obj is None or source_obj.data is None:
+        return None
+
+    eval_mesh = None
+    eval_obj = None
+    bm_master = bmesh.new()
+    try:
+        try:
+            from .modifiers import ModifierManager
+
+            eval_mesh, eval_obj = ModifierManager.get_evaluated_mesh(
+                source_obj, preserve_armature=True, context=context
+            )
+        except (RuntimeError, ValueError, AttributeError) as exc:
+            eval_mesh = None
+            logger.debug("Failed evaluating modifier mesh for collision: %s", exc)
+        src_mesh = eval_mesh if eval_mesh is not None else cast("bpy.types.Mesh", source_obj.data)
+        bm_master.from_mesh(src_mesh)
+        return bm_master
+    except BMESH_OP_ERRORS as exc:
+        safe_free_bmesh(bm_master)
+        raise TopologyError(
+            f"Failed loading mesh '{source_obj.name}' into collision decomposition BMesh: {exc}."
+        ) from exc
+    finally:
+        if eval_obj is not None:
+            eval_obj.to_mesh_clear()
+
+
 class CollisionDecomposer:
-    """
-    Core mathematical and geometric decomposition solver for multi-convex collision generation.
-    """
+    """Core mathematical and geometric decomposition solver for multi-convex collision generation."""
 
     @staticmethod
-    def compute_pca_splitting_plane(coords: np.ndarray) -> Tuple[Vector, Vector]:
-        """
-        Calculates geometric centroid and primary principal axis (normal) via SVD.
-        Stride-samples large point clouds (> 8192 vertices) for sub-millisecond PCA.
-        """
-        if len(coords) == 0:
+    def compute_pca_splitting_plane(coords: np.ndarray) -> tuple[Vector, Vector]:
+        """Calculates geometric centroid and primary principal axis (normal) via SVD."""
+        arr = np.asarray(coords, dtype=np.float64)
+        if arr.ndim != 2 or arr.shape[1] != 3 or len(arr) == 0:
             return Vector((0.0, 0.0, 0.0)), Vector((0.0, 0.0, 1.0))
 
-        if len(coords) > 8192:
-            step = max(1, len(coords) // 8192)
-            coords = coords[::step]
+        finite_mask = np.all(np.isfinite(arr), axis=1)
+        arr = arr[finite_mask]
+        if len(arr) == 0:
+            return Vector((0.0, 0.0, 0.0)), Vector((0.0, 0.0, 1.0))
 
-        centroid_np = np.mean(coords, axis=0)
-        centered = coords - centroid_np
+        if len(arr) > 8192:
+            step = max(1, len(arr) // 8192)
+            arr = arr[::step]
+
+        centroid_np = np.mean(arr, axis=0)
+        centered = arr - centroid_np
         centroid_vec = Vector((float(centroid_np[0]), float(centroid_np[1]), float(centroid_np[2])))
 
-        if len(coords) < 3:
+        if len(arr) < 3:
             return centroid_vec, Vector((0.0, 0.0, 1.0))
 
         try:
@@ -67,16 +167,11 @@ class CollisionDecomposer:
 
     @staticmethod
     def measure_hull_concavity(bm_source: bmesh.types.BMesh | None, bm_hull: bmesh.types.BMesh | None) -> float:
-        """
-        Measures maximum surface deviation between source mesh geometry and its candidate convex hull.
-        Uses stratified sampling on large meshes to bound computation time while guaranteeing coverage.
-        """
-        if not bm_source or not bm_hull:
+        """Measures maximum surface deviation between source mesh geometry and its candidate convex hull."""
+        if not bm_source or not bm_hull or not BVHTree:
             return 0.0
         n_faces = len(bm_source.faces)
         if n_faces == 0 or len(bm_hull.faces) == 0:
-            return 0.0
-        if not BVHTree:
             return 0.0
 
         try:
@@ -84,23 +179,20 @@ class CollisionDecomposer:
             if not hull_bvh:
                 return 0.0
 
-            max_dist = 0.0
             if n_faces <= 500:
-                test_faces = bm_source.faces
+                test_faces = list(bm_source.faces)
             else:
                 bm_source.faces.ensure_lookup_table()
                 step = max(1, n_faces // 450)
-                indices = set(range(0, n_faces, step))
-                indices.add(0)
-                indices.add(n_faces - 1)
+                indices = set(range(0, n_faces, step)) | {0, n_faces - 1}
                 test_faces = [bm_source.faces[i] for i in indices if i < n_faces and bm_source.faces[i].is_valid]
 
+            max_dist = 0.0
             for f in test_faces:
-                center = f.calc_center_median()
-                _, _, _, dist = hull_bvh.find_nearest(center)
-                if dist and dist > max_dist:
-                    max_dist = dist
-            return float(max_dist)
+                _, _, _, dist = hull_bvh.find_nearest(f.calc_center_median())
+                if dist is not None and dist > max_dist:
+                    max_dist = float(dist)
+            return max_dist
         except (RuntimeError, ValueError, AttributeError, ReferenceError) as exc:
             raise TopologyError(
                 f"BVH concavity measurement failed: {exc}. Verify source and hull BMesh state."
@@ -108,10 +200,7 @@ class CollisionDecomposer:
 
     @staticmethod
     def _farthest_point_sample(pts: np.ndarray, k: int) -> np.ndarray:
-        """
-        Selects ``k`` spatially extreme vertices via vectorized greedy Farthest-Point Sampling.
-        Preserves the outer silhouette of convex hulls while bounding vertex count.
-        """
+        """Selects ``k`` spatially extreme vertices via vectorized greedy Farthest-Point Sampling."""
         n_pts = len(pts)
         if k <= 0:
             return pts[:0]
@@ -125,7 +214,7 @@ class CollisionDecomposer:
 
         for _ in range(k - 1):
             nxt = int(np.argmax(min_dist2))
-            if nxt in selected:
+            if float(min_dist2[nxt]) <= 1e-18 or nxt in selected:
                 break
             selected.append(nxt)
             dist2 = np.sum((pts - pts[nxt]) ** 2, axis=1)
@@ -135,11 +224,7 @@ class CollisionDecomposer:
 
     @staticmethod
     def _compute_clean_convex_hull(bm: bmesh.types.BMesh) -> None:
-        """
-        Replaces any existing faces/edges with a closed, manifold 3D convex hull over ``bm.verts``.
-        Pre-purging existing edges/faces prevents original concave faces from surviving inside the hull,
-        and deduplicating unused/interior vertices prevents BMesh duplicate-element delete errors.
-        """
+        """Replaces existing faces/edges with a closed manifold 3D convex hull over ``bm.verts``."""
         if not bmesh:
             return
 
@@ -170,12 +255,7 @@ class CollisionDecomposer:
         min_thickness: float = 0.02,
         scale_factor: float = 1.0,
     ) -> bool:
-        """
-        Hardens BMesh into a closed, manifold 3D convex hull:
-        1. SVD Relative Eccentricity Check: If thin 2D sheet or 1D needle, adds thickness vertices.
-        2. Computes a clean convex hull over vertices without retaining original concave faces.
-        3. Clamps vertex budget to ``max_verts`` via Farthest-Point Sampling + clean re-hull.
-        """
+        """Hardens BMesh into a closed manifold 3D convex hull within vertex budget."""
         if not bmesh or not bm or len(bm.verts) < 3:
             return False
 
@@ -184,49 +264,17 @@ class CollisionDecomposer:
         bm.edges.ensure_lookup_table()
 
         coords = np.array([v.co for v in bm.verts], dtype=np.float64)
-        if len(coords) < 3:
-            return False
-
-        # 1. Check for 2D Planar / 1D Collinear Degeneracy via SVD with relative eccentricity
         try:
             svd_coords = coords[:: max(1, len(coords) // 8192)] if len(coords) > 8192 else coords
             centered = svd_coords - np.mean(svd_coords, axis=0)
             _, s, vh = np.linalg.svd(centered, full_matrices=False)
-            s_max = max(1e-12, float(s[0]))
-            rel_s1 = float(s[1]) / s_max
-            rel_s2 = float(s[2]) / s_max
-
+            if float(s[0]) < 1e-8:
+                return False
             effective_thickness = max(1e-4, float(min_thickness) / max(1e-4, scale_factor))
-
-            if rel_s2 < 1e-3:
-                # Planar 2D sheet detected: append offset vertices along tertiary normal axis vh[2]
-                normal = Vector((float(vh[2][0]), float(vh[2][1]), float(vh[2][2]))).normalized()
-                if normal.length < 1e-8:
-                    normal = Vector((0.0, 0.0, 1.0))
-                ox, oy, oz = (
-                    normal.x * effective_thickness,
-                    normal.y * effective_thickness,
-                    normal.z * effective_thickness,
-                )
-                for co in coords:
-                    bm.verts.new((float(co[0] + ox), float(co[1] + oy), float(co[2] + oz)))
-
-                # If also 1D collinear needle: append offset vertices along secondary axis vh[1]
-                if rel_s1 < 1e-3:
-                    normal_sec = Vector((float(vh[1][0]), float(vh[1][1]), float(vh[1][2]))).normalized()
-                    if normal_sec.length < 1e-8:
-                        normal_sec = Vector((0.0, 1.0, 0.0))
-                    sx, sy, sz = (
-                        normal_sec.x * effective_thickness,
-                        normal_sec.y * effective_thickness,
-                        normal_sec.z * effective_thickness,
-                    )
-                    for co in coords:
-                        bm.verts.new((float(co[0] + sx), float(co[1] + sy), float(co[2] + sz)))
+            _extrude_degenerate_dimensions(bm, coords, s, vh, effective_thickness)
         except (np.linalg.LinAlgError, RuntimeError, ValueError) as exc:
             raise TopologyError(f"Planar hull extrusion failed: {exc}. Verify mesh geometry is valid.") from exc
 
-        # 2. Compute clean 3D Convex Hull
         try:
             cls._compute_clean_convex_hull(bm)
         except BMESH_OP_ERRORS as exc:
@@ -234,17 +282,15 @@ class CollisionDecomposer:
                 f"BMesh convex hull operation failed: {exc}. Verify mesh has >= 3 non-degenerate vertices."
             ) from exc
 
-        # 3. Vertex Budget Clamping
         cls._clamp_hull_vertex_budget(bm, max_verts=max_verts)
-        return len(bm.verts) >= 4
+        return len(bm.verts) >= 4 and len(bm.faces) >= 4
 
     @classmethod
     def _clamp_hull_vertex_budget(cls, bm: bmesh.types.BMesh | None, max_verts: int = 32) -> None:
-        """
-        Clamps convex hull vertices to ``max_verts`` using Farthest-Point Sampling and a single
-        clean convex hull rebuild so the result remains strictly convex, closed, and triangulated.
-        """
-        if not bmesh or not bm or max_verts < 4 or len(bm.verts) <= max_verts:
+        """Clamps convex hull vertices to ``max_verts`` via FPS sampling and clean re-hull."""
+        if max_verts < 4:
+            raise ValueError(f"max_verts must be >= 4 for a closed 3D convex hull, got {max_verts}.")
+        if not bmesh or not bm or len(bm.verts) <= max_verts:
             return
 
         try:
@@ -262,6 +308,135 @@ class CollisionDecomposer:
             ) from exc
 
     @classmethod
+    def _measure_cluster_concavity(cls, cl: bmesh.types.BMesh) -> float:
+        """Computes concavity deviation of cluster against its convex hull."""
+        if len(cl.verts) < 8 or bmesh is None:
+            return 0.0
+        bm_test = bmesh.new()
+        try:
+            cl.verts.ensure_lookup_table()
+            n_v = len(cl.verts)
+            step = max(1, n_v // 4096) if n_v > 4096 else 1
+            for i in range(0, n_v, step):
+                co = cl.verts[i].co
+                bm_test.verts.new((float(co[0]), float(co[1]), float(co[2])))
+            cls._compute_clean_convex_hull(bm_test)
+            return cls.measure_hull_concavity(cl, bm_test)
+        finally:
+            safe_free_bmesh(bm_test)
+
+    @classmethod
+    def _bisect_cluster_by_pca(
+        cls,
+        target_cluster: bmesh.types.BMesh,
+    ) -> tuple[bmesh.types.BMesh, bmesh.types.BMesh] | None:
+        """Splits target_cluster along its primary PCA axis, returning (child_a, child_b) or None if degenerate."""
+        if bmesh is None:
+            return None
+        target_cluster.verts.ensure_lookup_table()
+        n_target = len(target_cluster.verts)
+        step = max(1, n_target // 8192) if n_target > 8192 else 1
+        coords = np.array([target_cluster.verts[i].co for i in range(0, n_target, step)], dtype=np.float64)
+
+        split_origin, split_normal = cls.compute_pca_splitting_plane(coords)
+        origin_co = (split_origin.x, split_origin.y, split_origin.z)
+        normal_pos = (split_normal.x, split_normal.y, split_normal.z)
+        normal_neg = (-split_normal.x, -split_normal.y, -split_normal.z)
+
+        child_a = target_cluster.copy()
+        child_b = target_cluster.copy()
+        try:
+            bmesh.ops.bisect_plane(
+                child_a,
+                geom=child_a.verts[:] + child_a.edges[:] + child_a.faces[:],
+                plane_co=origin_co,
+                plane_no=normal_pos,
+                clear_outer=True,
+            )
+            bmesh.ops.bisect_plane(
+                child_b,
+                geom=child_b.verts[:] + child_b.edges[:] + child_b.faces[:],
+                plane_co=origin_co,
+                plane_no=normal_neg,
+                clear_outer=True,
+            )
+        except BMESH_OP_ERRORS as exc:
+            safe_free_bmesh(child_a)
+            safe_free_bmesh(child_b)
+            raise TopologyError(f"PCA bisect split failed: {exc}. Verify cluster BMesh topology.") from exc
+
+        if len(child_a.verts) >= 4 and len(child_b.verts) >= 4:
+            return child_a, child_b
+        safe_free_bmesh(child_a)
+        safe_free_bmesh(child_b)
+        return None
+
+    @classmethod
+    def _harden_clusters(
+        cls,
+        clusters: list[bmesh.types.BMesh],
+        max_verts_per_hull: int,
+        scale_factor: float,
+    ) -> list[bmesh.types.BMesh]:
+        """Hardens remaining clusters into convex hulls without double-freeing on error."""
+        final_hulls: list[bmesh.types.BMesh] = []
+        current_cluster: bmesh.types.BMesh | None = None
+        succeeded = False
+        try:
+            while clusters:
+                current_cluster = clusters.pop(0)
+                if cls.harden_convex_hull(current_cluster, max_verts=max_verts_per_hull, scale_factor=scale_factor):
+                    final_hulls.append(current_cluster)
+                else:
+                    safe_free_bmesh(current_cluster)
+                current_cluster = None
+            succeeded = True
+            return final_hulls
+        finally:
+            if not succeeded:
+                if current_cluster is not None:
+                    safe_free_bmesh(current_cluster)
+                for cl in clusters:
+                    safe_free_bmesh(cl)
+                for hull in final_hulls:
+                    safe_free_bmesh(hull)
+
+    @classmethod
+    def _split_worst_cluster_step(
+        cls,
+        active_clusters: list[tuple[bmesh.types.BMesh, float | None]],
+        completed_clusters: list[bmesh.types.BMesh],
+        effective_threshold: float,
+    ) -> bool:
+        """Evaluates concavity and splits the worst active cluster; returns False when within threshold."""
+        for idx, (cl, cached_err) in enumerate(active_clusters):
+            if cached_err is None:
+                active_clusters[idx] = (cl, cls._measure_cluster_concavity(cl))
+
+        worst_idx, (_, worst_concavity) = max(
+            enumerate(active_clusters),
+            key=lambda item: item[1][1] if item[1][1] is not None else -1.0,
+        )
+        if worst_concavity is None or worst_concavity <= effective_threshold:
+            return False
+
+        target_cluster, _ = active_clusters.pop(worst_idx)
+        split_done = False
+        try:
+            children = cls._bisect_cluster_by_pca(target_cluster)
+            if children is None:
+                completed_clusters.append(target_cluster)
+            else:
+                safe_free_bmesh(target_cluster)
+                active_clusters.append((children[0], None))
+                active_clusters.append((children[1], None))
+            split_done = True
+            return True
+        finally:
+            if not split_done:
+                safe_free_bmesh(target_cluster)
+
+    @classmethod
     def decompose_mesh_to_hulls(
         cls,
         source_obj: bpy.types.Object | None = None,
@@ -269,175 +444,40 @@ class CollisionDecomposer:
         max_verts_per_hull: int = 32,
         concavity_threshold: float = 0.05,
         bm_source: bmesh.types.BMesh | None = None,
-    ) -> List[bmesh.types.BMesh]:
-        """
-        Hierarchical Concavity-Driven Convex Decomposition (ACD).
-        Returns list of hardened BMesh objects representing convex collision hulls.
-        Accepts either source_obj (with .data) or a pre-assembled bm_source BMesh.
-        """
-        if not bmesh:
+        context: bpy.types.Context | None = None,
+    ) -> list[bmesh.types.BMesh]:
+        """Hierarchical Concavity-Driven Convex Decomposition returning closed convex hull BMeshes."""
+        if not bmesh or k_target <= 0:
             return []
 
-        scale_factor = 1.0
-        if source_obj is not None and bm_source is None:
-            s = source_obj.scale
-            scale_factor = max(1e-4, (abs(s[0]) + abs(s[1]) + abs(s[2])) / 3.0)
+        scale_factor = _compute_world_scale_factor(source_obj) if bm_source is None else 1.0
         effective_threshold = float(concavity_threshold) / scale_factor
 
-        eval_obj = None
-        if bm_source is not None:
-            bm_master = bm_source.copy()
-        elif source_obj and source_obj.data:
-            eval_mesh = None
-            try:
-                from .modifiers import ModifierManager
-
-                eval_mesh, eval_obj = ModifierManager.get_evaluated_mesh(source_obj, preserve_armature=True)
-            except (RuntimeError, ValueError, AttributeError) as exc:
-                eval_mesh = None
-                logger.debug("Failed evaluating modifier mesh for collision: %s", exc)
-            bm_master = bmesh.new()
-            try:
-                if eval_mesh:
-                    bm_master.from_mesh(eval_mesh)
-                else:
-                    src_mesh = cast("bpy.types.Mesh", source_obj.data)
-                    bm_master.from_mesh(src_mesh)
-            except BMESH_OP_ERRORS:
-                bm_master.free()
-                raise
-            finally:
-                if eval_obj:
-                    eval_obj.to_mesh_clear()
-        else:
+        bm_master = _load_source_bmesh(source_obj, bm_source, context)
+        if bm_master is None:
             return []
-
         if len(bm_master.verts) < 4:
-            bm_master.free()
+            safe_free_bmesh(bm_master)
             return []
 
-        clusters: List[bmesh.types.BMesh] = [bm_master]
-        completed_clusters: List[bmesh.types.BMesh] = []
-        target_cluster = None
-        child_a = None
-        child_b = None
-
-        concavity_cache: dict[int, float] = {}
-
-        def _get_concavity(cl: bmesh.types.BMesh) -> float:
-            c_key = id(cl)
-            if c_key in concavity_cache:
-                return concavity_cache[c_key]
-            if len(cl.verts) < 8:
-                concavity_cache[c_key] = 0.0
-                return 0.0
-            bm_test = bmesh.new()
-            try:
-                cl.verts.ensure_lookup_table()
-                n_v = len(cl.verts)
-                step = max(1, n_v // 4096) if n_v > 4096 else 1
-                for i in range(0, n_v, step):
-                    co = cl.verts[i].co
-                    bm_test.verts.new((float(co[0]), float(co[1]), float(co[2])))
-                cls._compute_clean_convex_hull(bm_test)
-                c_err = cls.measure_hull_concavity(cl, bm_test)
-                concavity_cache[c_key] = c_err
-                return c_err
-            finally:
-                bm_test.free()
-
+        active_clusters: list[tuple[bmesh.types.BMesh, float | None]] = [(bm_master, None)]
+        completed_clusters: list[bmesh.types.BMesh] = []
         decomposition_succeeded = False
         try:
-            while (len(clusters) + len(completed_clusters)) < k_target:
-                worst_idx = -1
-                worst_concavity = -1.0
+            while (len(active_clusters) + len(completed_clusters)) < k_target and active_clusters:
+                if not cls._split_worst_cluster_step(active_clusters, completed_clusters, effective_threshold):
+                    break
 
-                for idx, cluster in enumerate(clusters):
-                    c_err = _get_concavity(cluster)
-                    if c_err > worst_concavity:
-                        worst_concavity = c_err
-                        worst_idx = idx
-
-                if worst_idx == -1 or worst_concavity <= effective_threshold:
-                    break  # Sufficiently convex or no more splittable clusters
-
-                target_cluster = clusters.pop(worst_idx)
-                concavity_cache.pop(id(target_cluster), None)
-                target_cluster.verts.ensure_lookup_table()
-                n_target = len(target_cluster.verts)
-                if n_target > 8192:
-                    pca_step = max(1, n_target // 8192)
-                    coords = np.array(
-                        [target_cluster.verts[i].co for i in range(0, n_target, pca_step)], dtype=np.float64
-                    )
-                else:
-                    coords = np.array([v.co for v in target_cluster.verts], dtype=np.float64)
-                split_origin, split_normal = cls.compute_pca_splitting_plane(coords)
-                origin_co = (split_origin.x, split_origin.y, split_origin.z)
-                normal_pos = (split_normal.x, split_normal.y, split_normal.z)
-                normal_neg = (-split_normal.x, -split_normal.y, -split_normal.z)
-
-                child_a = target_cluster.copy()
-                child_b = target_cluster.copy()
-
-                # Slice child A
-                bmesh.ops.bisect_plane(
-                    child_a,
-                    geom=child_a.verts[:] + child_a.edges[:] + child_a.faces[:],
-                    plane_co=origin_co,
-                    plane_no=normal_pos,
-                    clear_outer=True,
-                )
-                # Slice child B (inverted plane normal)
-                bmesh.ops.bisect_plane(
-                    child_b,
-                    geom=child_b.verts[:] + child_b.edges[:] + child_b.faces[:],
-                    plane_co=origin_co,
-                    plane_no=normal_neg,
-                    clear_outer=True,
-                )
-
-                # Validate child clusters
-                if len(child_a.verts) >= 4 and len(child_b.verts) >= 4:
-                    target_cluster.free()
-                    target_cluster = None
-                    clusters.extend([child_a, child_b])
-                    child_a = None
-                    child_b = None
-                else:
-                    # Slice resulted in degenerate empty side; rollback and preserve intact target_cluster
-                    child_a.free()
-                    child_b.free()
-                    child_a = None
-                    child_b = None
-                    completed_clusters.append(target_cluster)
-                    target_cluster = None
-                    continue
-
-            # Merge all clusters for final hull conversion
-            clusters.extend(completed_clusters)
-            completed_clusters = []
-
-            # Convert all clusters into hardened 3D convex hulls
-            final_hulls: List[bmesh.types.BMesh] = []
-            for c in clusters:
-                success = cls.harden_convex_hull(c, max_verts=max_verts_per_hull, scale_factor=scale_factor)
-                if success:
-                    final_hulls.append(c)
-                else:
-                    c.free()
-
-            # Transfer ownership of successfully created final_hulls
-            clusters = []
+            all_clusters = [cl for cl, _ in active_clusters] + completed_clusters
+            active_clusters.clear()
+            completed_clusters.clear()
+            final_hulls = cls._harden_clusters(all_clusters, max_verts_per_hull, scale_factor)
             decomposition_succeeded = True
             return final_hulls
-
         finally:
             if not decomposition_succeeded:
-                free_warnings: list[str] = []
-                bms_to_free = [child_a, child_b, target_cluster, *clusters, *completed_clusters]
-                for idx, bm_item in enumerate(bms_to_free):
-                    if bm_item is not None:
-                        run_cleanup_step(free_warnings, f"bmesh_{idx}", bm_item.free)
-                if free_warnings:
-                    logger.debug("Convex decomposition BMesh cleanup notices: %s", "; ".join(free_warnings))
+                warnings: list[str] = []
+                for idx, bm_item in enumerate([*(cl for cl, _ in active_clusters), *completed_clusters]):
+                    run_cleanup_step(warnings, f"bmesh_{idx}", lambda b=bm_item: safe_free_bmesh(b))
+                if warnings:
+                    logger.debug("Convex decomposition BMesh cleanup notices: %s", "; ".join(warnings))

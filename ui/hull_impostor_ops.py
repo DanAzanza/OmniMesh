@@ -470,6 +470,7 @@ class LOD_OT_generate_collision_hulls(Operator):
                     target_collection_name=f"{asset_name}_Colliders",
                     target_engine=getattr(props, "target_engine", "GENERIC"),
                     scene=context.scene,
+                    context=context,
                     blend_data=bdata,
                 )
                 total_created += len(created_hulls)
