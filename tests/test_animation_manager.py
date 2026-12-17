@@ -23,6 +23,7 @@ from core.animation_manager import (
     scan_asset_animations,
     tag_action_category,
 )
+from core.exceptions import DependencyInjectionError
 
 
 # =============================================================================
@@ -124,9 +125,9 @@ def test_blend_data_injection_without_global_bpy_data():
     injected_blend_data.actions.get.side_effect = lambda name: flap_act if name == "Flap_Deploy" else None
 
     # Negative boundary: missing blend_data fails fast without touching global state
-    with pytest.raises(ValueError, match="blend_data must not be None"):
+    with pytest.raises(DependencyInjectionError, match="blend_data must not be None"):
         scan_asset_animations(None, "Aircraft")  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="blend_data must not be None"):
+    with pytest.raises(DependencyInjectionError, match="blend_data must not be None"):
         tag_action_category("Flap_Deploy", "FLIGHT_CONTROL", None)  # type: ignore[arg-type]
 
     actions = scan_asset_animations(injected_blend_data, "Aircraft")
@@ -199,3 +200,28 @@ def test_build_msfs_animation_xml_block_escapes_special_chars():
     assert 'name="Gear &amp; &lt;Door&gt; &quot;1&quot;"' in anim_xml
     assert 'guid="guid&amp;&apos;test&apos;"' in anim_xml
     assert '<Name>Gear &amp; &lt;Door&gt; "1"</Name>' in part_xml or "<Name>Gear &amp; &lt;Door&gt;" in part_xml
+
+
+def test_animation_manager_nonfinite_range_and_deterministic_missing_guid():
+    """Verify non-finite frame_range safely coerces length to 1 and missing guid is deterministic."""
+    nan_act = MockAction("Weird_Action", (float("nan"), float("inf")))
+    armature = MagicMock()
+    armature.name = "Hero_Armature"
+    armature.animation_data.action = nan_act
+    armature.animation_data.nla_tracks = None
+
+    root_coll = MagicMock()
+    root_coll.all_objects = [armature]
+    blend_data = MagicMock()
+    blend_data.collections.get.return_value = root_coll
+
+    scanned = scan_asset_animations(blend_data, "Hero")
+    assert len(scanned) == 1
+    assert scanned[0]["start_frame"] == 0
+    assert scanned[0]["length"] == 1
+
+    # Missing guid in XML synthesis produces identical output across repeated invocations
+    xml_1, _ = build_msfs_animation_xml_block([{"name": "Flaps_Action", "length": 30}])
+    xml_2, _ = build_msfs_animation_xml_block([{"name": "Flaps_Action", "length": 30}])
+    assert xml_1 == xml_2
+    assert 'guid="' in xml_1

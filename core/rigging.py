@@ -7,28 +7,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 import logging
 import math
-from typing import TYPE_CHECKING, Any, cast
-
-
-from .exceptions import RiggingError
-
-if TYPE_CHECKING:
-    import bmesh
-    import bpy
-    from mathutils import Matrix, Vector
-else:
-    try:
-        import bmesh
-        import bpy
-        from mathutils import Matrix, Vector
-    except ImportError:
-        bpy = None
-        bmesh = None
-        Matrix = None
-        Vector = None
-
-logger = logging.getLogger(__name__)
-
+from typing import TYPE_CHECKING, Protocol, Self, TypeVar, cast
 
 from .compat import (
     MatrixLike,
@@ -37,84 +16,104 @@ from .compat import (
     safe_invert_matrix as _safe_invert_matrix,
     set_armature_pose_position,
 )
+from .exceptions import RiggingError
+
+if TYPE_CHECKING:
+    import bmesh
+    import bpy
+    from mathutils import Vector
+else:
+    try:
+        import bmesh
+        import bpy
+        from mathutils import Vector
+    except ImportError:
+        bpy = None
+        bmesh = None
+        Vector = None
+
+logger = logging.getLogger(__name__)
+
+
+class _MultipliableMatrixLike(MatrixLike, Protocol):
+    """Structural matrix protocol supporting chained `@` multiplication without `Any`."""
+
+    def __matmul__(self, other: Self, /) -> Self: ...
+
+
+_MM = TypeVar("_MM", bound=_MultipliableMatrixLike)
+
+
+def _sanitize_int_param(value: object, minimum: int, default: int) -> int:
+    """Validates a finite non-boolean numeric integer parameter."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return default
+    return max(minimum, int(value))
+
+
+def _sanitize_float_param(value: object, minimum: float, default: float) -> float:
+    """Validates a finite non-boolean numeric float parameter."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return default
+    return max(minimum, float(value))
+
+
+def _filter_valid_raw_weights(weights: dict[int, float]) -> dict[int, float]:
+    """Filters finite, non-boolean, non-negative-index, strictly positive deform weights."""
+    valid_raw: dict[int, float] = {}
+    for idx, w in weights.items():
+        if (
+            not isinstance(idx, bool)
+            and isinstance(idx, int)
+            and idx >= 0
+            and not isinstance(w, bool)
+            and isinstance(w, (int, float))
+            and math.isfinite(w)
+            and w > 0.0
+        ):
+            valid_raw[idx] = float(w)
+    return valid_raw
 
 
 def normalize_weights_pure(
     weights: dict[int, float], max_influences: int = 4, micro_epsilon: float = 0.01, anchor_idx: int = 0
 ) -> dict[int, float]:
     """
-    Pure algorithmic weight normalizer testable outside Blender.
-    - Filters non-finite (NaN, Inf), negative indices, and non-positive (<= 0.0) weights.
-    - Drops weights < micro_epsilon.
-    - Clamps to max_influences.
-    - Normalizes sum strictly to 1.0 with rounding discrepancy absorption.
-    - Protects against zero-sum / NaN singularities with anchor fallback.
+    Pure algorithmic weight normalizer testable outside Blender:
+    filters invalid entries, prunes below micro_epsilon, clamps to max_influences,
+    normalizes strictly to 1.0, and guards singularities with anchor fallback.
     """
-    # Defensive sanitization of anchor index
-    safe_anchor_idx = (
-        int(anchor_idx)
-        if isinstance(anchor_idx, (int, float)) and math.isfinite(anchor_idx) and int(anchor_idx) >= 0
-        else 0
-    )
-
+    safe_anchor_idx = _sanitize_int_param(anchor_idx, 0, 0)
     if not weights or not isinstance(weights, dict):
         return {safe_anchor_idx: 1.0}
 
-    # Defensive sanitization of parameters
-    try:
-        if isinstance(max_influences, (int, float)) and math.isfinite(max_influences):
-            max_inf = max(1, int(max_influences))
-        else:
-            max_inf = 4
-    except (TypeError, ValueError):
-        max_inf = 4
+    max_inf = _sanitize_int_param(max_influences, 1, 4)
+    safe_epsilon = _sanitize_float_param(micro_epsilon, 0.0, 0.01)
 
-    try:
-        if isinstance(micro_epsilon, (int, float)) and math.isfinite(micro_epsilon):
-            safe_epsilon = max(0.0, float(micro_epsilon))
-        else:
-            safe_epsilon = 0.01
-    except (TypeError, ValueError):
-        safe_epsilon = 0.01
-
-    # Filter strictly finite, valid index (>= 0), and positive weights
-    valid_raw: dict[int, float] = {}
-    for idx, w in weights.items():
-        if isinstance(idx, int) and idx >= 0 and isinstance(w, (int, float)) and math.isfinite(w) and w > 0.0:
-            valid_raw[idx] = float(w)
-
+    valid_raw = _filter_valid_raw_weights(weights)
     if not valid_raw:
         return {safe_anchor_idx: 1.0}
 
     valid = [(idx, w) for idx, w in valid_raw.items() if w >= safe_epsilon]
-
     if not valid:
-        # Fallback to the single highest non-zero weight if all drop below micro_epsilon
         best_idx = max(valid_raw.items(), key=lambda x: x[1])[0]
         return {best_idx: 1.0}
 
     valid.sort(key=lambda x: x[1], reverse=True)
     clamped = valid[:max_inf]
-
     weight_sum = sum(w for _, w in clamped)
     if weight_sum < 1e-6 or not math.isfinite(weight_sum):
         return {safe_anchor_idx: 1.0}
 
-    # Compute normalized weights
     result = {idx: round(w / weight_sum, 6) for idx, w in clamped}
-
-    # Absorb any micro floating-point rounding discrepancy into top weight so sum == 1.0 exactly
-    current_sum = sum(result.values())
-    discrepancy = round(1.0 - current_sum, 6)
-    if abs(discrepancy) > 1e-7 and len(clamped) > 0:
+    discrepancy = round(1.0 - sum(result.values()), 6)
+    if abs(discrepancy) > 1e-7 and clamped:
         top_idx = clamped[0][0]
         result[top_idx] = max(0.0, min(1.0, round(result[top_idx] + discrepancy, 6)))
 
-    # Guarantee non-empty and valid sum
     final_sum = sum(result.values())
     if not math.isfinite(final_sum) or final_sum < 1e-6:
         return {safe_anchor_idx: 1.0}
-
     return result
 
 
@@ -147,7 +146,7 @@ def armature_rest_pose_context(armature_obj: bpy.types.Object | None, context: b
         yield
     finally:
         cleanup_warnings: list[str] = []
-        arm_data_restore = cast("bpy.types.Armature | None", armature_obj.data) if armature_obj else None
+        arm_data_restore = cast("bpy.types.Armature | None", armature_obj.data)
         if arm_data_restore is not None and orig_pose_pos is not None:
 
             def _restore_pose() -> None:
@@ -161,166 +160,244 @@ def armature_rest_pose_context(armature_obj: bpy.types.Object | None, context: b
 
 
 def compute_rest_pose_inverted_matrix(
-    armature_world: Matrix | MatrixLike | None,
-    bone_rest_local: Matrix | MatrixLike | None,
-    prop_parent_inverse: Matrix | MatrixLike | None,
-    prop_basis: Matrix | MatrixLike | None,
-    target_mesh_rest_world: Matrix | MatrixLike | None = None,
-) -> Matrix | MatrixLike | None:
+    armature_world: _MM | None,
+    bone_rest_local: _MM | None,
+    prop_parent_inverse: _MM | None,
+    prop_basis: _MM | None,
+    target_mesh_rest_world: _MM | None = None,
+) -> _MM | None:
     """
-    Computes the exact World/Local Transform of a static object in the Armature's REST pose.
-    M_{S -> M_rest} = M_{M_rest_world}^-1 @ M_{Arm_world} @ M_{B_bone_local} @ M_{S_parent_inv} @ M_{S_basis}
-    Guarantees matrix math safety against non-invertible / singular matrices.
+    Computes the World/Local Transform of a static object in the Armature's REST pose:
+    M_{S -> M_rest} = M_{M_rest_world}^-1 @ M_{Arm_world} @ M_{B_bone_local} @ M_{S_parent_inv} @ M_{S_basis}.
     """
     if armature_world is None or bone_rest_local is None or prop_parent_inverse is None or prop_basis is None:
         return target_mesh_rest_world or armature_world
 
     try:
-        rest_world = (
-            cast(Any, armature_world)
-            @ cast(Any, bone_rest_local)
-            @ cast(Any, prop_parent_inverse)
-            @ cast(Any, prop_basis)
-        )
+        rest_world = armature_world @ bone_rest_local @ prop_parent_inverse @ prop_basis
     except (ValueError, TypeError, AttributeError) as exc:
         logger.error("Matrix multiplication failed in compute_rest_pose_inverted_matrix: %s", exc)
         return target_mesh_rest_world or armature_world
 
-    if target_mesh_rest_world is not None:
-        inverted_target = _safe_invert_matrix(target_mesh_rest_world)
-        if inverted_target is not None:
-            try:
-                return cast(Any, inverted_target) @ rest_world
-            except (ValueError, TypeError, AttributeError) as exc:
-                logger.error("Failed to multiply inverted target mesh matrix: %s", exc)
-                return rest_world
+    if target_mesh_rest_world is None:
         return rest_world
 
-    return rest_world
+    inverted_target = _safe_invert_matrix(target_mesh_rest_world)
+    if inverted_target is None:
+        logger.warning("Target mesh rest matrix is singular; returning un-inverted rest transform.")
+        return rest_world
+
+    try:
+        return inverted_target @ rest_world
+    except (ValueError, TypeError, AttributeError) as exc:
+        logger.error("Failed to multiply inverted target mesh matrix: %s", exc)
+        return rest_world
+
+
+def _write_vert_weights(dvert: object, cleaned: dict[int, float], vg_count: int) -> None:
+    """Replaces vertex deform weights in place from normalized dictionary."""
+    dvert_map = cast("dict[int, float]", dvert)
+    dvert_map.clear()
+    for idx, w in cleaned.items():
+        if 0 <= idx < vg_count:
+            dvert_map[idx] = w
 
 
 class WeightSanitizer:
     @staticmethod
+    def _resolve_anchor_vg_index(obj: bpy.types.Object, anchor_vg_name: str) -> int:
+        """Resolves fallback anchor vertex group index case-insensitively."""
+        anchor_vg = obj.vertex_groups.get(anchor_vg_name)
+        if not anchor_vg and anchor_vg_name:
+            target_lower = anchor_vg_name.lower()
+            anchor_vg = next((vg for vg in obj.vertex_groups if vg.name.lower() == target_lower), None)
+        if not anchor_vg and len(obj.vertex_groups) > 0:
+            anchor_vg = obj.vertex_groups[0]
+        return anchor_vg.index if anchor_vg else 0
+
+    @classmethod
+    def _normalize_bmesh_weights(
+        cls,
+        bm: bmesh.types.BMesh,
+        obj: bpy.types.Object,
+        mesh: bpy.types.Mesh,
+        max_influences: int,
+        micro_weight_epsilon: float,
+        anchor_vg_name: str,
+    ) -> tuple[int, int]:
+        """Normalizes per-vertex deform weights in BMesh and writes back to mesh."""
+        dvert_lay = bm.verts.layers.deform.verify()
+        anchor_idx = cls._resolve_anchor_vg_index(obj, anchor_vg_name)
+        vg_count = len(obj.vertex_groups)
+        normalized_count = 0
+        singularities_fixed = 0
+
+        for vert in bm.verts:
+            dvert = vert[dvert_lay]
+            raw_weights = dict(dvert.items()) if dvert else {}
+            sanitized_raw = {k: v for k, v in raw_weights.items() if 0 <= k < vg_count}
+            cleaned = normalize_weights_pure(
+                sanitized_raw,
+                max_influences=max_influences,
+                micro_epsilon=micro_weight_epsilon,
+                anchor_idx=anchor_idx,
+            )
+            finite_pos_sum = sum(
+                float(v)
+                for v in sanitized_raw.values()
+                if not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(v) and v > 0.0
+            )
+            if not sanitized_raw or finite_pos_sum < 1e-5:
+                singularities_fixed += 1
+
+            if dvert is not None:
+                _write_vert_weights(dvert, cleaned, vg_count)
+            normalized_count += 1
+
+        bm.to_mesh(mesh)
+        mesh.update()
+        return normalized_count, singularities_fixed
+
+    @staticmethod
+    def _collect_protected_bone_names(obj: bpy.types.Object) -> set[str]:
+        """Collects active armature bone names so zero-weight bone groups are preserved."""
+        try:
+            armature = obj.find_armature()
+        except (RuntimeError, AttributeError) as exc:
+            raise RiggingError(f"Armature lookup failed on '{obj.name}': {exc}.") from exc
+        if not armature and obj.modifiers:
+            arm_mods = (cast("bpy.types.ArmatureModifier", m) for m in obj.modifiers if m.type == "ARMATURE")
+            armature = next((am.object for am in arm_mods if am.object is not None), None)
+        arm_data = cast("bpy.types.Armature | None", armature.data if armature else None)
+        return {b.name for b in arm_data.bones} if (arm_data and arm_data.bones) else set()
+
+    @staticmethod
+    def _purge_unused_vertex_groups(obj: bpy.types.Object, mesh: bpy.types.Mesh, protected_names: set[str]) -> int:
+        """Removes vertex groups neither used by any vertex nor bound to protected armature bones."""
+        vg_count = len(obj.vertex_groups)
+        used_vg_names = {
+            obj.vertex_groups[g.group].name
+            for v in mesh.vertices
+            for g in v.groups
+            if g.weight > 0.0001 and 0 <= g.group < vg_count
+        }
+        to_purge = [
+            vg for vg in list(obj.vertex_groups) if vg.name not in used_vg_names and vg.name not in protected_names
+        ]
+        purged_count = 0
+        for vg in to_purge:
+            try:
+                obj.vertex_groups.remove(vg)
+                purged_count += 1
+            except (RuntimeError, ReferenceError, AttributeError) as exc:
+                raise RiggingError(f"Failed to remove unused vertex group '{vg.name}': {exc}.") from exc
+        return purged_count
+
+    @classmethod
     def normalize_and_clamp_weights(
+        cls,
         obj: bpy.types.Object | None,
         max_influences: int = 4,
         micro_weight_epsilon: float = 0.01,
         anchor_vg_name: str = "Root",
     ) -> dict[str, int]:
-        """
-        Hardens vertex weights for GPU skinning:
-        - Clamps max influences per vertex (4 for mobile/glTF, 8 for UE5/Unity).
-        - Prunes micro-weights (< epsilon).
-        - Enforces strict sum(w) = 1.0.
-        - Guarantees NO zero-sum / NaN singularities by falling back to anchor bone.
-        - Safely purges unused vertex groups by name to prevent index-shift corruption.
-        - Guarantees BMesh memory safety via try...finally block.
-        """
+        """Clamps vertex influences, prunes micro-weights, fixes singularities, and purges dead groups."""
         if not bpy or not bmesh or not obj or obj.type != "MESH":
             return {"normalized": 0, "singularities_fixed": 0, "purged_vgs": 0}
         mesh = cast("bpy.types.Mesh | None", obj.data)
         if not obj.vertex_groups or len(obj.vertex_groups) == 0 or not mesh or len(mesh.vertices) == 0:
             return {"normalized": 0, "singularities_fixed": 0, "purged_vgs": 0}
-        bm = bmesh.new()
-        singularities_fixed = 0
-        normalized_count = 0
 
+        bm = bmesh.new()
         try:
             bm.from_mesh(mesh)
-            dvert_lay = bm.verts.layers.deform.verify()
-
-            # Find or fallback anchor vertex group
-            anchor_vg = obj.vertex_groups.get(anchor_vg_name)
-            if not anchor_vg and anchor_vg_name:
-                for vg in obj.vertex_groups:
-                    if vg.name.lower() == anchor_vg_name.lower():
-                        anchor_vg = vg
-                        break
-            if not anchor_vg and len(obj.vertex_groups) > 0:
-                anchor_vg = obj.vertex_groups[0]
-
-            anchor_idx = anchor_vg.index if anchor_vg else 0
-            vg_count = len(obj.vertex_groups)
-
-            for vert in bm.verts:
-                dvert = vert[dvert_lay]
-                raw_weights = dict(dvert.items()) if dvert else {}
-
-                # Filter out raw weights pointing to out-of-bounds group indices
-                sanitized_raw = {k: v for k, v in raw_weights.items() if 0 <= k < vg_count}
-
-                cleaned = normalize_weights_pure(
-                    sanitized_raw,
-                    max_influences=max_influences,
-                    micro_epsilon=micro_weight_epsilon,
-                    anchor_idx=anchor_idx,
-                )
-
-                if len(sanitized_raw) == 0 or (len(sanitized_raw) > 0 and sum(sanitized_raw.values()) < 1e-5):
-                    singularities_fixed += 1
-
-                if dvert is not None:
-                    dvert.clear()
-                    for idx, w in cleaned.items():
-                        if 0 <= idx < vg_count:
-                            dvert[idx] = w
-
-                normalized_count += 1
-
-            bm.to_mesh(mesh)
-            mesh.update()
+            normalized_count, singularities_fixed = cls._normalize_bmesh_weights(
+                bm, obj, mesh, max_influences, micro_weight_epsilon, anchor_vg_name
+            )
         except (RuntimeError, ValueError, IndexError, ReferenceError, TypeError) as exc:
             logger.error("Weight normalization failed on '%s': %s", obj.name, exc)
             raise RiggingError(f"Weight normalization failed on '{obj.name}': {exc}") from exc
         finally:
             safe_free_bmesh(bm)
 
-        # Safely determine which vertex group names are actually used across all vertices (including loose/edges)
-        used_vg_names: set[str] = set()
-        vg_count = len(obj.vertex_groups)
-        for v in mesh.vertices:
-            for g in v.groups:
-                if g.weight > 0.0001 and 0 <= g.group < vg_count:
-                    used_vg_names.add(obj.vertex_groups[g.group].name)
-
-        # Protect skeletal hierarchy: never purge vertex groups matching bones in an active armature
-        protected_bone_names: set[str] = set()
-        armature = None
-        try:
-            armature = obj.find_armature()
-        except (RuntimeError, AttributeError) as exc:
-            raise RiggingError(f"Armature lookup failed on '{obj.name}': {exc}.") from exc
-        if not armature and obj.modifiers:
-            for m in obj.modifiers:
-                if m.type == "ARMATURE":
-                    arm_mod = cast("bpy.types.ArmatureModifier", m)
-                    if arm_mod.object:
-                        armature = arm_mod.object
-                        break
-        arm_data_prot = cast("bpy.types.Armature | None", armature.data if armature else None)
-        if arm_data_prot and arm_data_prot.bones:
-            protected_bone_names = {b.name for b in arm_data_prot.bones}
-
-        # Collect unused vertex groups first, then safely remove by reference
-        purged_vg_count = 0
-        to_purge = [
-            vg for vg in list(obj.vertex_groups) if vg.name not in used_vg_names and vg.name not in protected_bone_names
-        ]
-        for vg in to_purge:
-            try:
-                obj.vertex_groups.remove(vg)
-                purged_vg_count += 1
-            except (RuntimeError, ReferenceError, AttributeError) as exc:
-                raise RiggingError(f"Failed to remove unused vertex group '{vg.name}': {exc}.") from exc
-
+        protected_names = cls._collect_protected_bone_names(obj)
+        purged_count = cls._purge_unused_vertex_groups(obj, mesh, protected_names)
         return {
             "normalized": normalized_count,
             "singularities_fixed": singularities_fixed,
-            "purged_vgs": purged_vg_count,
+            "purged_vgs": purged_count,
         }
 
 
 class KinematicBonePruner:
+    @staticmethod
+    def _sanitize_prune_params(
+        screen_distance_m: float,
+        fov_v_rad: float,
+        resolution_y: int,
+        pixel_threshold: float,
+    ) -> tuple[float, float, int, float]:
+        """Validates view-dependent pruning thresholds with boolean guards."""
+        return (
+            _sanitize_float_param(screen_distance_m, 0.001, 10.0),
+            _sanitize_float_param(fov_v_rad, 1e-4, math.radians(60.0)),
+            _sanitize_int_param(resolution_y, 1, 1080),
+            _sanitize_float_param(pixel_threshold, 0.0, 1.5),
+        )
+
+    @staticmethod
+    def _compute_bounding_radius(assigned_coords: list[Vector]) -> float:
+        """Computes world-space bounding sphere radius around assigned vertex centroid."""
+        mins_c = [min(float(c[i]) for c in assigned_coords) for i in range(3)]
+        maxs_c = [max(float(c[i]) for c in assigned_coords) for i in range(3)]
+        center_c = [(mins_c[i] + maxs_c[i]) * 0.5 for i in range(3)]
+        radius = max(math.sqrt(sum((float(co[i]) - center_c[i]) ** 2 for i in range(3))) for co in assigned_coords)
+        return 0.0 if (not math.isfinite(radius) or radius < 0.0) else radius
+
+    @classmethod
+    def _evaluate_and_collapse_bone(
+        cls,
+        bone: bpy.types.Bone,
+        lod_obj: bpy.types.Object,
+        vg_map: dict[str, int],
+        bone_verts: dict[int, list[Vector]],
+        collapsed_bones: set[str],
+        params: tuple[float, float, int, float],
+    ) -> tuple[bool, int]:
+        """Evaluates one leaf bone and collapses it into its parent when below pixel threshold.
+
+        Returns ``(changed_flag, collapsed_weight_count_delta)``.
+        """
+        if bone.name in collapsed_bones or not bone.parent:
+            return False, 0
+        if any(c.name not in collapsed_bones for c in bone.children):
+            return False, 0
+
+        vg_idx = vg_map.get(bone.name)
+        assigned_coords = bone_verts.get(vg_idx, []) if vg_idx is not None else []
+        if not assigned_coords:
+            collapsed_bones.add(bone.name)
+            return True, 0
+
+        safe_dist, safe_fov, safe_res_y, safe_thresh = params
+        radius = cls._compute_bounding_radius(assigned_coords)
+        screen_px = (2.0 * math.atan(radius / safe_dist) / safe_fov) * safe_res_y
+        if screen_px >= safe_thresh:
+            return False, 0
+
+        parent_name = bone.parent.name
+        cls._transfer_weights(lod_obj, source_name=bone.name, target_name=parent_name)
+        parent_vg = lod_obj.vertex_groups.get(parent_name)
+        if parent_vg:
+            parent_idx = parent_vg.index
+            vg_map[parent_name] = parent_idx
+            bucket = bone_verts.setdefault(parent_idx, [])
+            if vg_idx is not None and vg_idx in bone_verts:
+                bucket.extend(bone_verts[vg_idx])
+                bone_verts[vg_idx] = []
+        collapsed_bones.add(bone.name)
+        return True, 1
+
     @classmethod
     def prune_kinematic_subtrees(
         cls,
@@ -331,11 +408,7 @@ class KinematicBonePruner:
         resolution_y: int,
         pixel_threshold: float = 1.5,
     ) -> int:
-        """
-        Recursively walks the bone hierarchy from leaves upwards.
-        Collapses bones whose vertex bounding sphere screen diameter < pixel_threshold
-        into their immediate parent bone.
-        """
+        """Collapses leaf bones whose screen-space bounding sphere is smaller than pixel_threshold."""
         if not bpy or not lod_obj or not armature_obj or lod_obj.type != "MESH":
             return 0
         mesh = cast("bpy.types.Mesh | None", lod_obj.data)
@@ -344,94 +417,27 @@ class KinematicBonePruner:
             return 0
 
         vg_map = {vg.name: vg.index for vg in lod_obj.vertex_groups}
-
         m_world = lod_obj.matrix_world
-        if m_world is not None:
-            vert_coords = [m_world @ v.co for v in mesh.vertices]
-        else:
-            vert_coords = [v.co for v in mesh.vertices]
-
+        vert_coords = [m_world @ v.co for v in mesh.vertices] if m_world is not None else [v.co for v in mesh.vertices]
         bone_verts: dict[int, list[Vector]] = {vg_idx: [] for vg_idx in vg_map.values()}
         for v in mesh.vertices:
             for g in v.groups:
                 if g.weight > 0.01 and g.group in bone_verts:
                     bone_verts[g.group].append(vert_coords[v.index])
 
+        params = cls._sanitize_prune_params(screen_distance_m, fov_v_rad, resolution_y, pixel_threshold)
         bones = arm_data.bones
         collapsed_bones: set[str] = set()
-
-        changed = True
         total_collapsed = 0
-
-        safe_dist = (
-            max(0.001, float(screen_distance_m))
-            if isinstance(screen_distance_m, (int, float)) and math.isfinite(screen_distance_m)
-            else 10.0
-        )
-        safe_fov = (
-            max(1e-4, float(fov_v_rad))
-            if isinstance(fov_v_rad, (int, float)) and math.isfinite(fov_v_rad)
-            else math.radians(60.0)
-        )
-        safe_res_y = (
-            max(1, int(resolution_y))
-            if isinstance(resolution_y, (int, float)) and math.isfinite(resolution_y)
-            else 1080
-        )
-        safe_thresh = (
-            max(0.0, float(pixel_threshold))
-            if isinstance(pixel_threshold, (int, float)) and math.isfinite(pixel_threshold)
-            else 1.5
-        )
-
+        changed = True
         while changed:
             changed = False
             for bone in bones:
-                if bone.name in collapsed_bones or not bone.parent:
-                    continue
-
-                active_children = [c for c in bone.children if c.name not in collapsed_bones]
-                if len(active_children) > 0:
-                    continue
-
-                vg_idx = vg_map.get(bone.name)
-                assigned_coords = bone_verts.get(vg_idx, []) if vg_idx is not None else []
-
-                if not assigned_coords:
-                    collapsed_bones.add(bone.name)
-                    changed = True
-                    continue
-
-                mins_c = [min(float(c[i]) for c in assigned_coords) for i in range(3)]
-                maxs_c = [max(float(c[i]) for c in assigned_coords) for i in range(3)]
-                center_c = [(mins_c[i] + maxs_c[i]) * 0.5 for i in range(3)]
-                radius = max(
-                    math.sqrt(sum((float(co[i]) - center_c[i]) ** 2 for i in range(3))) for co in assigned_coords
+                bone_changed, delta = cls._evaluate_and_collapse_bone(
+                    bone, lod_obj, vg_map, bone_verts, collapsed_bones, params
                 )
-
-                if not math.isfinite(radius) or radius < 0.0:
-                    radius = 0.0
-
-                angular_diameter = 2.0 * math.atan(radius / safe_dist)
-                screen_px = (angular_diameter / safe_fov) * safe_res_y
-
-                if screen_px < safe_thresh and bone.parent:
-                    parent_name = bone.parent.name
-                    cls._transfer_weights(lod_obj, source_name=bone.name, target_name=parent_name)
-                    # Update bone_verts and vg_map for hierarchy continuity
-                    parent_vg = lod_obj.vertex_groups.get(parent_name)
-                    if parent_vg:
-                        parent_idx = parent_vg.index
-                        vg_map[parent_name] = parent_idx
-                        if parent_idx not in bone_verts:
-                            bone_verts[parent_idx] = []
-                        if vg_idx is not None and vg_idx in bone_verts:
-                            bone_verts[parent_idx].extend(bone_verts[vg_idx])
-                            bone_verts[vg_idx] = []
-                    collapsed_bones.add(bone.name)
-                    total_collapsed += 1
-                    changed = True
-
+                changed = changed or bone_changed
+                total_collapsed += delta
         return total_collapsed
 
     @staticmethod

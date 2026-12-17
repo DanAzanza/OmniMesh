@@ -7,7 +7,7 @@ else:
     _MockBase = object
 
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from core.pivot import PivotPreservationEngine
 from exporters.msfs_export import MSFSExporter
@@ -139,3 +139,63 @@ def test_identify_pivots_rejects_external_and_partial_empties():
     coll_tagged = DummyCollection("Asset_Tagged", [tagged_pivot, fuselage])
     pivot4, _, _, _ = PivotPreservationEngine.identify_pivots_and_sockets(coll_tagged)
     assert pivot4 is tagged_pivot
+
+
+def test_pivot_di_guard_socket_parent_type_reset_cycle_and_degenerate_normal(monkeypatch):
+    """Verify clone_pivot_empty DI guard, socket parent_type reset, hierarchy cycle safety, and degenerate normal."""
+    from types import SimpleNamespace
+    import pytest
+    import core.pivot as pivot_mod
+    from core.compat import Vector
+    from core.exceptions import DependencyInjectionError
+
+    # 1. clone_pivot_empty raises DependencyInjectionError on blend_data=None
+    with pytest.raises(DependencyInjectionError, match="blend_data must not be None"):
+        PivotPreservationEngine.clone_pivot_empty(None, MagicMock(), 1, "Hero", blend_data=None)  # type: ignore[arg-type]
+
+    # 2. Cyclic parenting terminates safely in _find_common_in_collection_pivot
+    mesh_a = DummyObject("MeshA", "MESH")
+    anc_1 = DummyObject("Container_1", "EMPTY")
+    anc_2 = DummyObject("Container_2", "EMPTY")
+    mesh_a.parent = anc_1
+    anc_1.parent = anc_2
+    anc_2.parent = anc_1
+    coll_cycle = DummyCollection("Asset_Cycle", [anc_1, anc_2, mesh_a])
+    pivot_c, _, _, _ = PivotPreservationEngine.identify_pivots_and_sockets(coll_cycle)  # type: ignore[arg-type]
+    assert pivot_c is None
+
+    # 3. reparent_sockets_to_pivot resets parent_type='OBJECT' & parent_bone='' on non-bone targets
+    clone_obj = SimpleNamespace(
+        name="SOCKET_Visor_LOD1",
+        parent=MagicMock(),
+        parent_type="BONE",
+        parent_bone="Head",
+        matrix_parent_inverse=MagicMock(),
+        matrix_world=MagicMock(),
+    )
+    src_sock = SimpleNamespace(
+        copy=lambda: clone_obj,
+        matrix_world=SimpleNamespace(copy=lambda: "WORLD_M"),
+        parent=MagicMock(),
+        parent_type="OBJECT",
+        parent_bone="StaleBone",
+        matrix_parent_inverse=MagicMock(),
+    )
+    tgt_coll = SimpleNamespace(objects=MagicMock())
+    monkeypatch.setattr(pivot_mod, "Matrix", MagicMock())
+    res_socks = PivotPreservationEngine.reparent_sockets_to_pivot([src_sock], None, tgt_coll)  # type: ignore[list-item,arg-type]
+    assert res_socks == [clone_obj]
+    assert clone_obj.parent is None
+    assert clone_obj.parent_type == "OBJECT"
+    assert clone_obj.parent_bone == ""
+    assert clone_obj.matrix_world == "WORLD_M"
+    pivot_mod.Matrix.Identity.assert_called_with(4)  # type: ignore[union-attr]
+
+    # 4. transform_normal_to_pivot_space returns original normal if transformed vector has ~0 length
+    src_n = Vector((0.0, 0.0, 1.0))
+    bad_mat = MagicMock()
+    bad_mat.to_3x3.return_value.inverted.return_value.transposed.return_value.__matmul__.return_value = Vector(
+        (0.0, 0.0, 0.0)
+    )
+    with patch.object(PivotPreservationEngine, "get_relative_matrix", return_value=bad_mat):
+        assert PivotPreservationEngine.transform_normal_to_pivot_space(src_n, None, None) == src_n  # type: ignore[arg-type]

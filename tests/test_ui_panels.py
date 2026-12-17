@@ -241,8 +241,9 @@ def test_clean_and_repair_mesh_with_apply_modifiers_opt_in(monkeypatch):
 
     res = op.execute(mock_context)
     assert res == {"FINISHED"}
-    mock_mod_mgr.sync_viewport_to_render_settings.assert_called_once_with(mock_mesh)
-    mock_mod_mgr.apply_all_modifiers_in_place.assert_called_once_with(mock_mesh, preserve_armature=True)
+    mock_mod_mgr.apply_all_modifiers_in_place.assert_called_once_with(
+        mock_mesh, preserve_armature=True, context=mock_context, sync_viewport_settings=True
+    )
     assert "modifier(s) baked" in mock_report.call_args.args[2]
 
 
@@ -303,7 +304,9 @@ def test_lod_ot_apply_all_modifiers(monkeypatch):
 
     res = op.execute(mock_context)
     assert res == {"FINISHED"}
-    mock_mod_mgr.apply_all_modifiers_in_place.assert_called_once_with(mock_mesh, preserve_armature=True)
+    mock_mod_mgr.apply_all_modifiers_in_place.assert_called_once_with(
+        mock_mesh, preserve_armature=True, context=mock_context
+    )
 
 
 def test_preset_delete_button_disabled_for_factory_presets():

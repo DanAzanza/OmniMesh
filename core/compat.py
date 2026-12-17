@@ -409,7 +409,12 @@ def _get_or_create_blender_channelbag(strip: object, slot: object) -> object:
             existing_slot = None
         if existing_slot == slot or slot is None:
             return existing
-    return cbags.new(slot=slot) if slot else cbags.new()
+    if slot is None:
+        return cbags.new()
+    try:
+        return cbags.new(slot)
+    except TypeError:
+        return cbags.new(slot=slot)
 
 
 def _create_blender_layered_fcurve(

@@ -150,9 +150,9 @@ class LOD_OT_clean_and_repair_mesh(Operator):
         baked_count = 0
         for obj in mesh_objs:
             if ModifierManager.has_unapplied_modifiers(obj):
-                if sync_vp:
-                    ModifierManager.sync_viewport_to_render_settings(obj)
-                if ModifierManager.apply_all_modifiers_in_place(obj, preserve_armature=True):
+                if ModifierManager.apply_all_modifiers_in_place(
+                    obj, preserve_armature=True, context=context, sync_viewport_settings=sync_vp
+                ):
                     baked_count += 1
         return baked_count
 
@@ -527,7 +527,7 @@ class LOD_OT_apply_all_modifiers(Operator):
         try:
             with LayerCollectionGuard(getattr(context, "view_layer", None), target_cols):
                 for obj in mesh_objs:
-                    if ModifierManager.apply_all_modifiers_in_place(obj, preserve_armature=True):
+                    if ModifierManager.apply_all_modifiers_in_place(obj, preserve_armature=True, context=context):
                         applied_count += 1
         except OmniMeshError as err:
             safe_report(self, {"ERROR"}, str(err))

@@ -68,18 +68,6 @@ ALLOWED_CAST_ANY: dict[str, dict[str, tuple[int, str]]] = {
     "core/materials.py": {
         "out.links": (1, "Blender stub defect: NodeSocket.links sequence typing"),
     },
-    "core/modifiers.py": {
-        "obj.data": (4, "Blender stub defect: Object.data ID base class downcast"),
-        "eval_obj.data": (1, "Blender stub defect: Object.data ID base class downcast"),
-        "ctx.temp_override": (1, "Blender stub defect: Context.temp_override callable return type"),
-    },
-    "core/rigging.py": {
-        "armature_world": (1, "Mathutils stub defect: Matrix @ operator type resolution"),
-        "bone_rest_local": (1, "Mathutils stub defect: Matrix @ operator type resolution"),
-        "prop_parent_inverse": (1, "Mathutils stub defect: Matrix @ operator type resolution"),
-        "prop_basis": (1, "Mathutils stub defect: Matrix @ operator type resolution"),
-        "inverted_target": (1, "Mathutils stub defect: Matrix @ operator type resolution"),
-    },
     "core/scene_setup.py": {
         "COLLECTION_COLOR_TAGS.get('ROOT', 'COLOR_08')": (1, "Blender stub defect: Collection.color_tag literal enum"),
         "COLLECTION_COLOR_TAGS.get(role_key, 'NONE')": (1, "Blender stub defect: Collection.color_tag literal enum"),

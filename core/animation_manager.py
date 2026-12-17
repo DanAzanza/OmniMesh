@@ -7,8 +7,10 @@ ensuring clean cross-engine export (glTF/FBX) and deterministic MSFS ModelInfo X
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 import logging
-from typing import TYPE_CHECKING, Any, Optional
+import math
+from typing import TYPE_CHECKING, TypedDict
 import uuid
 from xml.sax.saxutils import escape as xml_escape
 
@@ -25,7 +27,20 @@ else:
         Object = object
 
 from .animations import AnimationRigSanitizer
-from .exceptions import AnimationError
+from .exceptions import AnimationError, DependencyInjectionError
+
+
+class AnimationActionInfo(TypedDict):
+    """Typed metadata dictionary extracted for a discovered Blender Action."""
+
+    name: str
+    sanitized_name: str
+    start_frame: int
+    end_frame: int
+    length: int
+    category: str
+    guid: str
+    bound_object: str
 
 
 SIMVAR_MAPPINGS: dict[str, str] = {
@@ -38,19 +53,33 @@ SIMVAR_MAPPINGS: dict[str, str] = {
 }
 
 
+def _collect_object_actions(obj: Object, discovered_actions: dict[str, AnimationActionInfo]) -> None:
+    """Collects active action and NLA strip actions bound to a single scene object."""
+    anim_data = obj.animation_data
+    if not anim_data:
+        return
+
+    act = anim_data.action
+    if act is not None and act.name and act.name not in discovered_actions:
+        discovered_actions[act.name] = _extract_action_info(act, obj)
+
+    for track in anim_data.nla_tracks or ():
+        for strip in track.strips or ():
+            strip_act = strip.action
+            if strip_act is not None and strip_act.name and strip_act.name not in discovered_actions:
+                discovered_actions[strip_act.name] = _extract_action_info(strip_act, obj)
+
+
 def scan_asset_animations(
     blend_data: BlendData,
     asset_name: str,
-) -> list[dict[str, Any]]:
-    """
-    Scans armatures and animated meshes associated with the given asset in blend_data,
-    returning detailed metadata for all actions and NLA tracks.
-    """
+) -> list[AnimationActionInfo]:
+    """Scans armatures and animated meshes associated with ``asset_name`` in ``blend_data``."""
     if blend_data is None:
-        raise ValueError("blend_data must not be None when scanning asset animations.")
+        raise DependencyInjectionError("blend_data must not be None when scanning asset animations.")
 
     clean_asset = str(asset_name).strip() or "Asset"
-    discovered_actions: dict[str, dict[str, Any]] = {}
+    discovered_actions: dict[str, AnimationActionInfo] = {}
 
     target_objects: list[Object] = []
     root_col = blend_data.collections.get(clean_asset)
@@ -63,27 +92,13 @@ def scan_asset_animations(
         ]
 
     for obj in target_objects:
-        anim_data = obj.animation_data
-        if not anim_data:
-            continue
-
-        # 1. Active Action
-        act = anim_data.action
-        if act is not None and act.name and act.name not in discovered_actions:
-            discovered_actions[act.name] = _extract_action_info(act, obj)
-
-        # 2. NLA Tracks
-        for track in anim_data.nla_tracks:
-            for strip in track.strips:
-                strip_act = strip.action
-                if strip_act is not None and strip_act.name and strip_act.name not in discovered_actions:
-                    discovered_actions[strip_act.name] = _extract_action_info(strip_act, obj)
+        _collect_object_actions(obj, discovered_actions)
 
     return list(discovered_actions.values())
 
 
-def _extract_action_info(action: Action | None, bound_object: Object | None) -> dict[str, Any]:
-    """Extracts frame range, semantic tags, and GUID for an action."""
+def _extract_action_info(action: Action | None, bound_object: Object | None) -> AnimationActionInfo:
+    """Extracts frame range, semantic tags, and deterministic GUID for an action."""
     if not action:
         return {
             "name": "Action",
@@ -99,8 +114,17 @@ def _extract_action_info(action: Action | None, bound_object: Object | None) -> 
     sanitized = AnimationRigSanitizer.sanitize_action_name(raw_name)
 
     frame_range = action.frame_range
-    start_frame = int(round(frame_range[0]))
-    end_frame = int(round(frame_range[1]))
+    if (
+        frame_range is not None
+        and len(frame_range) >= 2
+        and math.isfinite(float(frame_range[0]))
+        and math.isfinite(float(frame_range[1]))
+    ):
+        start_frame = int(round(float(frame_range[0])))
+        end_frame = int(round(float(frame_range[1])))
+    else:
+        start_frame = 0
+        end_frame = 0
     length = max(1, end_frame - start_frame)
 
     category = str(action.get("_omnimesh_category", "GENERIC"))
@@ -128,11 +152,11 @@ def tag_action_category(
     action_name: str,
     category: str,
     blend_data: BlendData,
-    custom_guid: Optional[str] = None,
+    custom_guid: str | None = None,
 ) -> bool:
     """Assigns semantic category and optional custom GUID to a Blender action."""
     if blend_data is None:
-        raise ValueError("blend_data must not be None when tagging actions.")
+        raise DependencyInjectionError("blend_data must not be None when tagging actions.")
 
     act: Action | None = blend_data.actions.get(action_name)
     if act is None:
@@ -150,44 +174,48 @@ def tag_action_category(
     return True
 
 
-def build_msfs_animation_xml_block(actions: list[dict[str, Any]]) -> tuple[str, str]:
+def build_msfs_animation_xml_block(actions: Sequence[Mapping[str, object]]) -> tuple[str, str]:
     """
-    Constructs clean, valid MSFS ModelInfo.xml <Animation> and <PartInfo> XML strings.
+    Constructs valid MSFS ModelInfo.xml <Animation> and <PartInfo> XML strings.
     Returns: (animations_xml, part_info_xml)
     """
     anim_lines = ["  <Animation>"]
-    part_lines = []
+    part_lines: list[str] = []
+    attr_escape = {'"': "&quot;", "'": "&apos;"}
 
     for item in actions:
-        name = item.get("sanitized_name", item.get("name", "Action"))
-        guid = item.get("guid", str(uuid.uuid4()))
+        name = str(item.get("sanitized_name") or item.get("name") or "Action")
+        raw_guid = item.get("guid")
+        guid = str(raw_guid) if raw_guid else str(uuid.uuid5(uuid.NAMESPACE_DNS, f"omnimesh.anim.{name}"))
         length = item.get("length", 100)
-        category = item.get("category", "GENERIC")
+        category = str(item.get("category", "GENERIC"))
         simvar = SIMVAR_MAPPINGS.get(category, "TIME OF DAY")
 
-        attr_escape = {'"': "&quot;", "'": "&apos;"}
-        name_attr = xml_escape(str(name), attr_escape)
-        guid_attr = xml_escape(str(guid), attr_escape)
+        name_attr = xml_escape(name, attr_escape)
+        guid_attr = xml_escape(guid, attr_escape)
         length_attr = xml_escape(str(length), attr_escape)
-        name_text = xml_escape(str(name))
+        name_text = xml_escape(name)
         length_text = xml_escape(str(length))
-        simvar_text = xml_escape(str(simvar))
+        simvar_text = xml_escape(simvar)
 
         anim_lines.append(
             f'    <Animation name="{name_attr}" guid="{guid_attr}" length="{length_attr}" type="Sim" typeParam="AutoPlay" />'
         )
-
-        part_lines.append("  <PartInfo>")
-        part_lines.append(f"    <Name>{name_text}</Name>")
-        part_lines.append(f"    <AnimLength>{length_text}</AnimLength>")
-        part_lines.append("    <Animation>")
-        part_lines.append("      <Parameter>")
-        part_lines.append("        <Sim>")
-        part_lines.append(f"          <Variable>{simvar_text}</Variable>")
-        part_lines.append("        </Sim>")
-        part_lines.append("      </Parameter>")
-        part_lines.append("    </Animation>")
-        part_lines.append("  </PartInfo>")
+        part_lines.extend(
+            [
+                "  <PartInfo>",
+                f"    <Name>{name_text}</Name>",
+                f"    <AnimLength>{length_text}</AnimLength>",
+                "    <Animation>",
+                "      <Parameter>",
+                "        <Sim>",
+                f"          <Variable>{simvar_text}</Variable>",
+                "        </Sim>",
+                "      </Parameter>",
+                "    </Animation>",
+                "  </PartInfo>",
+            ]
+        )
 
     anim_lines.append("  </Animation>")
     return "\n".join(anim_lines), "\n".join(part_lines)

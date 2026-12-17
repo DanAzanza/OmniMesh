@@ -7,6 +7,7 @@ and FK deform animation baking pipeline.
 
 from __future__ import annotations
 
+import math
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -14,7 +15,7 @@ import pytest
 
 from core.animations import AnimationRigSanitizer
 from core.compat import Matrix
-from core.exceptions import AnimationError
+from core.exceptions import AnimationError, DependencyInjectionError
 
 try:
     from mathutils import Quaternion
@@ -233,6 +234,16 @@ def test_functional_rdp_significant_reduction():
     assert reduced[0] == (0.0, 0.0)
     assert reduced[-1] == (9.0, 18.0)
 
+    # Length > 2000 curve (5000 points) runs iteratively without hitting recursion depth limit
+    long_pts = [(float(i), math.sin(i * 0.02)) for i in range(5000)]
+    reduced_long = AnimationRigSanitizer.functional_rdp_reduce(long_pts, epsilon=0.05)
+    assert 10 < len(reduced_long) < 5000
+    assert reduced_long[0] == long_pts[0]
+    assert reduced_long[-1] == long_pts[-1]
+
+    # NaN epsilon safely returns point copy
+    assert AnimationRigSanitizer.functional_rdp_reduce(linear_pts, epsilon=float("nan")) == linear_pts
+
 
 # ==============================================================================
 # Quaternion Continuity Edge Cases
@@ -301,7 +312,15 @@ def test_snap_action_to_integer_frames_safeties():
 def test_setup_clean_nla_export_success():
     arm = MockArmatureObject("HeroRig")
     act = MockAction("RunCycle")
-    act.frame_range = (5.0, 25.0)
+
+    class _VecRange:
+        def __len__(self) -> int:
+            return 2
+
+        def __getitem__(self, idx: int) -> float:
+            return (5.0, 25.0)[idx]
+
+    act.frame_range = _VecRange()  # type: ignore[assignment]
 
     mock_bpy = MagicMock()
     with patch("core.animations.bpy", mock_bpy):
@@ -311,6 +330,7 @@ def test_setup_clean_nla_export_success():
         track = arm.animation_data.nla_tracks._tracks[0]
         assert track.name == "NLA_Export_Track"
         assert track.is_solo is True
+        assert track.strips.strip_list[0].start == 5
         assert arm.animation_data.action is None
 
 
@@ -428,3 +448,60 @@ def test_bake_deform_animation_success_flow():
         assert loc_curve is not None
         assert len(loc_curve.keyframe_points) > 0
         assert arm.pose.bones["Root"].rotation_mode == "XYZ"
+
+
+def test_bake_deform_animation_di_negative_frames_and_bone_escaping():
+    """Verify bake_deform_animation raises DependencyInjectionError on blend_data=None, handles negative frames, and escapes quotes."""
+    with pytest.raises(DependencyInjectionError, match="blend_data must be provided"):
+        AnimationRigSanitizer.bake_deform_animation(None, None, None, blend_data=None)  # type: ignore[arg-type]
+
+    bdata = MockBlendData()
+    arm = MockArmatureObject("EscapedRig", bone_names=['Arm"L'])
+    fc = MockFCurve("location", 0, [(-2.5, 0.0), (0.5, 1.0)])
+    act = MockAction("NegFrameAction", [fc])
+
+    frame_calls: list[tuple[int, float]] = []
+    mock_scene = MagicMock()
+    mock_scene.frame_current = 1
+    mock_scene.frame_subframe = 0.0
+    mock_scene.frame_set.side_effect = lambda f, subframe=0.0: frame_calls.append((f, subframe))
+
+    mock_context = MagicMock()
+    mock_context.scene = mock_scene
+
+    mock_mat = MagicMock()
+    mock_mat.determinant.return_value = 1.0
+    mock_mat.inverted.return_value = mock_mat
+    mock_quat = MagicMock(w=1.0, x=0.0, y=0.0, z=0.0)
+    mock_quat.__iter__.return_value = [1.0, 0.0, 0.0, 0.0]
+    mock_quat.__getitem__.side_effect = lambda i: [1.0, 0.0, 0.0, 0.0][i]
+    mock_mat.decompose.return_value = ([0.0, 0.0, 0.0], mock_quat, [1.0, 1.0, 1.0])
+    mock_mat.__matmul__.return_value = mock_mat
+    for b in arm.data.bones:
+        b.matrix_local = mock_mat
+    for pb in arm.pose.bones.values():
+        pb.matrix = mock_mat
+        pb.bone.matrix_local = mock_mat
+
+    created_fcurves: dict[tuple[str, int], MockBakedFCurve] = {}
+
+    def mock_create_fcurve(action: Any, data_path: str, index: int, slot_name: str = "") -> MockBakedFCurve:
+        key = (data_path, index)
+        if key not in created_fcurves:
+            created_fcurves[key] = MockBakedFCurve(data_path, index)
+        return created_fcurves[key]
+
+    with (
+        patch("core.animations.bpy", MagicMock()),
+        patch.object(AnimationRigSanitizer, "create_action_fcurve", side_effect=mock_create_fcurve),
+    ):
+        baked = AnimationRigSanitizer.bake_deform_animation(
+            context=mock_context,
+            source_armature=arm,  # type: ignore[arg-type]
+            action=act,  # type: ignore[arg-type]
+            bake_step=0.5,
+            blend_data=bdata,  # type: ignore[arg-type]
+        )
+        assert baked is not None
+        assert (-2, 0.5) in frame_calls
+        assert ('pose.bones["Arm\\"L"].location', 0) in created_fcurves

@@ -14,6 +14,7 @@ import logging
 from typing import TYPE_CHECKING, cast
 
 from .compat import invert_matrix_or_none, run_cleanup_step
+from .exceptions import DependencyInjectionError
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +42,18 @@ class PivotPreservationEngine:
     SOCKET_PREFIXES = ("SOCKET_", "SOCK_", "MOUNT_", "ATTACH_")
 
     @classmethod
+    def _classify_empty_object(cls, obj: bpy.types.Object) -> str | None:
+        """Returns ``'PIVOT'``, ``'SOCKET'``, or ``None`` for an EMPTY object."""
+        name_upper = obj.name.upper()
+        has_pivot_prop = bool(obj.get("is_pivot", False) or obj.get("_is_pivot", False))
+        if any(tag in name_upper for tag in cls.PIVOT_TAGS) or has_pivot_prop:
+            return "PIVOT"
+        has_socket_prop = bool(obj.get("is_socket", False))
+        if name_upper.startswith(cls.SOCKET_PREFIXES) or has_socket_prop:
+            return "SOCKET"
+        return None
+
+    @classmethod
     def identify_pivots_and_sockets(
         cls, collection: bpy.types.Collection | None
     ) -> tuple[
@@ -49,46 +62,33 @@ class PivotPreservationEngine:
         list[bpy.types.Object],
         list[bpy.types.Object],
     ]:
-        """
-        Scans collection for:
-        Returns: (pivot_empty, sockets, meshes, armatures)
-        """
+        """Scans collection returning (pivot_empty, sockets, meshes, armatures)."""
         if not collection:
             return None, [], [], []
 
-        pivot_obj = None
+        pivot_obj: bpy.types.Object | None = None
         sockets: list[bpy.types.Object] = []
         meshes: list[bpy.types.Object] = []
         armatures: list[bpy.types.Object] = []
-
-        all_objs = collection.all_objects
+        all_objs = list(collection.all_objects)
 
         for obj in all_objs:
             if not obj:
                 continue
-            obj_type = obj.type
-            name_upper = obj.name.upper()
-
-            if obj_type == "EMPTY":
-                has_pivot_prop = bool(obj.get("is_pivot", False) or obj.get("_is_pivot", False))
-                if any(tag in name_upper for tag in cls.PIVOT_TAGS) or has_pivot_prop:
-                    if not pivot_obj:
-                        pivot_obj = obj
-                else:
-                    has_socket_prop = bool(obj.get("is_socket", False))
-                    if name_upper.startswith(cls.SOCKET_PREFIXES) or has_socket_prop:
-                        sockets.append(obj)
-            elif obj_type == "MESH":
-                is_collider = bool(obj.get("_is_collider", False))
-                if not is_collider and not name_upper.startswith("UCX_"):
+            if obj.type == "EMPTY":
+                role = cls._classify_empty_object(obj)
+                if role == "PIVOT" and pivot_obj is None:
+                    pivot_obj = obj
+                elif role == "SOCKET":
+                    sockets.append(obj)
+            elif obj.type == "MESH":
+                if not obj.get("_is_collider", False) and not obj.name.upper().startswith("UCX_"):
                     meshes.append(obj)
-            elif obj_type == "ARMATURE":
+            elif obj.type == "ARMATURE":
                 armatures.append(obj)
 
-        # Fallback: strict common in-collection root empty shared by all meshes
         if not pivot_obj and meshes:
             pivot_obj = cls._find_common_in_collection_pivot(meshes, set(all_objs), set(sockets))
-
         return pivot_obj, sockets, meshes, armatures
 
     @classmethod
@@ -103,11 +103,11 @@ class PivotPreservationEngine:
         for mesh_obj in meshes:
             cur = mesh_obj.parent
             top: bpy.types.Object | None = None
-            steps = 0
-            while cur is not None and cur in coll_obj_set and steps < 64:
+            visited: set[int] = set()
+            while cur is not None and cur in coll_obj_set and id(cur) not in visited:
+                visited.add(id(cur))
                 top = cur
                 cur = cur.parent
-                steps += 1
             if top is None or top.type != "EMPTY" or top.parent is not None or top in socket_set:
                 return None
             if common_root is None:
@@ -120,36 +120,29 @@ class PivotPreservationEngine:
     def get_relative_matrix(
         cls, obj: bpy.types.Object | None, pivot_obj: bpy.types.Object | None
     ) -> Matrix | list[list[int]]:
-        """
-        Computes the relative transformation matrix from object local space to pivot local space:
-        M_relative = M_pivot^-1 * M_obj
-        """
+        """Computes M_relative = M_pivot^-1 * M_obj from object local space to pivot local space."""
         fallback_identity = Matrix.Identity(4) if Matrix else [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
-        if not obj:
+        if not obj or obj.matrix_world is None:
             return fallback_identity
 
         obj_world = obj.matrix_world
-        if obj_world is None:
-            return fallback_identity
-
         if not pivot_obj or pivot_obj.matrix_world is None:
             return obj_world.copy()
 
-        pivot_world = pivot_obj.matrix_world
+        pivot_inv = invert_matrix_or_none(pivot_obj.matrix_world)
+        if pivot_inv is None:
+            return obj_world.copy()
         try:
-            return pivot_world.inverted() @ obj_world
+            return cast("Matrix", pivot_inv) @ obj_world
         except (ValueError, AttributeError, RuntimeError) as exc:
-            logger.debug("Matrix inversion failed, using object world matrix: %s", exc)
+            logger.debug("Relative matrix multiply failed, using object world matrix: %s", exc)
             return obj_world.copy()
 
     @classmethod
     def transform_vertex_to_pivot_space(
         cls, co: Vector, obj: bpy.types.Object | None, pivot_obj: bpy.types.Object | None
     ) -> Vector:
-        """
-        Transforms a vertex coordinate vector from mesh local space to pivot relative space:
-        v_pivot = (M_pivot^-1 * M_obj) * v_local
-        """
+        """Transforms a vertex coordinate from mesh local space into pivot relative space."""
         rel_matrix = cls.get_relative_matrix(obj, pivot_obj)
         if rel_matrix is None:
             return co
@@ -159,11 +152,7 @@ class PivotPreservationEngine:
     def transform_normal_to_pivot_space(
         cls, no: Vector, obj: bpy.types.Object | None, pivot_obj: bpy.types.Object | None
     ) -> Vector:
-        """
-        Transforms a surface normal vector from mesh local space to pivot relative space
-        using the inverse-transpose of the 3x3 rotational/scaling component:
-        n_pivot = Normalize((M_pivot^-1 * M_obj)_3x3^-T * n_local)
-        """
+        """Transforms a surface normal into pivot space via inverse-transpose 3x3 rotation/scale."""
         rel_matrix = cls.get_relative_matrix(obj, pivot_obj)
         if rel_matrix is None:
             return no
@@ -172,7 +161,7 @@ class PivotPreservationEngine:
             mat3 = cast("Matrix", rel_matrix).to_3x3()
             inv_trans_3x3 = mat3.inverted().transposed()
             transformed_no = inv_trans_3x3 @ no
-            return transformed_no.normalized()
+            return no if transformed_no.length < 1e-8 else transformed_no.normalized()
         except (ValueError, AttributeError, ReferenceError) as exc:
             logger.debug("Normal transform to pivot space fell back to source normal: %s", exc)
             return no
@@ -187,18 +176,15 @@ class PivotPreservationEngine:
         *,
         blend_data: BlendData,
     ) -> bpy.types.Object | None:
-        """
-        Duplicates or creates a matching Pivot Empty in the target LOD collection.
-        """
+        """Duplicates or creates a matching Pivot Empty in the target LOD collection."""
+        if blend_data is None:
+            raise DependencyInjectionError("blend_data must not be None when cloning pivot empty.")
         if not bpy or not target_collection:
             return None
 
         tier_name = f"{base_name}_LOD{tier_idx}" if tier_idx > 0 else base_name
         pivot_name = f"{tier_name}_Pivot"
-
-        bdata = blend_data
-        bdata_objs = bdata.objects if bdata else None
-
+        bdata_objs = blend_data.objects
         existing = bdata_objs.get(pivot_name) if bdata_objs else None
         if existing:
             if existing.name not in target_collection.objects:
@@ -223,6 +209,40 @@ class PivotPreservationEngine:
         target_collection.objects.link(empty_obj)
         return empty_obj
 
+    @staticmethod
+    def _reparent_single_socket(
+        sock: bpy.types.Object,
+        target_pivot: bpy.types.Object | None,
+        target_collection: bpy.types.Collection | None,
+    ) -> bpy.types.Object | None:
+        """Clones one socket into target_collection and binds its parent while preserving world transform."""
+        sock_clone = sock.copy()
+        if sock_clone is None:
+            return None
+        sock_world = sock.matrix_world.copy()
+        if target_collection is not None:
+            target_collection.objects.link(sock_clone)
+
+        if sock.parent_type == "BONE" and sock.parent is not None:
+            sock_clone.parent = sock.parent
+            sock_clone.parent_type = "BONE"
+            sock_clone.parent_bone = sock.parent_bone
+            sock_clone.matrix_parent_inverse = sock.matrix_parent_inverse.copy()
+            sock_clone.matrix_world = sock_world
+            return sock_clone
+
+        sock_clone.parent_type = "OBJECT"
+        sock_clone.parent_bone = ""
+        sock_clone.parent = target_pivot
+        if target_pivot is not None and target_pivot.matrix_world is not None:
+            inv = invert_matrix_or_none(target_pivot.matrix_world)
+            if inv is not None:
+                sock_clone.matrix_parent_inverse = inv
+        elif Matrix is not None:
+            sock_clone.matrix_parent_inverse = Matrix.Identity(4)
+        sock_clone.matrix_world = sock_world
+        return sock_clone
+
     @classmethod
     def reparent_sockets_to_pivot(
         cls,
@@ -231,47 +251,19 @@ class PivotPreservationEngine:
         target_collection: bpy.types.Collection | None,
         context: bpy.types.Context | None = None,
     ) -> list[bpy.types.Object]:
-        """
-        Clones sockets into target collection and parents them to the tier's Pivot Empty
-        while strictly preserving their exact world-space locations.
-        """
-        ctx = context
-        vl = ctx.view_layer if ctx else None
+        """Clones sockets into target_collection and parents them to target_pivot preserving world poses."""
+        vl = context.view_layer if context is not None else None
         if vl:
             vl_warnings: list[str] = []
             run_cleanup_step(vl_warnings, "view_layer_update", vl.update)
             if vl_warnings:
                 logger.debug("View layer update skipped: %s", "; ".join(vl_warnings))
 
-        cloned_sockets = []
+        cloned_sockets: list[bpy.types.Object] = []
         for sock in sockets:
             if not sock:
                 continue
-            sock_clone = sock.copy()
-            if sock_clone is None:
-                continue
-            sock_world = sock.matrix_world.copy()
-
-            if target_collection is not None:
-                target_collection.objects.link(sock_clone)
-
-            sock_parent = sock.parent
-            sock_parent_type = sock.parent_type
-            if sock_parent_type == "BONE" and sock_parent is not None:
-                # Retain bone attachment on Master Armature
-                sock_clone.parent = sock_parent
-                sock_clone.parent_type = "BONE"
-                sock_clone.parent_bone = sock.parent_bone
-                sock_clone.matrix_parent_inverse = sock.matrix_parent_inverse.copy()
-                sock_clone.matrix_world = sock_world
-            else:
-                sock_clone.parent = target_pivot
-                if target_pivot is not None and target_pivot.matrix_world is not None:
-                    inv = invert_matrix_or_none(target_pivot.matrix_world)
-                    if inv is not None:
-                        sock_clone.matrix_parent_inverse = inv
-                sock_clone.matrix_world = sock_world
-
-            cloned_sockets.append(sock_clone)
-
+            sock_clone = cls._reparent_single_socket(sock, target_pivot, target_collection)
+            if sock_clone is not None:
+                cloned_sockets.append(sock_clone)
         return cloned_sockets

@@ -292,3 +292,51 @@ class TestPivotPipeline(unittest.TestCase):
                                 places=4,
                                 msg=f"Transform drifted for {lod_obj.name} [{row},{col}]",
                             )
+
+    def test_reparent_mixed_bone_and_pivot_sockets(self) -> None:
+        """Verify BONE-parented sockets stay bound to armature bone while stale OBJECT sockets reparent cleanly."""
+        with in_blender_sandbox() as scene:
+            if scene is None:
+                return
+            tgt_coll = bpy.data.collections.new("SM_Mix_LOD1")
+            scene.collection.children.link(tgt_coll)
+
+            arm_data = bpy.data.armatures.new("MixArmData")
+            arm_obj = bpy.data.objects.new("MixArm", arm_data)
+            scene.collection.objects.link(arm_obj)
+            bpy.context.view_layer.objects.active = arm_obj
+            bpy.ops.object.mode_set(mode="EDIT")
+            bone = arm_data.edit_bones.new("HandBone")
+            bone.head = (0.0, 0.0, 1.0)
+            bone.tail = (0.0, 0.0, 2.0)
+            bpy.ops.object.mode_set(mode="OBJECT")
+
+            pivot = bpy.data.objects.new("SM_Mix_LOD1_Pivot", None)
+            pivot.location = Vector((1.0, 0.0, 0.0))
+            tgt_coll.objects.link(pivot)
+
+            bone_sock = bpy.data.objects.new("SOCKET_BoneAttached", None)
+            bone_sock.parent = arm_obj
+            bone_sock.parent_type = "BONE"
+            bone_sock.parent_bone = "HandBone"
+            scene.collection.objects.link(bone_sock)
+
+            piv_sock = bpy.data.objects.new("SOCKET_PivotAttached", None)
+            piv_sock.parent = None
+            piv_sock.parent_bone = "LeftoverBoneName"
+            piv_sock.location = Vector((2.0, 3.0, 4.0))
+            scene.collection.objects.link(piv_sock)
+            bpy.context.view_layer.update()
+
+            cloned = PivotPreservationEngine.reparent_sockets_to_pivot(
+                [bone_sock, piv_sock], pivot, tgt_coll, context=bpy.context
+            )
+            self.assertEqual(len(cloned), 2)
+            c_bone, c_piv = cloned
+            self.assertEqual(c_bone.parent, arm_obj)
+            self.assertEqual(c_bone.parent_type, "BONE")
+            self.assertEqual(c_bone.parent_bone, "HandBone")
+
+            self.assertEqual(c_piv.parent, pivot)
+            self.assertEqual(c_piv.parent_type, "OBJECT")
+            self.assertEqual(c_piv.parent_bone, "")

@@ -307,3 +307,77 @@ def test_weight_sanitizer_raises_rigging_error_on_bmesh_failure(monkeypatch):
 
     with pytest.raises(RiggingError, match="Weight normalization failed on 'CorruptObj'"):
         WeightSanitizer.normalize_and_clamp_weights(MockObj())
+
+
+def test_bool_parameter_guards_and_nan_singularity_counting(monkeypatch):
+    """Verify bool arguments/weights are ignored and NaN-only vertices increment singularities_fixed."""
+    # In Python bool is a subclass of int; bool keys/values/params must be ignored safely
+    normalized = normalize_weights_pure(
+        {False: 0.9, 1: True, 2: 0.6, 3: 0.4},  # type: ignore[dict-item]
+        max_influences=True,  # type: ignore[arg-type]
+        micro_epsilon=False,  # type: ignore[arg-type]
+        anchor_idx=True,  # type: ignore[arg-type]
+    )
+    assert normalized == {2: 0.6, 3: 0.4}
+    # Boolean anchor_idx coerced cleanly to default 0
+    assert normalize_weights_pure({}, anchor_idx=True) == {0: 1.0}  # type: ignore[arg-type]
+
+    # WeightSanitizer counts vertices whose finite positive sum < 1e-5 (e.g., NaN / negative) as singularities
+    fake_dvert: dict[int, float] = {0: float("nan"), 1: -0.5}
+
+    class _Vert:
+        def __getitem__(self, _lay):
+            return fake_dvert
+
+    class _BM:
+        def __init__(self):
+            self.verts = MagicMock()
+            self.verts.__iter__.return_value = [_Vert()]
+            self.verts.layers.deform.verify.return_value = "LAY"
+
+        def from_mesh(self, _m):
+            pass
+
+        def to_mesh(self, _m):
+            pass
+
+        def free(self):
+            pass
+
+    vg0 = MagicMock()
+    vg0.name = "Root"
+    vg0.index = 0
+    vg1 = MagicMock()
+    vg1.name = "Spine"
+    vg1.index = 1
+
+    mesh_v = MagicMock()
+    mesh_v.groups = [MagicMock(group=0, weight=1.0)]
+    mesh = MagicMock()
+    mesh.vertices = [mesh_v]
+
+    class _VGColl(list):
+        def get(self, n):
+            return vg0 if n == "Root" else None
+
+        def remove(self, vg):
+            super().remove(vg)
+
+    obj = MagicMock()
+    obj.type = "MESH"
+    obj.name = "NaNVertMesh"
+    obj.data = mesh
+    obj.modifiers = []
+    obj.find_armature.return_value = None
+    obj.vertex_groups = _VGColl([vg0, vg1])
+
+    bm_mod = MagicMock()
+    bm_mod.new.return_value = _BM()
+    monkeypatch.setattr("core.rigging.bpy", object())
+    monkeypatch.setattr("core.rigging.bmesh", bm_mod)
+
+    stats = WeightSanitizer.normalize_and_clamp_weights(obj)
+    assert stats["normalized"] == 1
+    assert stats["singularities_fixed"] == 1
+    assert stats["purged_vgs"] == 1
+    assert fake_dvert == {0: 1.0}

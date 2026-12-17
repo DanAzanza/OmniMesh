@@ -237,3 +237,37 @@ def test_apply_all_modifiers_in_place_multi_user_unlink_failure_aborts():
             ModifierManager.apply_all_modifiers_in_place(obj)
         # modifiers must NOT have been applied
         assert not mock_bpy.ops.object.modifier_apply.called
+
+
+def test_modifier_apply_returns_false_on_failure_and_honors_sync_flag():
+    """Verify failed modifier_apply returns False, sync_viewport_settings=False skips sync, and context temp_override runs."""
+    obj = MockObject()
+    sub_mod = MockModifier("Subsurf", "SUBSURF", show_viewport=True)
+    sub_mod.levels = 2
+    sub_mod.render_levels = 7
+    obj.modifiers = [sub_mod]
+
+    override_calls: list[dict[str, object]] = []
+
+    class _FakeCtx:
+        def temp_override(self, **kwargs: object):
+            from contextlib import nullcontext
+
+            override_calls.append(kwargs)
+            return nullcontext()
+
+    mock_bpy = MagicMock()
+    with patch("core.modifiers.bpy", mock_bpy):
+        ok = ModifierManager.apply_all_modifiers_in_place(
+            obj,  # type: ignore[arg-type]
+            context=_FakeCtx(),  # type: ignore[arg-type]
+            sync_viewport_settings=False,
+        )
+        assert ok is True
+        assert sub_mod.render_levels == 7
+        assert len(override_calls) == 1
+        assert override_calls[0]["active_object"] is obj
+
+        mock_bpy.ops.object.modifier_apply.side_effect = RuntimeError("apply failed")
+        res_fail = ModifierManager.apply_all_modifiers_in_place(obj)  # type: ignore[arg-type]
+        assert res_fail is False
