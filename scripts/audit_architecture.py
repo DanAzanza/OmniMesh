@@ -30,7 +30,7 @@ BPY_DATA_RATCHET_BASELINE = 0
 
 # Monotonic ratchet baseline for defensive hasattr and getattr calls in core/ and exporters/
 HASATTR_RATCHET_BASELINE = 0
-GETATTR_RATCHET_BASELINE = 5
+GETATTR_RATCHET_BASELINE = 4
 
 # Monotonic ratchet baseline for defensive hasattr and getattr calls in ui/
 UI_HASATTR_RATCHET_BASELINE = 214

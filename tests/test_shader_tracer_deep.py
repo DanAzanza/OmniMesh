@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 
 from core import shader_tracer as tracer_mod
+from core.exceptions import DependencyInjectionError
 from core.shader_tracer import ShaderTracer
 
 
@@ -278,7 +279,7 @@ class TestShaderTracerDeep:
         assert ShaderTracer.trace_upstream_channel(mat, "Ambient Occlusion") == (img_orm, 0, False, 1.0)
         assert ShaderTracer.trace_upstream_channel(mat, "Base Color")[0] is img_base
         assert ShaderTracer.trace_upstream_channel(mat, "Roughness") == (img_orm, 1, False, 0.35)
-        assert ShaderTracer.trace_upstream_channel(mat, "Alpha") == (img_orm, 0, True, 1.0)
+        assert ShaderTracer.trace_upstream_channel(mat, "Alpha") == (img_orm, 2, True, 1.0)
         assert ShaderTracer.trace_upstream_channel(mat, "Specular IOR Level") == (None, 0, False, 0.5)
 
         # Procedural socket check (Noise linked directly to Metallic -> no TEX_IMAGE -> True)
@@ -339,7 +340,11 @@ class TestShaderTracerDeep:
         assert np.all(out_fb == 42)
 
     def test_bake_material_socket_success_and_cleanup(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        assert ShaderTracer.bake_material_socket(None, "Base Color", (4, 4), blend_data=cast(Any, None)) is None
+        from tests.conftest import MockBlendData
+
+        with pytest.raises(DependencyInjectionError):
+            ShaderTracer.bake_material_socket(None, "Base Color", (4, 4), blend_data=cast(Any, None))
+        assert ShaderTracer.bake_material_socket(None, "Base Color", (4, 4), blend_data=MockBlendData()) is None
 
         tree = _FakeNodeTree()
         out = _FakeNode("OUTPUT_MATERIAL", "Out", is_active_output=True)
@@ -484,3 +489,72 @@ class TestShaderTracerDeep:
         assert tree.nodes.active is bsdf
         assert scene.render.bake.use_selected_to_active is True
         assert scene.render.engine == "BLENDER_EEVEE_NEXT"
+
+    def test_blender5x_mix_reroute_sepcolor_and_edge_cases(self) -> None:
+        # Blender 5.x ShaderNodeMix has Float (idx 2,3) and Color (idx 6,7) both named A/B
+        img_base = _make_image("Base.png")
+        img_mask = _make_image("MaskMap.png")
+        tree = _FakeNodeTree()
+        bsdf = _FakeNode("BSDF_PRINCIPLED", "BSDF")
+        _add_in(bsdf, "Base Color", (1.0, 1.0, 1.0, 1.0))
+        _add_in(bsdf, "Roughness", 0.5)
+        mix = _FakeNode("MIX", "Mix5x", blend_type="MULTIPLY")
+        for _ in range(2):
+            _add_in(mix, "Factor", 1.0)
+        _add_in(mix, "A", 0.0)  # Float A (unlinked)
+        _add_in(mix, "B", 0.0)  # Float B (unlinked)
+        _add_in(mix, "Factor", 1.0)
+        _add_in(mix, "Factor", 1.0)
+        _add_in(mix, "A", (1.0, 1.0, 1.0, 1.0))  # RGBA A (idx 6)
+        _add_in(mix, "B", (1.0, 1.0, 1.0, 1.0))  # RGBA B (idx 7)
+        _add_out(mix, "Result")
+
+        tex_b = _FakeNode("TEX_IMAGE", "TexBase", image=img_base)
+        _add_out(tex_b, "Color")
+        tex_m = _FakeNode("TEX_IMAGE", "TexMask", image=img_mask)
+        _add_out(tex_m, "Color")
+        sep = _FakeNode("SEPARATE_COLOR", "Sep")
+        _add_in(sep, "Color")
+        _add_out(sep, "Red")
+        _add_out(sep, "Green")
+        _add_out(sep, "Blue")
+        rer = _FakeNode("REROUTE", "Rer")
+        _add_in(rer, "Input")
+        _add_out(rer, "Output")
+        math_inv = _FakeNode("MATH", "Inv", operation="SUBTRACT")
+        _add_in(math_inv, "Value0", 1.0)
+        _add_in(math_inv, "Value1")
+        _add_out(math_inv, "Value")
+
+        tree.nodes.extend([bsdf, mix, tex_b, tex_m, sep, rer, math_inv])
+        lnk_a = _FakeLink(tex_b, tex_b.outputs[0], mix, mix.inputs[6])
+        tex_b.outputs[0].links.append(lnk_a)
+        mix.inputs[6].links.append(lnk_a)
+        tree.links.append(lnk_a)
+
+        _connect(tree, tex_m, "Color", sep, "Color")
+
+        lnk_b = _FakeLink(sep, sep.outputs["Green"], mix, mix.inputs[7])  # AO on Green (HDRP)
+        sep.outputs["Green"].links.append(lnk_b)
+        mix.inputs[7].links.append(lnk_b)
+        tree.links.append(lnk_b)
+        _connect(tree, mix, "Result", bsdf, "Base Color")
+        _connect(tree, sep, "Blue", math_inv, "Value1")
+        _connect(tree, math_inv, "Value", rer, "Input")
+        _connect(tree, rer, "Output", bsdf, "Roughness")
+
+        mat = _make_material("B5x", tree=tree)
+        assert ShaderTracer.trace_upstream_channel(mat, "Base Color")[0] is img_base
+        assert ShaderTracer.trace_upstream_channel(mat, "Ambient Occlusion") == (img_mask, 1, False, 1.0)
+        assert ShaderTracer.trace_upstream_channel(mat, "Roughness") == (img_mask, 2, True, 0.5)
+
+        # Non-square box downsample & invalid target dims guard
+        rect = np.full((6, 4), 200, dtype=np.uint8)
+        ds = ShaderTracer.resample_channel_bilinear_numpy(rect, 2, 2, bit_depth=8)
+        assert ds.shape == (2, 2) and int(ds[0, 0]) == 200
+        with pytest.raises(ValueError):
+            ShaderTracer.resample_channel_bilinear_numpy(rect, 0, 2)
+
+        # OOB channel_index safely falls back
+        fb = np.full((2, 2), 99, dtype=np.uint8)
+        assert np.all(ShaderTracer._extract_from_image(_make_image("Ok"), (2, 2), 7, fb) == 99)

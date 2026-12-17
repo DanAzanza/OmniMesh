@@ -62,17 +62,8 @@ ALLOWED_CAST_ANY: dict[str, dict[str, tuple[int, str]]] = {
         "norm_img.colorspace_settings": (1, "Blender stub defect: ColorManagedInputColorspaceSettings name setter"),
         "orm_img.colorspace_settings": (1, "Blender stub defect: ColorManagedInputColorspaceSettings name setter"),
     },
-    "core/material_presets.py": {
-        "mat": (1, "Dynamic RNA property: msfs_material_type injected by MSFS exporter"),
-    },
-    "core/materials.py": {
-        "out.links": (1, "Blender stub defect: NodeSocket.links sequence typing"),
-    },
     "core/scene_setup.py": {
         "COLLECTION_COLOR_TAGS.get('ROOT', 'COLOR_08')": (1, "Blender stub defect: Collection.color_tag literal enum"),
         "COLLECTION_COLOR_TAGS.get(role_key, 'NONE')": (1, "Blender stub defect: Collection.color_tag literal enum"),
-    },
-    "core/shader_tracer.py": {
-        "scene.render": (2, "Blender stub defect: RenderSettings.engine read-only setter"),
     },
 }

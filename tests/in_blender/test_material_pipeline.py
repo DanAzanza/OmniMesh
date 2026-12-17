@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import unittest
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
     import bmesh
@@ -20,7 +20,15 @@ else:
         bpy = None
         bmesh = None
 
-from core.materials import DeepMaterialHasher, HeadlessSlotCompactor, MaterialOptimizer
+from core.material_analyzer import MSFSMaterialAnalyzer, MSFSMaterialKind
+from core.material_hasher import DeepMaterialHasher
+from core.material_presets import create_or_update_material_preset
+from core.materials import (
+    HeadlessSlotCompactor,
+    MaterialCleanOptions,
+    MaterialOptimizer,
+    SemanticTextureAuditor,
+)
 from tests.in_blender.fixtures import in_blender_sandbox
 
 
@@ -191,3 +199,64 @@ class TestMaterialPipeline(unittest.TestCase):
             res = HeadlessSlotCompactor.compact_slots(obj, purge_empty=True, deduplicate_identical=True)
             self.assertEqual(res.get("slots_removed", 0), 2)
             self.assertEqual(len(obj.material_slots), 1, "Redundant material slots must be compacted to 1.")
+
+    def test_swapped_texture_ast_repair_and_presets_live(self) -> None:
+        """Verify live Blender swapped-texture AST distinction, texture repair, and material presets."""
+        import tempfile
+        from pathlib import Path
+
+        with in_blender_sandbox() as scene:
+            if scene is None or bpy is None:
+                return
+
+            with tempfile.TemporaryDirectory() as td:
+                p1 = Path(td) / "a.png"
+                p2 = Path(td) / "b.png"
+                p1.write_bytes(b"PNG")
+                p2.write_bytes(b"PNG")
+                img_a = bpy.data.images.new("ImgA", width=2, height=2)
+                img_a.filepath = str(p1)
+                img_b = bpy.data.images.new("ImgB", width=2, height=2)
+                img_b.filepath = str(p2)
+
+                def _make_swapped(name: str, im1: Any, im2: Any) -> Any:
+                    m = bpy.data.materials.new(name)
+                    m.use_nodes = True
+                    nt = m.node_tree
+                    assert nt is not None
+                    bsdf = next(n for n in nt.nodes if n.type == "BSDF_PRINCIPLED")
+                    t1: Any = nt.nodes.new(type="ShaderNodeTexImage")
+                    t1.image = im1
+                    t2: Any = nt.nodes.new(type="ShaderNodeTexImage")
+                    t2.image = im2
+                    nt.links.new(t1.outputs["Color"], bsdf.inputs["Base Color"])
+                    nt.links.new(t2.outputs["Color"], bsdf.inputs["Roughness"])
+                    return m
+
+                m1 = _make_swapped("M_Swap1", img_a, img_b)
+                m2 = _make_swapped("M_Swap2", img_b, img_a)
+                self.assertNotEqual(DeepMaterialHasher.hash_material(m1), DeepMaterialHasher.hash_material(m2))
+
+                # Repair broken texture node on a material while preserving valid node
+                img_missing = bpy.data.images.new("ImgMissing", width=2, height=2)
+                img_missing.filepath = str(Path(td) / "does_not_exist.png")
+                img_missing.buffers_free()
+                m_rep = bpy.data.materials.new("M_RepairLive")
+                m_rep.use_nodes = True
+                assert m_rep.node_tree is not None
+                bsdf_r = next(n for n in m_rep.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+                bad_t: Any = m_rep.node_tree.nodes.new(type="ShaderNodeTexImage")
+                bad_t.image = None
+                m_rep.node_tree.links.new(bad_t.outputs["Color"], bsdf_r.inputs["Roughness"])
+                self.assertEqual(SemanticTextureAuditor.repair_missing_textures_in_material(m_rep), 1)
+                self.assertAlmostEqual(float(cast(Any, bsdf_r.inputs["Roughness"]).default_value), 0.5, places=3)
+
+            # Live material preset creation -> switching resets stale tags -> analyzer roundtrip
+            p_mat = create_or_update_material_preset("M_PresetLive", "GLASS_TRANSPARENT", blend_data=bpy.data)
+            self.assertIsNotNone(p_mat)
+            assert p_mat is not None
+            self.assertEqual(MSFSMaterialAnalyzer.classify_material(p_mat).kind, MSFSMaterialKind.WINDSHIELD)
+
+            create_or_update_material_preset("M_PresetLive", "PBR_STANDARD", blend_data=bpy.data)
+            self.assertNotIn("_omnimesh_translucent", p_mat)
+            self.assertEqual(MSFSMaterialAnalyzer.classify_material(p_mat).kind, MSFSMaterialKind.STANDARD)

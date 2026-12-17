@@ -9,13 +9,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
-import logging
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     import bpy
-
-logger = logging.getLogger(__name__)
 
 
 class MSFSMaterialKind(Enum):
@@ -31,7 +28,7 @@ class MSFSMaterialKind(Enum):
     PROPELLER = "PROPELLER"  # Type 19: Blurred propeller disc / rotor
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class MaterialProfile:
     """Classified functional profile for a material slot."""
 
@@ -59,46 +56,77 @@ class MSFSMaterialAnalyzer:
         19: MSFSMaterialKind.PROPELLER,
     }
 
+    # Official Asobo Blender 4.x / MSFS 2024 string enum IDs
+    STRING_TYPE_MAP: dict[str, tuple[int, MSFSMaterialKind]] = {
+        "msfs_standard": (1, MSFSMaterialKind.STANDARD),
+        "msfs_decal": (2, MSFSMaterialKind.DECAL),
+        "msfs_geo_decal": (2, MSFSMaterialKind.DECAL),
+        "msfs_geo_decal_frosted": (3, MSFSMaterialKind.WEATHER),
+        "msfs_windshield": (4, MSFSMaterialKind.WINDSHIELD),
+        "msfs_porthole": (4, MSFSMaterialKind.WINDSHIELD),
+        "msfs_anisotropic": (9, MSFSMaterialKind.ANISOTROPIC),
+        "msfs_invisible": (12, MSFSMaterialKind.INVISIBLE),
+        "msfs_parallax": (1, MSFSMaterialKind.STANDARD),
+        "msfs_hair": (1, MSFSMaterialKind.STANDARD),
+        "msfs_fake_terrain": (1, MSFSMaterialKind.STANDARD),
+        "msfs_fresnel": (1, MSFSMaterialKind.STANDARD),
+        "msfs_environment_occluder": (12, MSFSMaterialKind.INVISIBLE),
+        "msfs_propeller": (19, MSFSMaterialKind.PROPELLER),
+    }
+
+    @classmethod
+    def _resolve_msfs_type_id(cls, mat: bpy.types.Material | None) -> int:
+        if mat is None:
+            return 1
+        raw_type = mat.get("msfs_material_type")
+        if isinstance(raw_type, bool):
+            return 1
+        if isinstance(raw_type, int):
+            return raw_type
+        if isinstance(raw_type, str):
+            norm = raw_type.strip().lower()
+            if norm in cls.STRING_TYPE_MAP:
+                return cls.STRING_TYPE_MAP[norm][0]
+            try:
+                return int(norm)
+            except ValueError:
+                return 1
+        if mat.get("_omnimesh_decal"):
+            return 2
+        if mat.get("_omnimesh_translucent"):
+            return 4
+        if mat.get("_omnimesh_invisible"):
+            return 12
+        return 1
+
+    @staticmethod
+    def _classify_by_name(name_lower: str) -> tuple[MSFSMaterialKind, int]:
+        if "decal" in name_lower or "rivet" in name_lower:
+            return MSFSMaterialKind.DECAL, 2
+        if "windshield" in name_lower or "windscreen" in name_lower or "cockpit_glass" in name_lower:
+            return MSFSMaterialKind.WINDSHIELD, 4
+        if "collision" in name_lower or "invisible" in name_lower or "clickspot" in name_lower:
+            return MSFSMaterialKind.INVISIBLE, 12
+        if "frost" in name_lower or "mud" in name_lower or "insects" in name_lower:
+            return MSFSMaterialKind.WEATHER, 3
+        if "prop" in name_lower and ("blur" in name_lower or "slow" in name_lower or "still" in name_lower):
+            return MSFSMaterialKind.PROPELLER, 19
+        return MSFSMaterialKind.STANDARD, 1
+
     @classmethod
     def classify_material(cls, mat: bpy.types.Material | None) -> MaterialProfile:
         """Classifies a Blender Material or mock object into a typed MaterialProfile."""
         mat_name = (mat.name if mat is not None else "") or "Material"
         name_lower = mat_name.lower()
+        type_id = cls._resolve_msfs_type_id(mat)
 
-        # 1. Check custom property msfs_material_type (Asobo addon standard)
-        type_id = 1
-        if mat is not None:
-            raw_type = mat.get("msfs_material_type")
-            if raw_type is not None:
-                try:
-                    type_id = int(raw_type)
-                except (ValueError, TypeError):
-                    type_id = 1
-
+        # Asobo initializes all materials to type 1 ("Standard"), so type 1 falls through
+        # to name heuristics to catch untagged decal/windshield/clickspot materials.
         if type_id in cls.TYPE_ID_MAP and type_id != 1:
             kind = cls.TYPE_ID_MAP[type_id]
         else:
-            # 2. Heuristic fallback based on material name
-            if "decal" in name_lower or "rivet" in name_lower:
-                kind = MSFSMaterialKind.DECAL
-                type_id = 2
-            elif "windshield" in name_lower or "windscreen" in name_lower or "cockpit_glass" in name_lower:
-                kind = MSFSMaterialKind.WINDSHIELD
-                type_id = 4
-            elif "collision" in name_lower or "invisible" in name_lower or "clickspot" in name_lower:
-                kind = MSFSMaterialKind.INVISIBLE
-                type_id = 12
-            elif "frost" in name_lower or "mud" in name_lower or "insects" in name_lower:
-                kind = MSFSMaterialKind.WEATHER
-                type_id = 3
-            elif "prop" in name_lower and ("blur" in name_lower or "slow" in name_lower or "still" in name_lower):
-                kind = MSFSMaterialKind.PROPELLER
-                type_id = 19
-            else:
-                kind = MSFSMaterialKind.STANDARD
-                type_id = 1
+            kind, type_id = cls._classify_by_name(name_lower)
 
-        # Determine protection flags
         requires_planar = kind == MSFSMaterialKind.DECAL
         requires_boundary = kind in (MSFSMaterialKind.WINDSHIELD, MSFSMaterialKind.DECAL)
         should_cull = kind == MSFSMaterialKind.INVISIBLE and ("click" in name_lower or "interact" in name_lower)
@@ -125,20 +153,18 @@ class MSFSMaterialAnalyzer:
             if mat:
                 profiles.append(cls.classify_material(mat))
 
-        # If no material slots found, return default profile
         if not profiles:
             profiles.append(MaterialProfile(material_name="Default", kind=MSFSMaterialKind.STANDARD))
-
         return profiles
 
     @classmethod
     def is_decal_mesh(cls, obj: bpy.types.Object | None) -> bool:
-        """Returns True if the object's primary material is classified as DECAL."""
+        """Returns True if any assigned material slot is classified as DECAL."""
         profiles = cls.analyze_mesh_object(obj)
         return any(p.kind == MSFSMaterialKind.DECAL for p in profiles)
 
     @classmethod
     def is_windshield_mesh(cls, obj: bpy.types.Object | None) -> bool:
-        """Returns True if the object's primary material is classified as WINDSHIELD."""
+        """Returns True if any assigned material slot is classified as WINDSHIELD."""
         profiles = cls.analyze_mesh_object(obj)
         return any(p.kind == MSFSMaterialKind.WINDSHIELD for p in profiles)

@@ -14,8 +14,9 @@ from unittest.mock import MagicMock
 import numpy as np
 import pytest
 
+from core.exceptions import DependencyInjectionError
+from core.material_hasher import DeepMaterialHasher
 from core.materials import (
-    DeepMaterialHasher,
     HeadlessSlotCompactor,
     MaterialCleanOptions,
     MaterialOptimizer,
@@ -46,6 +47,9 @@ class DummyMeshData(_MockBase):
         self.polygons = polygons
         self.materials = []
         self.users = 1
+
+    def update(self) -> None:
+        pass
 
 
 class DummyMeshObject(_MockBase):
@@ -275,13 +279,13 @@ def test_material_optimizer_consolidate_micro_materials_null_and_area_crit():
     empty_obj = DummyMeshObject([], [])
     assert MaterialOptimizer.consolidate_micro_materials(empty_obj) == {"consolidated_slots": 0, "faces_reassigned": 0}
 
-    # Area crit argument handling
+    # Area crit argument handling (pure-Python polygon remapping without bpy)
     slots = [DummyMaterialSlot(DummyMaterial("Mat0")), DummyMaterialSlot(DummyMaterial("Mat1"))]
     polys = [DummyPolygon(0, 100.0), DummyPolygon(1, 0.001)]
     obj = DummyMeshObject(slots, polys)
-    # BMesh not available in standalone mock, returns early safely
     res = MaterialOptimizer.consolidate_micro_materials(obj, area_crit=0.01)
-    assert "consolidated_slots" in res
+    assert res == {"consolidated_slots": 1, "faces_reassigned": 1}
+    assert polys[1].material_index == 0
 
 
 def test_headless_slot_compactor_vectorized_and_in_place():
@@ -359,11 +363,11 @@ def test_material_optimizer_pure_di():
     bdata = MockBlendData()
 
     # Test orphan purge
-    mat_orphan = MagicMock(name="OrphanMat", users=0)
+    mat_orphan = MagicMock(name="OrphanMat", users=0, library=None)
     mat_orphan.name = "OrphanMat"
     bdata.materials._items["OrphanMat"] = mat_orphan
 
-    mat_active = MagicMock(name="ActiveMat", users=2)
+    mat_active = MagicMock(name="ActiveMat", users=2, library=None)
     mat_active.name = "ActiveMat"
     bdata.materials._items["ActiveMat"] = mat_active
 
@@ -375,11 +379,17 @@ def test_material_optimizer_pure_di():
     # Test clean_orphan_shader_nodes with None
     assert MaterialOptimizer.clean_orphan_shader_nodes(None, blend_data=bdata) == 0
 
-    # Test None guards
+    # Test None guards (fail-fast DI)
     from typing import Any, cast
 
-    assert MaterialOptimizer.merge_duplicate_materials_scene(blend_data=cast(Any, None)) == 0
-    assert MaterialOptimizer.purge_orphan_materials(blend_data=cast(Any, None)) == 0
+    with pytest.raises(DependencyInjectionError):
+        MaterialOptimizer.merge_duplicate_materials_scene(blend_data=cast(Any, None))
+    with pytest.raises(DependencyInjectionError):
+        MaterialOptimizer.purge_orphan_materials(blend_data=cast(Any, None))
+    with pytest.raises(DependencyInjectionError):
+        MaterialOptimizer.clean_orphan_shader_nodes(blend_data=cast(Any, None))
+    with pytest.raises(DependencyInjectionError):
+        MaterialOptimizer.clean_materials_full([], blend_data=cast(Any, None))
 
 
 def test_consolidate_micro_materials_compacts_when_indexing_disabled(monkeypatch):
@@ -433,3 +443,42 @@ def test_consolidate_micro_materials_caps_area_crit_at_25_pct(monkeypatch):
     )
     assert res == {"consolidated_slots": 0, "faces_reassigned": 0}
     assert polys[1].material_index == 1
+
+
+def test_material_protection_token_boundaries_and_tags():
+    mat_panel = DummyMaterial("FlightDeck_Panel")
+    mat_highlight = DummyMaterial("Trim_Highlight")
+    assert MaterialOptimizer.is_material_protected(mat_panel) is False
+    assert MaterialOptimizer.is_material_protected(mat_highlight) is False
+
+    mat_tag = MagicMock(use_nodes=False, node_tree=None)
+    mat_tag.name = "PlainPanel"
+    mat_tag.get.side_effect = lambda key, default=None: True if key == "_omnimesh_decal" else default
+    assert MaterialOptimizer.is_material_protected(mat_tag) is True
+
+    mat_msfs = MagicMock(use_nodes=False, node_tree=None)
+    mat_msfs.name = "CockpitMat"
+    mat_msfs.get.side_effect = lambda key, default=None: 4 if key == "msfs_material_type" else default
+    assert MaterialOptimizer.is_material_protected(mat_msfs) is True
+
+
+def test_headless_slot_compactor_cow_noop_and_blender53_empty_slot():
+    from types import SimpleNamespace
+
+    # Shared CoW mesh with 0 structural changes must NOT trigger duplicate/copy
+    mat = DummyMaterial("Single")
+    mesh = SimpleNamespace(
+        polygons=[DummyPolygon(0, 5.0)],
+        materials=[mat],
+        users=2,
+        copy=MagicMock(side_effect=AssertionError("CoW copy should not fire on no-op")),
+    )
+    obj = SimpleNamespace(type="MESH", data=mesh, material_slots=[DummyMaterialSlot(mat)], matrix_world=None)
+    assert HeadlessSlotCompactor.compact_slots(obj) == {"slots_removed": 0, "faces_remapped": 0}
+
+    # Blender 5.3 phantom empty slot [None] with len(mesh.materials) == 0 is a no-op
+    empty_mesh = SimpleNamespace(polygons=[DummyPolygon(0, 5.0)], materials=[], users=1)
+    obj_empty = SimpleNamespace(
+        type="MESH", data=empty_mesh, material_slots=[DummyMaterialSlot(None)], matrix_world=None
+    )
+    assert HeadlessSlotCompactor.compact_slots(obj_empty) == {"slots_removed": 0, "faces_remapped": 0}

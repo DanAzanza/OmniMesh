@@ -108,6 +108,49 @@ class TestShaderAndPBROpsPipeline(unittest.TestCase):
             self.assertEqual(resampled.shape, (16, 16))
             self.assertEqual(int(resampled[0, 0]), 128)
 
+    def test_blender5x_rgba_mix_and_separate_color_chain_live(self) -> None:
+        """Verify live Blender 5.x ShaderNodeMix(RGBA) decoupling and SeparateColor -> Math(SUBTRACT) channel index."""
+        with in_blender_sandbox() as scene:
+            if scene is None or bpy is None:
+                return
+            mat = bpy.data.materials.new("M_LiveMixB5x")
+            mat.use_nodes = True
+            assert mat.node_tree is not None
+            nt = mat.node_tree
+            nodes = nt.nodes
+            links = nt.links
+            bsdf = next(n for n in nodes if n.type == "BSDF_PRINCIPLED")
+
+            img_base = bpy.data.images.new("T_LiveBase", width=4, height=4)
+            img_orm = bpy.data.images.new("T_LiveORM", width=4, height=4)
+            tex_base: Any = nodes.new(type="ShaderNodeTexImage")
+            tex_base.image = img_base
+            tex_orm: Any = nodes.new(type="ShaderNodeTexImage")
+            tex_orm.image = img_orm
+
+            mix: Any = nodes.new(type="ShaderNodeMix")
+            mix.data_type = "RGBA"
+            mix.blend_type = "MULTIPLY"
+            sep = nodes.new(type="ShaderNodeSeparateColor")
+            math_inv: Any = nodes.new(type="ShaderNodeMath")
+            math_inv.operation = "SUBTRACT"
+            math_inv.inputs[0].default_value = 1.0
+
+            # Blender 5.x RGBA A/B inputs are at indices 6 and 7 while Float A/B are at 2 and 3
+            links.new(tex_base.outputs["Color"], mix.inputs[6])
+            links.new(tex_orm.outputs["Color"], sep.inputs["Color"])
+            links.new(sep.outputs["Red"], mix.inputs[7])
+            links.new(mix.outputs[2], bsdf.inputs["Base Color"])
+            links.new(sep.outputs["Blue"], math_inv.inputs[1])
+            links.new(math_inv.outputs["Value"], bsdf.inputs["Roughness"])
+
+            self.assertEqual(ShaderTracer.trace_upstream_channel(mat, "Base Color")[0], img_base)
+            self.assertEqual(ShaderTracer.trace_upstream_channel(mat, "Ambient Occlusion")[0], img_orm)
+            r_img, r_ch, r_inv, _ = ShaderTracer.trace_upstream_channel(mat, "Roughness")
+            self.assertEqual(r_img, img_orm)
+            self.assertEqual(r_ch, 2)
+            self.assertTrue(r_inv)
+
     def test_pbr_preset_map_management_operators(self) -> None:
         """Verify lod_tool preset map initialization, add, move, and delete operators."""
         with in_blender_sandbox() as scene:

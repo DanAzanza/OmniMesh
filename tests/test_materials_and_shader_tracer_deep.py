@@ -13,8 +13,8 @@ import numpy as np
 import pytest
 
 from core import materials as materials_mod
+from core.material_hasher import DeepMaterialHasher
 from core.materials import (
-    DeepMaterialHasher,
     HeadlessSlotCompactor,
     MaterialCleanOptions,
     MaterialOptimizer,
@@ -207,8 +207,11 @@ class TestMaterialsDeep:
 
         bad_diffuse = _make_material("BadDiff", tree=None)
         bad_diffuse.diffuse_color = 12345  # non-iterable triggers TypeError fallback
+        default_diff = _make_material("DefaultDiff", tree=None)
+        default_diff.diffuse_color = (0.8, 0.8, 0.8, 1.0)
         h_bad = DeepMaterialHasher.hash_material(bad_diffuse)
-        assert h_bad == DeepMaterialHasher.hash_material(None)
+        assert h_bad == DeepMaterialHasher.hash_material(default_diff)
+        assert h_bad != h_none
 
         empty_tree = _FakeNodeTree()
         h_empty_out = DeepMaterialHasher.hash_material(_make_material("NoOut", tree=empty_tree))
@@ -421,6 +424,16 @@ class TestMaterialsDeep:
         _add_in(princ, "Emission Strength", 2.0)
         em_tree.nodes.append(princ)
         assert MaterialOptimizer.is_material_protected(_make_material("Body", tree=em_tree)) is True
+        # Linked Emission Strength, high Transmission Weight, and low Alpha protect materials too
+        linked_emit_tree = _FakeNodeTree()
+        princ_em = _FakeNode("BSDF_PRINCIPLED", "BSDF")
+        em_src = _FakeNode("TEX_IMAGE", "EmTex")
+        _add_out(em_src, "Color")
+        _add_in(princ_em, "Emission Strength", 0.0)
+        linked_emit_tree.nodes.extend([princ_em, em_src])
+        _connect(linked_emit_tree, em_src, "Color", princ_em, "Emission Strength")
+        assert MaterialOptimizer.is_material_protected(_make_material("Dash", tree=linked_emit_tree)) is True
+        assert MaterialOptimizer.is_material_protected(_make_material("FlightDeck_Panel", tree=None)) is False
         assert MaterialOptimizer.is_material_protected(_make_material("Paint", tree=None)) is False
 
         # Areas with matrix_world scaling + out-of-range material index
@@ -512,6 +525,105 @@ class TestMaterialsDeep:
         assert summary["merged_datablocks"] == 1
         assert dup_obj.material_slots[0].material is dup_a1
         assert dup_a2 in removed_mats
-        assert summary["purged_orphans"] == 1
+        # orphan_mat fails removal with ReferenceError -> count accurately reflects 0 purged
+        assert summary["purged_orphans"] == 0
         assert MaterialOptimizer.clean_orphan_shader_nodes(blend_data=bdata) == 0
         assert MaterialOptimizer.purge_unused_materials(None) == {"slots_removed": 0, "faces_remapped": 0}
+
+    def test_merkle_dag_swapped_textures_udim_mix_and_post_merge_compaction(self, tmp_path: Path) -> None:
+        # 1. Swapped textures must NOT collide in DeepMaterialHasher
+        img_a = _make_image("A.png", filepath=str(tmp_path / "a.png"), has_data=True)
+        img_b = _make_image("B.png", filepath=str(tmp_path / "b.png"), has_data=True)
+        (tmp_path / "a.png").write_bytes(b"PNG")
+        (tmp_path / "b.png").write_bytes(b"PNG")
+
+        def _build_swapped(base_img: Any, rough_img: Any, mat_name: str) -> Any:
+            tr = _FakeNodeTree()
+            out = _FakeNode("OUTPUT_MATERIAL", "Out", is_active_output=True)
+            _add_in(out, "Surface")
+            bsdf = _FakeNode("BSDF_PRINCIPLED", "BSDF")
+            _add_in(bsdf, "Base Color")
+            _add_in(bsdf, "Roughness")
+            _add_out(bsdf, "BSDF")
+            tb = _FakeNode("TEX_IMAGE", "Tex1", image=base_img)
+            _add_out(tb, "Color")
+            tr_n = _FakeNode("TEX_IMAGE", "Tex2", image=rough_img)
+            _add_out(tr_n, "Color")
+            tr.nodes.extend([out, bsdf, tb, tr_n])
+            _connect(tr, tb, "Color", bsdf, "Base Color")
+            _connect(tr, tr_n, "Color", bsdf, "Roughness")
+            _connect(tr, bsdf, "BSDF", out, "Surface")
+            return _make_material(mat_name, tree=tr)
+
+        assert DeepMaterialHasher.hash_material(_build_swapped(img_a, img_b, "M1")) != DeepMaterialHasher.hash_material(
+            _build_swapped(img_b, img_a, "M2")
+        )
+
+        # 2. Cyclic node graph terminates safely and relative blend_filepath validates image + UDIM
+        rel_dir = tmp_path / "textures"
+        rel_dir.mkdir()
+        (rel_dir / "albedo.png").write_bytes(b"x")
+        (rel_dir / "tile_1001.png").write_bytes(b"x")
+        blend_fp = str(tmp_path / "scene.blend")
+        assert (
+            SemanticTextureAuditor.is_image_valid(
+                _make_image("rel", filepath="//textures/albedo.png"), blend_filepath=blend_fp
+            )
+            is True
+        )
+        assert SemanticTextureAuditor.is_image_valid(_make_image("dir", filepath=str(rel_dir))) is False
+        udim_img = _make_image("udim", source="TILED", filepath=str(rel_dir / "tile_<UDIM>.png"))
+        udim_img.tiles = [SimpleNamespace(number=1001)]
+        assert SemanticTextureAuditor.is_image_valid(udim_img, blend_filepath=blend_fp) is True
+
+        # 3. MIX branch preservation + float socket safety on repair
+        mix_tree = _FakeNodeTree()
+        bsdf_m = _FakeNode("BSDF_PRINCIPLED", "BSDF")
+        base_sock = _add_in(bsdf_m, "Base Color", (0.1, 0.2, 0.3, 1.0))
+        base_sock.type = "RGBA"
+        factor_sock = _add_in(bsdf_m, "Color Factor", 0.25)
+        factor_sock.type = "VALUE"
+        mix_n = _FakeNode("MIX", "Mix")
+        _add_in(mix_n, "A")
+        _add_in(mix_n, "B")
+        _add_out(mix_n, "Result")
+        tex_ok = _FakeNode("TEX_IMAGE", "OkTex", image=_make_image("Ok", filepath=str(rel_dir / "albedo.png")))
+        _add_out(tex_ok, "Color")
+        tex_bad = _FakeNode("TEX_IMAGE", "BadTex", image=None)
+        _add_out(tex_bad, "Color")
+        mix_tree.nodes.extend([bsdf_m, mix_n, tex_ok, tex_bad])
+        _connect(mix_tree, tex_ok, "Color", mix_n, "A")
+        _connect(mix_tree, tex_bad, "Color", mix_n, "B")
+        _connect(mix_tree, mix_n, "Result", bsdf_m, "Base Color")
+        _connect(mix_tree, tex_bad, "Color", bsdf_m, "Color Factor")
+        assert SemanticTextureAuditor.repair_missing_textures_in_material(_make_material("MixMat", tree=mix_tree)) == 1
+        assert bsdf_m.inputs["Base Color"].is_linked is True  # MIX -> BSDF link preserved!
+        assert bsdf_m.inputs["Color Factor"].default_value == 0.25  # float socket not overwritten with 4-tuple!
+
+        # 4. clean_materials_full collapses duplicate slots after merging duplicate datablocks
+        m_a = _make_material("Mat")
+        m_b = _make_material("Mat.001")
+        obj_dup_slots: Any = SimpleNamespace(
+            type="MESH",
+            data=SimpleNamespace(
+                polygons=[SimpleNamespace(material_index=0, area=5.0), SimpleNamespace(material_index=1, area=5.0)],
+                materials=[m_a, m_b],
+                users=1,
+            ),
+            matrix_world=None,
+            material_slots=[SimpleNamespace(material=m_a), SimpleNamespace(material=m_b)],
+        )
+
+        class _MatsList(list):
+            def remove(self, m: Any, *, do_unlink: bool = True) -> None:
+                super().remove(m)
+
+        bdata2: Any = SimpleNamespace(materials=_MatsList([m_a, m_b]), objects=[obj_dup_slots], filepath="")
+        out2 = MaterialOptimizer.clean_materials_full(
+            [obj_dup_slots],
+            MaterialCleanOptions(merge_duplicate_datablocks=True, deduplicate_slots=True),
+            blend_data=bdata2,
+        )
+        assert out2["merged_datablocks"] == 1
+        assert out2["slots_removed"] == 1
+        assert len(obj_dup_slots.data.materials) == 1

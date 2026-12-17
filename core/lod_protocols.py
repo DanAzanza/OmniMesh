@@ -70,6 +70,13 @@ class CyclesSettingsProtocol(Protocol):
     device: str
     samples: int
     use_denoising: bool
+    use_adaptive_sampling: bool
+    max_bounces: int
+    diffuse_bounces: int
+    glossy_bounces: int
+    transmission_bounces: int
+    volume_bounces: int
+    transparent_max_bounces: int
 
 
 class EeveeSettingsProtocol(Protocol):

@@ -68,6 +68,12 @@ class MockMaterial(_MockBase):
     def __getitem__(self, key: str):
         return self.custom_props[key]
 
+    def __contains__(self, key: str) -> bool:
+        return key in self.custom_props
+
+    def __delitem__(self, key: str) -> None:
+        del self.custom_props[key]
+
     def get(self, key: str, default: Any = None):
         return self.custom_props.get(key, default)
 
@@ -254,14 +260,71 @@ def test_assign_material_to_objects():
 
 
 def test_create_material_preset_without_blend_data_fails_closed(monkeypatch):
-    """Verify calling create_or_update_material_preset without blend_data fails closed returning None."""
+    """Verify calling create_or_update_material_preset without blend_data fails fast with DependencyInjectionError."""
     from typing import Any, cast
+    from core.exceptions import DependencyInjectionError
 
     monkeypatch.setattr(mp, "bpy", MagicMock())
 
-    mat = create_or_update_material_preset("FailMat", "PBR_STANDARD", blend_data=cast(Any, None))
+    with pytest.raises(DependencyInjectionError):
+        create_or_update_material_preset("FailMat", "PBR_STANDARD", blend_data=cast(Any, None))
 
-    assert mat is None
+
+def test_preset_validation_state_reset_and_rna_assignment(monkeypatch):
+    from tests.conftest import MockBlendData
+
+    monkeypatch.setattr(mp, "bpy", MagicMock())
+    bdata = MockBlendData()
+
+    # Unknown preset & short base_color raise MaterialError; invalid transparency mode raises MaterialError
+    with pytest.raises(MaterialError):
+        create_or_update_material_preset("Bad", "UNKNOWN_PRESET", blend_data=bdata)
+    with pytest.raises(MaterialError):
+        create_or_update_material_preset("Short", "PBR_STANDARD", base_color=(0.5, 0.5), blend_data=bdata)
+    with pytest.raises(MaterialError):
+        configure_material_transparency(MockMaterial("M"), mode="INVALID_MODE")
+
+    # Switching GLASS_TRANSPARENT / EMISSIVE_LIGHT -> PBR_STANDARD clears stale tags & resets sockets
+    dyn_mat = MockMaterial("DynMat")
+    mock_bdata_dyn = MagicMock()
+    mock_bdata_dyn.materials.get.side_effect = lambda n: dyn_mat if dyn_mat.get("_omnimesh_shader_preset") else None
+    mock_bdata_dyn.materials.new.return_value = dyn_mat
+
+    mat = create_or_update_material_preset("DynMat", "EMISSIVE_LIGHT", emission_strength=9.0, blend_data=mock_bdata_dyn)
+    assert mat is not None and mat.get("_omnimesh_emissive") is True
+    bsdf = get_or_create_principled_node(mat)
+    assert bsdf is not None and bsdf.inputs["Emission Strength"].default_value == 9.0
+
+    mat2 = create_or_update_material_preset("DynMat", "PBR_STANDARD", blend_data=mock_bdata_dyn)
+    assert mat2 is mat
+    assert "_omnimesh_emissive" not in mat2
+    assert bsdf.inputs["Emission Strength"].default_value == 0.0
+    assert bsdf.inputs["Transmission Weight"].default_value == 0.0
+
+    # _set_msfs_material_type assigns RNA attribute when present on bl_rna.properties
+    rna_holder = MagicMock()
+    rna_holder.bl_rna.properties = ["msfs_material_type"]
+    data_store: dict[str, int] = {}
+    rna_holder.__setitem__ = lambda _s, k, v: data_store.__setitem__(k, v)
+    mp._set_msfs_material_type(rna_holder, 12)
+    assert data_store["msfs_material_type"] == 12
+    assert rna_holder.msfs_material_type == 12
+
+    # Renamed OUTPUT_MATERIAL is reused without creating duplicate output node
+    existing_out = MockNode("OUTPUT_MATERIAL")
+    existing_out.is_active_output = True
+    bsdf_new = MockNode("BSDF_PRINCIPLED")
+    bsdf_new.outputs["BSDF"] = MockSocket("BSDF")
+    bsdf_new.inputs["Base Color"] = MockSocket("Base Color")
+
+    class _NodeList(list):
+        def new(self, *, type: str):
+            assert type != "ShaderNodeOutputMaterial"
+            self.append(bsdf_new)
+            return bsdf_new
+
+    m_reused = MagicMock(node_tree=MagicMock(nodes=_NodeList([existing_out]), links=MagicMock()))
+    assert get_or_create_principled_node(m_reused) is bsdf_new
 
 
 def test_get_or_create_principled_node_raises_material_error_on_failure():

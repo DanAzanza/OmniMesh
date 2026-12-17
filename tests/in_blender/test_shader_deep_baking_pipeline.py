@@ -55,9 +55,16 @@ class TestShaderDeepBakingPipeline(unittest.TestCase):
             import bmesh
 
             bm = bmesh.new()
-            bmesh.ops.create_cube(bm, size=1.0)
+            uv_layer = bm.loops.layers.uv.verify()
+            bmesh.ops.create_cube(bm, size=1.0, calc_uvs=True)
+            quad_uvs = ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0))
+            for face in bm.faces:
+                for idx, loop in enumerate(face.loops):
+                    loop[uv_layer].uv = quad_uvs[idx % 4]
             bm.to_mesh(mesh)
             bm.free()
+            if mesh.uv_layers:
+                mesh.uv_layers.active_index = 0
 
             mat = bpy.data.materials.new("M_BakeTarget")
             mat.use_nodes = True
@@ -69,8 +76,10 @@ class TestShaderDeepBakingPipeline(unittest.TestCase):
             nodes: Any = mat.node_tree.nodes
             links: Any = mat.node_tree.links
             bsdf = next(n for n in nodes if n.type == "BSDF_PRINCIPLED")
+            out_node = next(n for n in nodes if n.type == "OUTPUT_MATERIAL")
+            orig_surf_from = out_node.inputs["Surface"].links[0].from_socket
 
-            # Connect a RGB node to Roughness socket
+            # Connect a constant RGB node to Roughness socket
             rgb_node: Any = nodes.new(type="ShaderNodeRGB")
             cast(Any, rgb_node.outputs["Color"]).default_value = (0.35, 0.35, 0.35, 1.0)
             rough_sock = bsdf.inputs.get("Roughness")
@@ -78,25 +87,28 @@ class TestShaderDeepBakingPipeline(unittest.TestCase):
             if rough_sock:
                 links.new(rgb_node.outputs["Color"], rough_sock)
 
-            # Try baking socket with small 4x4 target
+            old_engine = scene.render.engine
+            images_before = {img.name for img in bpy.data.images}
             bpy.context.view_layer.objects.active = obj
-            try:
-                bake_arr = ShaderTracer.bake_material_socket(
-                    mat,
-                    socket_name="Roughness",
-                    target_size=(4, 4),
-                    context=bpy.context,
-                    active_obj=obj,
-                    scene=scene,
-                    blend_data=bpy.data,
-                )
-                # In headless blender without GPU/Cycles device this might return None or ndarray
-                if bake_arr is not None:
-                    self.assertEqual(bake_arr.shape[0], 4)
-                    self.assertEqual(bake_arr.shape[1], 4)
-            except Exception as exc:
-                # Cycles CPU compute fallback might raise if render engine is uninitialized in headless
-                logger.info("Bake execution reported: %s (acceptable in headless CLI)", exc)
+
+            bake_arr = ShaderTracer.bake_material_socket(
+                mat,
+                socket_name="Roughness",
+                target_size=(8, 8),
+                context=bpy.context,
+                active_obj=obj,
+                scene=scene,
+                blend_data=bpy.data,
+            )
+            self.assertIsNotNone(bake_arr)
+            assert bake_arr is not None
+            self.assertEqual(bake_arr.shape, (8, 8, 3))
+            mean_val = float(bake_arr.mean())
+            self.assertTrue(80.0 <= mean_val <= 98.0, f"Expected baked 0.35*255~89, got {mean_val}")
+            self.assertEqual(scene.render.engine, old_engine)
+            self.assertEqual(out_node.inputs["Surface"].links[0].from_socket, orig_surf_from)
+            self.assertNotIn("_OM_Bake_Temp", bpy.data.images)
+            self.assertEqual({img.name for img in bpy.data.images}, images_before)
 
     def test_pbr_export_preset_crud_operators(self) -> None:
         """Verify creation, duplication, renaming, and map management for export presets."""
