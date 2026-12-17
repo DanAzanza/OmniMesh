@@ -8,16 +8,18 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import Optional
 
-from ..io_utils import atomic_write_text, create_timestamped_backup
-
-from .camera_cst import detect_file_format
-from .models import (
-    AttachmentsConfigFile,
-    CFGLineRecord,
-    SimAttachmentPoint,
+from ..io_utils import detect_text_file_format
+from ._cst_common import (
+    format_coord_triple,
+    parse_int_field,
+    parse_section_header,
+    quote_ini_value,
+    read_cfg_file,
+    split_cfg_inline_comment,
+    write_cfg_lines,
 )
+from .models import AttachmentsConfigFile, CFGLineRecord, SimAttachmentPoint
 from .transforms import (
     format_coordinate_float,
     msfs_to_blender,
@@ -26,6 +28,18 @@ from .transforms import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def detect_file_format(file_path: str) -> tuple[str, bool, str]:
+    """Detects encoding, BOM presence, and line ending style (\\r\\n vs \\n)."""
+    return detect_text_file_format(file_path)
+
+
+def _strip_ini_quotes(val: str) -> str:
+    cleaned = val.strip()
+    if len(cleaned) >= 2 and cleaned.startswith('"') and cleaned.endswith('"'):
+        return cleaned[1:-1]
+    return cleaned.strip('"')
 
 
 def _parse_sim_attachment_key(
@@ -37,23 +51,28 @@ def _parse_sim_attachment_key(
 ) -> None:
     """Parses individual key-value pairs for a sim_attachment section."""
     k_lower = key.lower()
-    if k_lower in ("attachment", "attachment_file"):
-        current_attachment.attachment_path = val_clean
-    elif k_lower == "attachment_root":
-        current_attachment.attachment_root = val_clean
-    elif k_lower == "attach_to_model":
-        current_attachment.attach_to_model = val_clean
-    elif k_lower == "attach_to_node":
+    string_attrs = {
+        "attachment": "attachment_path",
+        "attachment_file": "attachment_path",
+        "attachment_root": "attachment_root",
+        "attach_to_model": "attach_to_model",
+        "alias": "alias",
+    }
+    if k_lower in string_attrs:
+        setattr(current_attachment, string_attrs[k_lower], val_clean)
+        return
+    if k_lower == "attach_to_node":
         current_attachment.attach_to_node = val_clean
         current_attachment.name_tag = val_clean
-    elif k_lower == "alias":
-        current_attachment.alias = val_clean
-    elif k_lower == "attach_scale":
+        return
+    if k_lower == "attach_scale":
         scale = parse_float_value(val_clean, f"{current_attachment.section}.attach_scale", warnings=warnings)
         if scale is not None:
             current_attachment.attach_scale = scale
-    elif k_lower == "attach_offset":
-        tokens = [t.strip() for t in val_clean.split(",") if t.strip()]
+        return
+
+    tokens = [t.strip() for t in val_clean.split(",")]
+    if k_lower == "attach_offset":
         coords = parse_float_triple(tokens, f"{current_attachment.section}.attach_offset", warnings=warnings)
         if coords is not None:
             current_attachment.attach_offset_ft = coords
@@ -64,7 +83,6 @@ def _parse_sim_attachment_key(
         elif len(tokens) < 3:
             logger.debug("attach_offset has fewer than 3 tokens: %s", val_clean)
     elif k_lower == "attach_pbh":
-        tokens = [t.strip() for t in val_clean.split(",") if t.strip()]
         rot = parse_float_triple(tokens, f"{current_attachment.section}.attach_pbh", warnings=warnings)
         if rot is not None:
             current_attachment.attach_pbh_deg = rot
@@ -73,10 +91,144 @@ def _parse_sim_attachment_key(
             logger.debug("attach_pbh has fewer than 3 tokens: %s", val_clean)
 
 
+def _extract_sim_attachment_index(section_name: str) -> int | None:
+    """Returns integer N from ``sim_attachment.N`` (case-insensitive), or None."""
+    sec_lower = section_name.strip().lower()
+    if not sec_lower.startswith("sim_attachment."):
+        return None
+    try:
+        return int(sec_lower.split(".", 1)[1])
+    except ValueError:
+        return None
+
+
+def _build_attachment_records(
+    sec: str,
+    att: SimAttachmentPoint,
+    nl: str,
+    *,
+    offset_override: tuple[float, float, float] | None = None,
+    rot_override: tuple[float, float, float] | None = None,
+) -> list[CFGLineRecord]:
+    """Builds CST records for a ``[sim_attachment.N]`` section."""
+    records: list[CFGLineRecord] = [CFGLineRecord(raw_line=f"[{sec}]{nl}", section=sec)]
+    string_fields = (
+        ("attachment_root", att.attachment_root),
+        ("attachment", att.attachment_path),
+        ("attach_to_model", att.attach_to_model),
+        ("attach_to_node", att.attach_to_node),
+        ("alias", att.alias),
+    )
+    for key, val in string_fields:
+        if val:
+            records.append(CFGLineRecord(raw_line=f"{key} = {quote_ini_value(val)}{nl}", section=sec, key=key))
+    if abs(att.attach_scale - 1.0) > 1e-4:
+        records.append(
+            CFGLineRecord(
+                raw_line=f"attach_scale = {format_coordinate_float(att.attach_scale)}{nl}",
+                section=sec,
+                key="attach_scale",
+            )
+        )
+
+    offset = offset_override if offset_override is not None else att.attach_offset_ft
+    rot = rot_override if rot_override is not None else att.attach_pbh_deg
+    records.append(
+        CFGLineRecord(
+            raw_line=f"attach_offset = {format_coord_triple(offset)}{nl}",
+            section=sec,
+            key="attach_offset",
+            coordinates=offset,
+            is_spatial=True,
+        )
+    )
+    records.append(
+        CFGLineRecord(
+            raw_line=f"attach_pbh = {format_coord_triple(rot)}{nl}",
+            section=sec,
+            key="attach_pbh",
+            rotation=rot,
+        )
+    )
+    records.append(CFGLineRecord(raw_line=nl, section=""))
+    return records
+
+
+def _flush_section_missing_keys(
+    sec_name: str,
+    pts_lower: dict[str, tuple[float, float, float]],
+    rots_lower: dict[str, tuple[float, float, float]],
+    written_offsets: set[str],
+    written_rotations: set[str],
+    serialized_lines: list[str],
+    nl: str,
+) -> None:
+    """Injects ``attach_offset`` and/or non-zero ``attach_pbh`` if omitted in a section."""
+    if not sec_name or not sec_name.lower().startswith("sim_attachment."):
+        return
+    sec_lower = sec_name.lower()
+    point_id_lower = f"attachments:{sec_lower}"
+
+    target_pt = pts_lower.get(point_id_lower) or pts_lower.get(sec_lower)
+    target_r = rots_lower.get(point_id_lower) or rots_lower.get(sec_lower)
+
+    if sec_lower not in written_offsets and target_pt is not None:
+        serialized_lines.append(f"attach_offset = {format_coord_triple(target_pt)}{nl}")
+        written_offsets.add(sec_lower)
+
+    if sec_lower not in written_rotations and target_r is not None and any(abs(deg) > 1e-4 for deg in target_r):
+        serialized_lines.append(f"attach_pbh = {format_coord_triple(target_r)}{nl}")
+        written_rotations.add(sec_lower)
+
+
+def _lookup_attachment_override(
+    mapping: dict[str, tuple[float, float, float]],
+    orig_sec: str,
+    assigned_sec: str,
+) -> tuple[float, float, float] | None:
+    """Resolves a coordinate or rotation override by original or reassigned section name."""
+    for candidate in (orig_sec, assigned_sec):
+        if not candidate:
+            continue
+        c_lower = candidate.lower()
+        found = mapping.get(f"attachments:{c_lower}") or mapping.get(c_lower)
+        if found is not None:
+            return found
+    return None
+
+
 class MSFSAttachmentsCST:
     """Lossless CST Parser & Serializer for MSFS 2024 attached_objects.cfg."""
 
     detect_file_format = staticmethod(detect_file_format)
+
+    @staticmethod
+    def _open_section(
+        sec_name: str,
+        idx: int,
+        config: AttachmentsConfigFile,
+        current_attachment: SimAttachmentPoint | None,
+        current_merge: dict[str, str] | None,
+    ) -> tuple[SimAttachmentPoint | None, dict[str, str] | None]:
+        """Flushes completed section accumulators and opens any new sim_attachment or merge_model section."""
+        sec_lower = sec_name.lower()
+        if sec_lower.startswith("sim_attachment."):
+            if current_attachment is not None:
+                config.attachments.append(current_attachment)
+            new_att = SimAttachmentPoint(
+                point_id=f"ATTACHMENTS:{sec_name}",
+                section=sec_name,
+                key=sec_name,
+                point_type="ATTACHMENT",
+                name_tag=sec_name,
+                line_index=idx,
+            )
+            return new_att, current_merge
+        if sec_lower.startswith("merge_model."):
+            if current_merge is not None:
+                config.merge_models.append(current_merge)
+            return current_attachment, {}
+        return current_attachment, current_merge
 
     @classmethod
     def parse_attachments_file(cls, file_path: str) -> AttachmentsConfigFile:
@@ -84,11 +236,7 @@ class MSFSAttachmentsCST:
         if not os.path.isfile(file_path):
             raise FileNotFoundError(f"Attachments config file not found: {file_path}")
 
-        encoding, has_bom, newline_style = cls.detect_file_format(file_path)
-
-        with open(file_path, "r", encoding=encoding, errors="replace") as f:
-            lines = f.readlines()
-
+        lines, encoding, has_bom, newline_style = read_cfg_file(file_path)
         config = AttachmentsConfigFile(
             source_file=os.path.abspath(file_path),
             encoding=encoding,
@@ -97,20 +245,12 @@ class MSFSAttachmentsCST:
         )
 
         current_section = ""
-        current_attachment: Optional[SimAttachmentPoint] = None
-        current_merge: Optional[dict[str, str]] = None
+        current_attachment: SimAttachmentPoint | None = None
+        current_merge: dict[str, str] | None = None
 
         for idx, raw_line in enumerate(lines):
-            stripped = raw_line.strip()
             indentation = raw_line[: len(raw_line) - len(raw_line.lstrip())]
-
-            inline_comment = ""
-            line_code = stripped
-            if ";" in line_code:
-                parts = line_code.split(";", 1)
-                line_code = parts[0].strip()
-                inline_comment = ";" + parts[1]
-
+            line_code, inline_comment = split_cfg_inline_comment(raw_line.strip())
             record = CFGLineRecord(
                 raw_line=raw_line,
                 section=current_section,
@@ -118,78 +258,67 @@ class MSFSAttachmentsCST:
                 indentation=indentation,
             )
 
-            # Section headers [section_name]
-            if line_code.startswith("[") and line_code.endswith("]"):
-                current_section = line_code[1:-1].strip()
-                record.section = current_section
-                record.key = ""
+            sec_name = parse_section_header(raw_line)
+            if sec_name is not None:
+                current_section = sec_name
+                record.section = sec_name
+                current_attachment, current_merge = cls._open_section(
+                    sec_name, idx, config, current_attachment, current_merge
+                )
                 config.lines.append(record)
-
-                sec_lower = current_section.lower()
-                if sec_lower.startswith("sim_attachment."):
-                    if current_attachment:
-                        config.attachments.append(current_attachment)
-                    current_attachment = SimAttachmentPoint(
-                        point_id=f"ATTACHMENTS:{current_section}",
-                        section=current_section,
-                        key=current_section,
-                        point_type="ATTACHMENT",
-                        name_tag=current_section,
-                        line_index=idx,
-                    )
-                elif sec_lower.startswith("merge_model."):
-                    if current_merge:
-                        config.merge_models.append(current_merge)
-                    current_merge = {}
                 continue
 
             if "=" not in line_code:
                 config.lines.append(record)
                 continue
 
-            key, val = line_code.split("=", 1)
-            key = key.strip()
-            val_clean = val.strip().strip('"')
+            key_raw, val_raw = line_code.split("=", 1)
+            key = key_raw.strip()
             record.key = key
-            record.raw_line = raw_line
-
-            sec_lower = current_section.lower()
-            if sec_lower == "version":
-                if key.lower() == "major":
-                    try:
-                        config.version_major = int(val_clean)
-                    except ValueError as exc:
-                        msg = f"Malformed version major '{val_clean}': {exc}"
-                        logger.warning(msg)
-                        config.parse_warnings.append(msg)
-                elif key.lower() == "minor":
-                    try:
-                        config.version_minor = int(val_clean)
-                    except ValueError as exc:
-                        msg = f"Malformed version minor '{val_clean}': {exc}"
-                        logger.warning(msg)
-                        config.parse_warnings.append(msg)
-
-            elif sec_lower.startswith("merge_model.") and current_merge is not None:
-                current_merge[key.lower()] = val_clean
-
-            elif sec_lower.startswith("sim_attachment.") and current_attachment is not None:
-                _parse_sim_attachment_key(key, val_clean, current_attachment, record, warnings=config.parse_warnings)
-
+            cls._dispatch_kv(
+                config, current_section, key, _strip_ini_quotes(val_raw), record, current_attachment, current_merge
+            )
             config.lines.append(record)
 
-        if current_attachment:
+        if current_attachment is not None:
             config.attachments.append(current_attachment)
-        if current_merge:
+        if current_merge is not None:
             config.merge_models.append(current_merge)
-
         return config
+
+    @staticmethod
+    def _dispatch_kv(
+        config: AttachmentsConfigFile,
+        current_section: str,
+        key: str,
+        val_clean: str,
+        record: CFGLineRecord,
+        current_attachment: SimAttachmentPoint | None,
+        current_merge: dict[str, str] | None,
+    ) -> None:
+        sec_lower = current_section.lower()
+        if sec_lower == "version":
+            k_lower = key.lower()
+            if k_lower == "major":
+                config.version_major = parse_int_field(
+                    val_clean, "VERSION.major", default=config.version_major, warnings=config.parse_warnings
+                )
+            elif k_lower == "minor":
+                config.version_minor = parse_int_field(
+                    val_clean, "VERSION.minor", default=config.version_minor, warnings=config.parse_warnings
+                )
+            return
+        if sec_lower.startswith("merge_model.") and current_merge is not None:
+            current_merge[key.lower()] = val_clean
+            return
+        if sec_lower.startswith("sim_attachment.") and current_attachment is not None:
+            _parse_sim_attachment_key(key, val_clean, current_attachment, record, warnings=config.parse_warnings)
 
     @classmethod
     def build_new_config(
         cls,
         attachments: list[SimAttachmentPoint],
-        merge_models: Optional[list[dict[str, str]]] = None,
+        merge_models: list[dict[str, str]] | None = None,
         version_major: int = 1,
         version_minor: int = 0,
         line_ending: str = "\r\n",
@@ -206,110 +335,110 @@ class MSFSAttachmentsCST:
         )
 
         nl = line_ending
-        lines: list[CFGLineRecord] = []
+        lines: list[CFGLineRecord] = [
+            CFGLineRecord(raw_line=f"[VERSION]{nl}", section="VERSION"),
+            CFGLineRecord(raw_line=f"major = {version_major}{nl}", section="VERSION", key="major"),
+            CFGLineRecord(raw_line=f"minor = {version_minor}{nl}", section="VERSION", key="minor"),
+            CFGLineRecord(raw_line=nl, section=""),
+        ]
 
-        # [VERSION]
-        lines.append(CFGLineRecord(raw_line=f"[VERSION]{nl}", section="VERSION"))
-        lines.append(CFGLineRecord(raw_line=f"major = {version_major}{nl}", section="VERSION", key="major"))
-        lines.append(CFGLineRecord(raw_line=f"minor = {version_minor}{nl}", section="VERSION", key="minor"))
-        lines.append(CFGLineRecord(raw_line=nl, section=""))
-
-        # [merge_model.N]
         for idx, merge in enumerate(config.merge_models):
             sec = f"merge_model.{idx}"
             lines.append(CFGLineRecord(raw_line=f"[{sec}]{nl}", section=sec))
             for k, v in merge.items():
-                lines.append(CFGLineRecord(raw_line=f'{k} = "{v}"{nl}', section=sec, key=k))
+                lines.append(CFGLineRecord(raw_line=f"{k} = {quote_ini_value(v)}{nl}", section=sec, key=k))
             lines.append(CFGLineRecord(raw_line=nl, section=""))
 
-        # [sim_attachment.N]
         for idx, att in enumerate(config.attachments):
-            sec = f"sim_attachment.{idx}"
-            lines.append(CFGLineRecord(raw_line=f"[{sec}]{nl}", section=sec))
-            if att.attachment_root:
-                lines.append(
-                    CFGLineRecord(
-                        raw_line=f'attachment_root = "{att.attachment_root}"{nl}', section=sec, key="attachment_root"
-                    )
-                )
-            if att.attachment_path:
-                lines.append(
-                    CFGLineRecord(raw_line=f'attachment = "{att.attachment_path}"{nl}', section=sec, key="attachment")
-                )
-            if att.attach_to_model:
-                lines.append(
-                    CFGLineRecord(
-                        raw_line=f'attach_to_model = "{att.attach_to_model}"{nl}', section=sec, key="attach_to_model"
-                    )
-                )
-            if att.attach_to_node:
-                lines.append(
-                    CFGLineRecord(
-                        raw_line=f'attach_to_node = "{att.attach_to_node}"{nl}', section=sec, key="attach_to_node"
-                    )
-                )
-            if att.alias:
-                lines.append(CFGLineRecord(raw_line=f'alias = "{att.alias}"{nl}', section=sec, key="alias"))
-            if abs(att.attach_scale - 1.0) > 1e-4:
-                lines.append(
-                    CFGLineRecord(
-                        raw_line=f"attach_scale = {format_coordinate_float(att.attach_scale)}{nl}",
-                        section=sec,
-                        key="attach_scale",
-                    )
-                )
-
-            s_long = format_coordinate_float(att.attach_offset_ft[0])
-            s_lat = format_coordinate_float(att.attach_offset_ft[1])
-            s_vert = format_coordinate_float(att.attach_offset_ft[2])
-            lines.append(
-                CFGLineRecord(
-                    raw_line=f"attach_offset = {s_long}, {s_lat}, {s_vert}{nl}",
-                    section=sec,
-                    key="attach_offset",
-                    coordinates=att.attach_offset_ft,
-                    is_spatial=True,
-                )
-            )
-
-            s_p = format_coordinate_float(att.attach_pbh_deg[0])
-            s_b = format_coordinate_float(att.attach_pbh_deg[1])
-            s_h = format_coordinate_float(att.attach_pbh_deg[2])
-            lines.append(
-                CFGLineRecord(
-                    raw_line=f"attach_pbh = {s_p}, {s_b}, {s_h}{nl}",
-                    section=sec,
-                    key="attach_pbh",
-                    rotation=att.attach_pbh_deg,
-                )
-            )
-            lines.append(CFGLineRecord(raw_line=nl, section=""))
+            lines.extend(_build_attachment_records(f"sim_attachment.{idx}", att, nl))
 
         config.lines = lines
         return config
+
+    @staticmethod
+    def _append_new_attachments(
+        candidates: list[SimAttachmentPoint],
+        seen_sections: set[str],
+        max_sim_idx: int,
+        pts_lower: dict[str, tuple[float, float, float]],
+        rots_lower: dict[str, tuple[float, float, float]],
+        nl: str,
+    ) -> list[str]:
+        """Appends unseen attachments using gapless monotonic `[sim_attachment.N]` headers."""
+        extra_lines: list[str] = []
+        next_idx = max_sim_idx
+        for att in candidates:
+            orig_sec = att.section or ""
+            if orig_sec and orig_sec.lower() in seen_sections:
+                continue
+            next_idx += 1
+            assigned_sec = f"sim_attachment.{next_idx}"
+            seen_sections.add(assigned_sec.lower())
+            if orig_sec:
+                seen_sections.add(orig_sec.lower())
+            offset_val = _lookup_attachment_override(pts_lower, orig_sec, assigned_sec)
+            rot_val = _lookup_attachment_override(rots_lower, orig_sec, assigned_sec)
+            for rec in _build_attachment_records(
+                assigned_sec, att, nl, offset_override=offset_val, rot_override=rot_val
+            ):
+                extra_lines.append(rec.raw_line)
+        return extra_lines
+
+    @classmethod
+    def _serialize_existing_lines(
+        cls,
+        lines: list[CFGLineRecord],
+        pts_lower: dict[str, tuple[float, float, float]],
+        rots_lower: dict[str, tuple[float, float, float]],
+        nl: str,
+    ) -> tuple[list[str], set[str], int]:
+        """Serializes existing CST lines while injecting missing spatial keys per section."""
+        serialized_lines: list[str] = []
+        written_offsets: set[str] = set()
+        written_rotations: set[str] = set()
+        seen_sections: set[str] = set()
+        max_sim_idx = -1
+        current_sec = ""
+
+        for record in lines:
+            sec_hdr = parse_section_header(record.raw_line)
+            if sec_hdr is not None:
+                if current_sec:
+                    _flush_section_missing_keys(
+                        current_sec, pts_lower, rots_lower, written_offsets, written_rotations, serialized_lines, nl
+                    )
+                current_sec = record.section or sec_hdr
+                seen_sections.add(current_sec.lower())
+                sim_idx = _extract_sim_attachment_index(current_sec)
+                if sim_idx is not None:
+                    max_sim_idx = max(max_sim_idx, sim_idx)
+                serialized_lines.append(record.raw_line)
+                continue
+
+            serialized_lines.append(
+                cls._serialize_existing_record(record, pts_lower, rots_lower, written_offsets, written_rotations, nl)
+            )
+
+        if current_sec:
+            _flush_section_missing_keys(
+                current_sec, pts_lower, rots_lower, written_offsets, written_rotations, serialized_lines, nl
+            )
+        return serialized_lines, seen_sections, max_sim_idx
 
     @classmethod
     def serialize_and_save(
         cls,
         config: AttachmentsConfigFile,
-        updated_points: Optional[dict[str, tuple[float, float, float]]] = None,
-        updated_rotations: Optional[dict[str, tuple[float, float, float]]] = None,
-        new_attachments: Optional[list[SimAttachmentPoint]] = None,
-        target_path: Optional[str] = None,
+        updated_points: dict[str, tuple[float, float, float]] | None = None,
+        updated_rotations: dict[str, tuple[float, float, float]] | None = None,
+        new_attachments: list[SimAttachmentPoint] | None = None,
+        target_path: str | None = None,
     ) -> str:
-        """Serializes updated attachment offsets back to attached_objects.cfg atomically.
-
-        Preserves all comments and existing structure. Injects attach_offset/attach_pbh
-        for sections that omitted them, and appends newly synthesized attachments.
-        """
+        """Serializes updated attachment offsets back to attached_objects.cfg atomically."""
         dest_file = target_path or config.source_file
         if not dest_file:
             raise ValueError("Destination file path must be specified.")
-
         dest_file = os.path.abspath(dest_file)
-        dest_dir = os.path.dirname(dest_file)
-        if dest_dir and not os.path.exists(dest_dir):
-            os.makedirs(dest_dir, exist_ok=True)
 
         if not config.lines and config.attachments:
             config = cls.build_new_config(
@@ -321,134 +450,55 @@ class MSFSAttachmentsCST:
                 encoding=config.encoding,
             )
 
-        pts = updated_points or {}
-        rots = updated_rotations or {}
-
-        pts_lower = {k.lower(): v for k, v in pts.items()}
-        rots_lower = {k.lower(): v for k, v in rots.items()}
-
-        # 1. Pre-flight Backup
-        backup_obj = create_timestamped_backup(dest_file)
-        backup_path = str(backup_obj) if backup_obj is not None else ""
-        if backup_path:
-            logger.info("Created attached_objects.cfg backup: %s", backup_path)
-
-        # 2. Serialize lines
-        serialized_lines: list[str] = []
+        pts_lower = {k.lower(): v for k, v in (updated_points or {}).items()}
+        rots_lower = {k.lower(): v for k, v in (updated_rotations or {}).items()}
         nl = config.line_ending
 
-        written_offsets: set[str] = set()
-        written_rotations: set[str] = set()
-        seen_sections: set[str] = set()
+        serialized_lines, seen_sections, max_sim_idx = cls._serialize_existing_lines(
+            config.lines, pts_lower, rots_lower, nl
+        )
+        candidates = list(new_attachments if new_attachments is not None else config.attachments)
+        serialized_lines.extend(
+            cls._append_new_attachments(candidates, seen_sections, max_sim_idx, pts_lower, rots_lower, nl)
+        )
 
-        def _flush_section_missing_keys(sec_name: str) -> None:
-            """Injects attach_offset and/or attach_pbh if they were missing from the section."""
-            if not sec_name or not sec_name.lower().startswith("sim_attachment."):
-                return
-            sec_lower = sec_name.lower()
-            point_id_lower = f"attachments:{sec_lower}"
-
-            target_pt = pts_lower.get(point_id_lower) or pts_lower.get(sec_lower)
-            target_r = rots_lower.get(point_id_lower) or rots_lower.get(sec_lower)
-
-            if sec_lower not in written_offsets and target_pt is not None:
-                s_long = format_coordinate_float(target_pt[0])
-                s_lat = format_coordinate_float(target_pt[1])
-                s_vert = format_coordinate_float(target_pt[2])
-                serialized_lines.append(f"attach_offset = {s_long}, {s_lat}, {s_vert}{nl}")
-                written_offsets.add(sec_lower)
-
-            if sec_lower not in written_rotations and target_r is not None:
-                if any(abs(deg) > 1e-4 for deg in target_r):
-                    s_p = format_coordinate_float(target_r[0])
-                    s_b = format_coordinate_float(target_r[1])
-                    s_h = format_coordinate_float(target_r[2])
-                    serialized_lines.append(f"attach_pbh = {s_p}, {s_b}, {s_h}{nl}")
-                    written_rotations.add(sec_lower)
-
-        current_sec = ""
-        for record in config.lines:
-            stripped = record.raw_line.strip()
-            if stripped.startswith("[") and stripped.endswith("]"):
-                if current_sec:
-                    _flush_section_missing_keys(current_sec)
-                current_sec = record.section
-                seen_sections.add(current_sec.lower())
-
-            k_lower = record.key.lower()
-
-            point_id = f"ATTACHMENTS:{record.section}"
-            alt_id = record.section
-
-            target_point = pts_lower.get(point_id.lower()) or pts_lower.get(alt_id.lower())
-            target_rot = rots_lower.get(point_id.lower()) or rots_lower.get(alt_id.lower())
-
-            if k_lower == "attach_offset" and target_point is not None:
-                s_long = format_coordinate_float(target_point[0])
-                s_lat = format_coordinate_float(target_point[1])
-                s_vert = format_coordinate_float(target_point[2])
-                val_str = f"{s_long}, {s_lat}, {s_vert}"
-                comment_str = f" {record.inline_comment}" if record.inline_comment else ""
-                new_line = f"{record.indentation}{record.key} = {val_str}{comment_str}{nl}"
-                serialized_lines.append(new_line)
-                written_offsets.add(record.section.lower())
-            elif k_lower == "attach_pbh" and target_rot is not None:
-                s_p = format_coordinate_float(target_rot[0])
-                s_b = format_coordinate_float(target_rot[1])
-                s_h = format_coordinate_float(target_rot[2])
-                val_str = f"{s_p}, {s_b}, {s_h}"
-                comment_str = f" {record.inline_comment}" if record.inline_comment else ""
-                new_line = f"{record.indentation}{record.key} = {val_str}{comment_str}{nl}"
-                serialized_lines.append(new_line)
-                written_rotations.add(record.section.lower())
-            else:
-                serialized_lines.append(record.raw_line)
-
-        if current_sec:
-            _flush_section_missing_keys(current_sec)
-
-        # 3. Append newly created attachments if not present in config.lines
-        all_candidate_atts = list(new_attachments or config.attachments or [])
-        for att in all_candidate_atts:
-            sec = att.section or ""
-            if sec and sec.lower() not in seen_sections:
-                seen_sections.add(sec.lower())
-                serialized_lines.append(f"[{sec}]{nl}")
-                if att.attachment_root:
-                    serialized_lines.append(f'attachment_root = "{att.attachment_root}"{nl}')
-                if att.attachment_path:
-                    serialized_lines.append(f'attachment = "{att.attachment_path}"{nl}')
-                if att.attach_to_model:
-                    serialized_lines.append(f'attach_to_model = "{att.attach_to_model}"{nl}')
-                if att.attach_to_node:
-                    serialized_lines.append(f'attach_to_node = "{att.attach_to_node}"{nl}')
-                if att.alias:
-                    serialized_lines.append(f'alias = "{att.alias}"{nl}')
-                if abs(att.attach_scale - 1.0) > 1e-4:
-                    serialized_lines.append(f"attach_scale = {format_coordinate_float(att.attach_scale)}{nl}")
-
-                pt = pts_lower.get(f"attachments:{sec}".lower()) or pts_lower.get(sec.lower()) or att.attach_offset_ft
-                s_long = format_coordinate_float(pt[0])
-                s_lat = format_coordinate_float(pt[1])
-                s_vert = format_coordinate_float(pt[2])
-                serialized_lines.append(f"attach_offset = {s_long}, {s_lat}, {s_vert}{nl}")
-
-                r = rots_lower.get(f"attachments:{sec}".lower()) or rots_lower.get(sec.lower()) or att.attach_pbh_deg
-                s_p = format_coordinate_float(r[0])
-                s_b = format_coordinate_float(r[1])
-                s_h = format_coordinate_float(r[2])
-                serialized_lines.append(f"attach_pbh = {s_p}, {s_b}, {s_h}{nl}")
-                serialized_lines.append(nl)
-
-        # 4. Atomic write
-        atomic_write_text(
+        backup_path = write_cfg_lines(
             dest_file,
             serialized_lines,
             encoding=config.encoding,
-            newline="",
+            has_bom=config.has_bom,
             prefix="omnimesh_attach_",
-            sync=True,
         )
         logger.info("Successfully serialized attached_objects.cfg to %s", dest_file)
-
         return backup_path
+
+    @staticmethod
+    def _serialize_existing_record(
+        record: CFGLineRecord,
+        pts_lower: dict[str, tuple[float, float, float]],
+        rots_lower: dict[str, tuple[float, float, float]],
+        written_offsets: set[str],
+        written_rotations: set[str],
+        nl: str,
+    ) -> str:
+        k_lower = record.key.lower()
+        sec_lower = record.section.lower()
+        target_pt = pts_lower.get(f"attachments:{sec_lower}") or pts_lower.get(sec_lower)
+        target_rot = rots_lower.get(f"attachments:{sec_lower}") or rots_lower.get(sec_lower)
+        comment_str = f" {record.inline_comment}" if record.inline_comment else ""
+
+        if k_lower == "attach_offset" and target_pt is not None:
+            written_offsets.add(sec_lower)
+            record.coordinates = target_pt
+            new_line = f"{record.indentation}{record.key} = {format_coord_triple(target_pt)}{comment_str}{nl}"
+            record.raw_line = new_line
+            return new_line
+
+        if k_lower == "attach_pbh" and target_rot is not None:
+            written_rotations.add(sec_lower)
+            record.rotation = target_rot
+            new_line = f"{record.indentation}{record.key} = {format_coord_triple(target_rot)}{comment_str}{nl}"
+            record.raw_line = new_line
+            return new_line
+
+        return record.raw_line

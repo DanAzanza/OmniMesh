@@ -22,8 +22,6 @@ LOG_ONLY_EXCEPT_ALLOWLIST: dict[str, dict[str, tuple[int, str]]] = {
         "_cleanup_temp_file": (1, "teardown: best-effort leftover temp file cleanup in atomic write rollback"),
     },
     "core/msfs/project_scanner.py": {
-        "parse_model_options": (1, "optional-parse: tolerant reading of optional [model.options] section"),
-        "parse_model_cfg": (1, "optional-parse: tolerant reading of external MSFS model.cfg"),
         "parse_model_xml": (1, "optional-parse: fail-closed warning on corrupt or DTD-blocked ModelInfo XML"),
     },
     "core/pbr_presets.py": {

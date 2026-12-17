@@ -4,13 +4,27 @@ Provides aircraft package scanning, CST parsing/serialization for flight_model.c
 and cameras.cfg, coordinate transformations, and scrape geometry analysis.
 """
 
+from ..io_utils import detect_text_file_format as detect_file_format
+from .camera_cst import MSFSCameraCST
+from .cst_parser import MSFSCSTParser
 from .models import (
     AircraftSpatialConfig,
-    CFGLineRecord,
     CameraConfigFile,
     CameraDefinition,
+    CFGLineRecord,
     LightPoint,
     SpatialPoint,
+)
+from .project_scanner import (
+    MSFSLODInfo,
+    MSFSModelTargetInfo,
+    MSFSProjectManifest,
+    MSFSProjectScanner,
+    find_package_root,
+    parse_model_cfg,
+    parse_model_xml,
+    resolve_path_ci,
+    sanitize_asset_name,
 )
 from .transforms import (
     FEET_TO_METERS,
@@ -25,41 +39,28 @@ from .transforms import (
     msfs_to_blender,
     msfs_zoom_to_blender_focal_length,
 )
-from .camera_cst import MSFSCameraCST, detect_file_format
-from .cst_parser import MSFSCSTParser
-from .project_scanner import (
-    MSFSLODInfo,
-    MSFSModelTargetInfo,
-    MSFSProjectManifest,
-    MSFSProjectScanner,
-    find_package_root,
-    parse_model_cfg,
-    parse_model_xml,
-    resolve_path_ci,
-    sanitize_asset_name,
-)
 from .xml_merger import ModelXMLMerger
 
 __all__ = [
+    "FEET_TO_METERS",
+    "METERS_TO_FEET",
     "AircraftSpatialConfig",
     "CFGLineRecord",
     "CameraConfigFile",
     "CameraDefinition",
-    "ModelXMLMerger",
     "LightPoint",
-    "MSFSCameraCST",
     "MSFSCSTParser",
+    "MSFSCameraCST",
     "MSFSLODInfo",
     "MSFSModelTargetInfo",
     "MSFSProjectManifest",
     "MSFSProjectScanner",
+    "ModelXMLMerger",
     "SpatialPoint",
     "blender_focal_length_to_msfs_zoom",
     "blender_rotation_to_msfs_pbh",
-    "detect_file_format",
     "blender_to_msfs",
-    "FEET_TO_METERS",
-    "METERS_TO_FEET",
+    "detect_file_format",
     "find_package_root",
     "format_coordinate_float",
     "mirror_pbh_rotation",

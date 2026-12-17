@@ -6,117 +6,149 @@ with atomic disk writes, section record insertion, and timestamped pre-flight ba
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from itertools import chain
 import logging
 import os
 import re
-from typing import Optional
 
-from ..io_utils import atomic_write_text, create_timestamped_backup
-
+from ..io_utils import detect_text_file_format
+from ._cst_common import (
+    format_coord_triple,
+    parse_section_header,
+    read_cfg_file,
+    split_cfg_inline_comment,
+    write_cfg_lines,
+)
+from .attachments_cst import MSFSAttachmentsCST
+from .camera_cst import MSFSCameraCST
 from .models import (
     AircraftSpatialConfig,
     AttachmentsConfigFile,
-    CFGLineRecord,
     CameraConfigFile,
     CameraDefinition,
+    CFGLineRecord,
     SpatialPoint,
 )
-from .transforms import (
-    FEET_TO_METERS,
-    format_coordinate_float,
-    msfs_to_blender,
-)
-from .camera_cst import MSFSCameraCST, detect_file_format
-from .attachments_cst import MSFSAttachmentsCST
 from .spatial_parsers import MSFSSpatialParsers
-
+from .transforms import FEET_TO_METERS, msfs_to_blender
 
 logger = logging.getLogger(__name__)
+
+_KEY_VAL_PATTERN = re.compile(r"^(\s*)([^=;]+?)\s*=\s*(.*)$")
+_ENGINE_SECTIONS = frozenset({"GENERALENGINEDATA", "TURBINE_ENGINE", "PISTON_ENGINE"})
+
+type _SectionParserFn = Callable[[str, str, CFGLineRecord, AircraftSpatialConfig, int], None]
+
+_SECTION_PARSERS: dict[str, _SectionParserFn] = {
+    "WEIGHT_AND_BALANCE": MSFSSpatialParsers.parse_weight_and_balance_line,
+    "CONTACT_POINTS": MSFSSpatialParsers.parse_contact_point_line,
+    "FUEL": MSFSSpatialParsers.parse_fuel_line,
+    "LIGHTS": MSFSSpatialParsers.parse_lights_line,
+    "EXITS": MSFSSpatialParsers.parse_exits_line,
+    "AERODYNAMICS": MSFSSpatialParsers.parse_aerodynamics_line,
+}
+
+
+def detect_file_format(file_path: str) -> tuple[str, bool, str]:
+    """Detects encoding, BOM presence, and line ending style (\\r\\n vs \\n)."""
+    return detect_text_file_format(file_path)
+
+
+def _dispatch_section_parser(
+    current_section: str,
+    key: str,
+    val_part: str,
+    record: CFGLineRecord,
+    config: AircraftSpatialConfig,
+    line_idx: int,
+) -> None:
+    """Dispatches key/value line parsing to the matching section spatial parser."""
+    parser = _SECTION_PARSERS.get(current_section)
+    if parser is not None:
+        parser(key, val_part, record, config, line_idx)
+        return
+    if current_section in _ENGINE_SECTIONS:
+        MSFSSpatialParsers.parse_engine_line(key, val_part, record, config, line_idx, section=current_section)
+
+
+def _update_tagged_light_tags(
+    record: CFGLineRecord,
+    new_coords: tuple[float, float, float] | None,
+    new_rot: tuple[float, float, float] | None,
+) -> str:
+    """Updates tagged MSFS 2024 light properties while preserving tag casing and order."""
+    tags = dict(record.raw_tags)
+    lower_to_orig = {k.lower(): k for k in tags}
+
+    if new_coords is not None:
+        pos_key = lower_to_orig.get("localposition", "LocalPosition")
+        tags[pos_key] = format_coord_triple(new_coords, sep=",")
+        record.coordinates = new_coords
+
+    if new_rot is not None:
+        rot_key = lower_to_orig.get("localrotation", "LocalRotation")
+        tags[rot_key] = format_coord_triple(new_rot, sep=",")
+        record.rotation = new_rot
+
+    record.raw_tags = tags
+    return "#".join(f"{k}:{v}" for k, v in tags.items())
+
+
+def _format_spatial_line_value(
+    record: CFGLineRecord,
+    new_coords: tuple[float, float, float] | None,
+    new_rot: tuple[float, float, float] | None,
+) -> str:
+    """Serializes the RHS value of a modified spatial record in its section syntax."""
+    if record.section == "LIGHTS" and record.raw_tags:
+        return _update_tagged_light_tags(record, new_coords, new_rot)
+
+    assert_coords = new_coords if new_coords is not None else record.coordinates
+    if assert_coords is None:
+        raise ValueError(f"Missing coordinate vector for spatial record '{record.section}:{record.key}'.")
+    coord_str = format_coord_triple(assert_coords)
+    record.coordinates = assert_coords
+
+    if record.section == "CONTACT_POINTS":
+        point_class = record.suffix_tokens[0] if record.suffix_tokens else "1"
+        suffix = ", ".join(record.suffix_tokens[1:])
+        segment = f"{point_class}, {coord_str}" + (f", {suffix}" if suffix else "")
+        return f"{record.prefix_metadata}{segment}"
+
+    if record.section == "LIGHTS":
+        light_type = record.suffix_tokens[0] if record.suffix_tokens else "3"
+        suffix = ", ".join(record.suffix_tokens[1:])
+        return f"{light_type}, {coord_str}" + (f", {suffix}" if suffix else "")
+
+    if record.section == "EXITS":
+        open_rate = record.prefix_tokens[0] if record.prefix_tokens else "0.5"
+        suffix = ", ".join(record.suffix_tokens)
+        return f"{open_rate}, {coord_str}" + (f", {suffix}" if suffix else "")
+
+    if record.section == "WEIGHT_AND_BALANCE" and record.key.lower().startswith("station_load."):
+        weight = record.prefix_tokens[0] if record.prefix_tokens else "170"
+        suffix = ", ".join(record.suffix_tokens)
+        return f"{weight}, {coord_str}" + (f", {suffix}" if suffix else "")
+
+    if record.section in ("FUEL", *_ENGINE_SECTIONS) and record.suffix_tokens:
+        return f"{coord_str}, {', '.join(record.suffix_tokens)}"
+
+    return coord_str
+
+
+def _resolve_dest_file(target_path: str | None, source_file: str) -> str:
+    """Validates and normalizes the destination config file path."""
+    raw = target_path or source_file
+    if not raw:
+        raise ValueError("Destination file path must be specified.")
+    return os.path.abspath(raw)
 
 
 class MSFSCSTParser:
     """Lossless parser and serializer for MSFS aircraft configuration files."""
 
     detect_file_format = staticmethod(detect_file_format)
-
-    @classmethod
-    def parse_file(cls, file_path: str) -> AircraftSpatialConfig:
-        """Parses an MSFS aircraft configuration file into an AircraftSpatialConfig instance."""
-        if not os.path.isfile(file_path):
-            raise FileNotFoundError(f"Configuration file not found: {file_path}")
-
-        encoding, has_bom, newline_style = cls.detect_file_format(file_path)
-
-        with open(file_path, "r", encoding=encoding, errors="replace") as f:
-            lines = f.readlines()
-
-        config = AircraftSpatialConfig(
-            source_file=os.path.abspath(file_path),
-            encoding=encoding,
-            has_bom=has_bom,
-            line_ending=newline_style,
-        )
-
-        current_section = ""
-        section_pattern = re.compile(r"^\s*\[([^\]]+)\]")
-        key_val_pattern = re.compile(r"^(\s*)([^=;]+?)\s*=\s*(.*)$")
-
-        for line_idx, line in enumerate(lines):
-            stripped = line.strip()
-            sec_match = section_pattern.match(stripped)
-            if sec_match:
-                current_section = sec_match.group(1).strip().upper()
-                config.lines.append(CFGLineRecord(raw_line=line, section=current_section))
-                continue
-
-            kv_match = key_val_pattern.match(line)
-            if not kv_match:
-                config.lines.append(CFGLineRecord(raw_line=line, section=current_section))
-                continue
-
-            indentation = kv_match.group(1)
-            key = kv_match.group(2).strip()
-            rest = kv_match.group(3)
-
-            # Split off inline comments (e.g. ; comment)
-            inline_comment = ""
-            if ";" in rest:
-                parts = rest.split(";", 1)
-                val_part = parts[0].strip()
-                inline_comment = ";" + parts[1].rstrip("\r\n")
-            else:
-                val_part = rest.strip()
-
-            record = CFGLineRecord(
-                raw_line=line,
-                section=current_section,
-                key=key,
-                indentation=indentation,
-                inline_comment=inline_comment,
-            )
-
-            # Parse section-specific spatial records
-            if current_section == "WEIGHT_AND_BALANCE":
-                cls._parse_weight_and_balance_line(key, val_part, record, config, line_idx)
-            elif current_section == "CONTACT_POINTS":
-                cls._parse_contact_point_line(key, val_part, record, config, line_idx)
-            elif current_section == "FUEL":
-                cls._parse_fuel_line(key, val_part, record, config, line_idx)
-            elif current_section == "LIGHTS":
-                cls._parse_lights_line(key, val_part, record, config, line_idx)
-            elif current_section == "EXITS":
-                cls._parse_exits_line(key, val_part, record, config, line_idx)
-            elif current_section in ("GENERALENGINEDATA", "TURBINE_ENGINE", "PISTON_ENGINE"):
-                cls._parse_engine_line(key, val_part, record, config, line_idx)
-            elif current_section == "AERODYNAMICS":
-                cls._parse_aerodynamics_line(key, val_part, record, config, line_idx)
-
-            config.lines.append(record)
-
-        # After reading all lines and datum position, calculate absolute and Blender coordinates
-        cls._resolve_spatial_points(config)
-        return config
-
     _parse_weight_and_balance_line = staticmethod(MSFSSpatialParsers.parse_weight_and_balance_line)
     _parse_contact_point_line = staticmethod(MSFSSpatialParsers.parse_contact_point_line)
     _parse_fuel_line = staticmethod(MSFSSpatialParsers.parse_fuel_line)
@@ -126,17 +158,56 @@ class MSFSCSTParser:
     _parse_aerodynamics_line = staticmethod(MSFSSpatialParsers.parse_aerodynamics_line)
 
     @classmethod
+    def parse_file(cls, file_path: str) -> AircraftSpatialConfig:
+        """Parses an MSFS aircraft configuration file into an AircraftSpatialConfig instance."""
+        if not os.path.isfile(file_path):
+            raise FileNotFoundError(f"Configuration file not found: {file_path}")
+
+        lines, encoding, has_bom, newline_style = read_cfg_file(file_path)
+        config = AircraftSpatialConfig(
+            source_file=os.path.abspath(file_path),
+            encoding=encoding,
+            has_bom=has_bom,
+            line_ending=newline_style,
+        )
+
+        current_section = ""
+        for line_idx, line in enumerate(lines):
+            sec_name = parse_section_header(line)
+            if sec_name is not None:
+                current_section = sec_name.upper()
+                config.lines.append(CFGLineRecord(raw_line=line, section=current_section))
+                continue
+
+            kv_match = _KEY_VAL_PATTERN.match(line)
+            if kv_match is None:
+                config.lines.append(CFGLineRecord(raw_line=line, section=current_section))
+                continue
+
+            indentation, key_raw, rest = kv_match.group(1), kv_match.group(2).strip(), kv_match.group(3)
+            val_part, inline_comment = split_cfg_inline_comment(rest)
+            record = CFGLineRecord(
+                raw_line=line,
+                section=current_section,
+                key=key_raw,
+                indentation=indentation,
+                inline_comment=inline_comment,
+            )
+            _dispatch_section_parser(current_section, key_raw, val_part, record, config, line_idx)
+            config.lines.append(record)
+
+        cls._resolve_spatial_points(config)
+        return config
+
+    @classmethod
     def _resolve_spatial_points(cls, config: AircraftSpatialConfig) -> None:
         """Resolves absolute and Blender coordinates for all points using reference datum."""
         datum = config.reference_datum_ft
+        config.points = [p for p in config.points if p.point_type not in ("DATUM", "CG")]
 
-        # Add Reference Datum itself as a SpatialPoint if in flight_model.cfg
-        if config.reference_datum_ft != (0.0, 0.0, 0.0) or any(
-            p.section == "WEIGHT_AND_BALANCE" for p in config.points
-        ):
-            datum_blender = msfs_to_blender(0.0, 0.0, 0.0, datum)
-            config.points.insert(
-                0,
+        synth_points: list[SpatialPoint] = []
+        if datum != (0.0, 0.0, 0.0) or any(p.section == "WEIGHT_AND_BALANCE" for p in config.points):
+            synth_points.append(
                 SpatialPoint(
                     point_id="WEIGHT_AND_BALANCE:reference_datum_position",
                     section="WEIGHT_AND_BALANCE",
@@ -145,16 +216,12 @@ class MSFSCSTParser:
                     name_tag="Reference_Datum",
                     coords_msfs_rel_ft=(0.0, 0.0, 0.0),
                     coords_msfs_abs_ft=datum,
-                    coords_blender_m=datum_blender,
-                ),
+                    coords_blender_m=msfs_to_blender(0.0, 0.0, 0.0, datum),
+                )
             )
-
-        # Add Empty Weight CG
         if config.empty_weight_cg_ft != (0.0, 0.0, 0.0):
             cg_rel = config.empty_weight_cg_ft
-            cg_blender = msfs_to_blender(cg_rel[0], cg_rel[1], cg_rel[2], datum)
-            config.points.insert(
-                1,
+            synth_points.append(
                 SpatialPoint(
                     point_id="WEIGHT_AND_BALANCE:empty_weight_CG_position",
                     section="WEIGHT_AND_BALANCE",
@@ -163,44 +230,23 @@ class MSFSCSTParser:
                     name_tag="Empty_Weight_CG",
                     coords_msfs_rel_ft=cg_rel,
                     coords_msfs_abs_ft=(cg_rel[0] + datum[0], cg_rel[1] + datum[1], cg_rel[2] + datum[2]),
-                    coords_blender_m=cg_blender,
-                ),
+                    coords_blender_m=msfs_to_blender(cg_rel[0], cg_rel[1], cg_rel[2], datum),
+                )
             )
+        config.points = synth_points + config.points
 
-        for p in config.points:
-            if p.point_type in ("DATUM", "CG"):
+        for pt in chain(config.points, config.exits, config.engines, config.station_loads):
+            if pt.point_type in ("DATUM", "CG"):
                 continue
-            rel = p.coords_msfs_rel_ft
-            p.coords_msfs_abs_ft = (rel[0] + datum[0], rel[1] + datum[1], rel[2] + datum[2])
-            p.coords_blender_m = msfs_to_blender(rel[0], rel[1], rel[2], datum)
+            rel = pt.coords_msfs_rel_ft
+            pt.coords_msfs_abs_ft = (rel[0] + datum[0], rel[1] + datum[1], rel[2] + datum[2])
+            pt.coords_blender_m = msfs_to_blender(rel[0], rel[1], rel[2], datum)
 
-        # Resolve exits and engine coordinates
-        for ex in config.exits:
-            rel = ex.coords_msfs_rel_ft
-            ex.coords_msfs_abs_ft = (rel[0] + datum[0], rel[1] + datum[1], rel[2] + datum[2])
-            ex.coords_blender_m = msfs_to_blender(rel[0], rel[1], rel[2], datum)
-
-        for eng in config.engines:
-            rel = eng.coords_msfs_rel_ft
-            eng.coords_msfs_abs_ft = (rel[0] + datum[0], rel[1] + datum[1], rel[2] + datum[2])
-            eng.coords_blender_m = msfs_to_blender(rel[0], rel[1], rel[2], datum)
-
-        for st in config.station_loads:
-            rel = st.coords_msfs_rel_ft
-            st.coords_msfs_abs_ft = (rel[0] + datum[0], rel[1] + datum[1], rel[2] + datum[2])
-            st.coords_blender_m = msfs_to_blender(rel[0], rel[1], rel[2], datum)
-
-        # Resolve light coordinates
         for lt in config.lights:
             rel = lt.coords_msfs_rel_ft
             if lt.is_node_relative:
-                # Node relative: coordinates are local to EmMesh object, not airframe datum
                 lt.coords_msfs_abs_ft = rel
-                lt.coords_blender_m = (
-                    rel[1] * FEET_TO_METERS,
-                    rel[0] * FEET_TO_METERS,
-                    rel[2] * FEET_TO_METERS,
-                )
+                lt.coords_blender_m = (rel[1] * FEET_TO_METERS, rel[0] * FEET_TO_METERS, rel[2] * FEET_TO_METERS)
             else:
                 lt.coords_msfs_abs_ft = (rel[0] + datum[0], rel[1] + datum[1], rel[2] + datum[2])
                 lt.coords_blender_m = msfs_to_blender(rel[0], rel[1], rel[2], datum)
@@ -211,35 +257,45 @@ class MSFSCSTParser:
         config: AircraftSpatialConfig,
         section: str,
         record: CFGLineRecord,
-        after_key: Optional[str] = None,
+        after_key: str | None = None,
     ) -> int:
-        """
-        Inserts a new CFGLineRecord into the specified section.
-        If after_key is specified, inserts right after that key's line.
-        Otherwise, inserts right before the next section header [...] or at EOF.
-        Returns the index where the record was inserted in config.lines.
-        """
+        """Inserts a CFGLineRecord into ``section`` (creating the section header if absent)."""
         target_sec = section.strip().upper()
+        nl = config.line_ending or "\r\n"
         record.section = target_sec
+        if record.raw_line and not record.raw_line.endswith(("\n", "\r")):
+            record.raw_line += nl
 
         insert_idx = -1
-        in_target_section = False
+        in_target = False
+        found_section = False
+        after_lower = after_key.lower() if after_key else ""
 
-        for i, r in enumerate(config.lines):
-            if r.section == target_sec:
-                in_target_section = True
-                if after_key and r.key.lower() == after_key.lower():
+        for i, existing in enumerate(config.lines):
+            if existing.section == target_sec:
+                found_section = True
+                in_target = True
+                if after_lower and existing.key.lower() == after_lower:
                     insert_idx = i + 1
                     break
-            elif in_target_section and r.section != target_sec:
-                # Next section started
+            elif in_target and existing.section != target_sec:
                 insert_idx = i
                 break
 
-        if insert_idx == -1:
-            # Append at end of file if section was last
-            insert_idx = len(config.lines)
+        if not found_section:
+            if config.lines:
+                if not config.lines[-1].raw_line.endswith(("\n", "\r")):
+                    config.lines[-1].raw_line += nl
+                if config.lines[-1].raw_line.strip():
+                    config.lines.append(CFGLineRecord(raw_line=nl, section=""))
+            config.lines.append(CFGLineRecord(raw_line=f"[{target_sec}]{nl}", section=target_sec))
+            config.lines.append(record)
+            return len(config.lines) - 1
 
+        if insert_idx == -1:
+            insert_idx = len(config.lines)
+        if insert_idx > 0 and not config.lines[insert_idx - 1].raw_line.endswith(("\n", "\r")):
+            config.lines[insert_idx - 1].raw_line += nl
         config.lines.insert(insert_idx, record)
         return insert_idx
 
@@ -248,120 +304,39 @@ class MSFSCSTParser:
         cls,
         config: AircraftSpatialConfig,
         updated_points: dict[str, tuple[float, float, float]],
-        updated_rotations: Optional[dict[str, tuple[float, float, float]]] = None,
-        target_path: Optional[str] = None,
+        updated_rotations: dict[str, tuple[float, float, float]] | None = None,
+        target_path: str | None = None,
     ) -> str:
-        """
-        Updates config file with modified coordinates (rel_long, rel_lat, rel_vert in feet)
-        and optional rotations (pitch, bank, heading in degrees).
-        Creates a pre-flight timestamped backup and executes an atomic replacement with Windows retry.
-        Returns the path to the backup file created.
-        """
-        dest_file = target_path or config.source_file
-        if not dest_file:
-            raise ValueError("Destination file path must be specified.")
-
-        dest_file = os.path.abspath(dest_file)
-        dest_dir = os.path.dirname(dest_file)
-        if dest_dir:
-            os.makedirs(dest_dir, exist_ok=True)
-        rotations = updated_rotations or {}
-
-        # 1. Pre-flight Snapshot Backup
-        backup_obj = create_timestamped_backup(dest_file)
-        backup_path = str(backup_obj) if backup_obj is not None else ""
-        if backup_path:
-            logger.info("Created MSFS spatial backup: %s", backup_path)
-
-        # 2. Reconstruct lines with modified coordinates
-        serialized_lines: list[str] = []
-        nl = config.line_ending
-
-        # Case-insensitive lookup dictionary for modified coordinates and rotations
+        """Updates config file with modified coordinates and optional rotations atomically."""
+        dest_file = _resolve_dest_file(target_path, config.source_file)
         pts_lower = {k.lower(): v for k, v in updated_points.items()}
-        rots_lower = {k.lower(): v for k, v in rotations.items()}
+        rots_lower = {k.lower(): v for k, v in (updated_rotations or {}).items()}
+        nl = config.line_ending
+        serialized_lines: list[str] = []
 
         for record in config.lines:
             point_id = f"{record.section}:{record.key}".lower() if record.section and record.key else ""
+            has_pt = record.is_spatial and point_id in pts_lower
+            has_tagged_rot = record.section == "LIGHTS" and bool(record.raw_tags) and point_id in rots_lower
 
-            if not record.is_spatial or point_id not in pts_lower:
+            if not (has_pt or has_tagged_rot):
                 serialized_lines.append(record.raw_line)
                 continue
 
-            new_coords = pts_lower[point_id]
-            s_long = format_coordinate_float(new_coords[0])
-            s_lat = format_coordinate_float(new_coords[1])
-            s_vert = format_coordinate_float(new_coords[2])
-
+            line_val = _format_spatial_line_value(record, pts_lower.get(point_id), rots_lower.get(point_id))
             comment_str = f" {record.inline_comment}" if record.inline_comment else ""
-
-            if record.section == "CONTACT_POINTS":
-                point_class = record.suffix_tokens[0] if record.suffix_tokens else "1"
-                other_tokens = record.suffix_tokens[1:] if len(record.suffix_tokens) > 1 else []
-                coord_segment = f"{point_class}, {s_long}, {s_lat}, {s_vert}"
-                if other_tokens:
-                    coord_segment += ", " + ", ".join(other_tokens)
-                line_val = f"{record.prefix_metadata}{coord_segment}"
-            elif record.section == "FUEL":
-                coord_segment = f"{s_long}, {s_lat}, {s_vert}"
-                if record.suffix_tokens:
-                    coord_segment += ", " + ", ".join(record.suffix_tokens)
-                line_val = coord_segment
-            elif record.section == "LIGHTS":
-                if record.raw_tags:
-                    # Tagged format: update LocalPosition and LocalRotation tags
-                    tags = dict(record.raw_tags)
-                    tags["LocalPosition"] = f"{s_long},{s_lat},{s_vert}"
-                    if point_id in rots_lower:
-                        r = rots_lower[point_id]
-                        tags["LocalRotation"] = (
-                            f"{format_coordinate_float(r[0])},"
-                            f"{format_coordinate_float(r[1])},"
-                            f"{format_coordinate_float(r[2])}"
-                        )
-                    line_val = "#".join(f"{k}:{v}" for k, v in tags.items())
-                else:
-                    # Classic format: light.N = type, long, lat, vert, effect
-                    light_type = record.suffix_tokens[0] if record.suffix_tokens else "3"
-                    other_tokens = record.suffix_tokens[1:] if len(record.suffix_tokens) > 1 else []
-                    coord_segment = f"{light_type}, {s_long}, {s_lat}, {s_vert}"
-                    if other_tokens:
-                        coord_segment += ", " + ", ".join(other_tokens)
-                    line_val = coord_segment
-            elif record.section == "EXITS":
-                open_rate = record.prefix_tokens[0] if record.prefix_tokens else "0.5"
-                coord_segment = f"{open_rate}, {s_long}, {s_lat}, {s_vert}"
-                if record.suffix_tokens:
-                    coord_segment += ", " + ", ".join(record.suffix_tokens)
-                line_val = coord_segment
-            elif record.section == "WEIGHT_AND_BALANCE":
-                if record.key.lower().startswith("station_load."):
-                    weight = record.prefix_tokens[0] if record.prefix_tokens else "170"
-                    coord_segment = f"{weight}, {s_long}, {s_lat}, {s_vert}"
-                    if record.suffix_tokens:
-                        coord_segment += ", " + ", ".join(record.suffix_tokens)
-                    line_val = coord_segment
-                else:
-                    line_val = f"{s_long}, {s_lat}, {s_vert}"
-            elif record.section in ("GENERALENGINEDATA", "AERODYNAMICS"):
-                line_val = f"{s_long}, {s_lat}, {s_vert}"
-            else:
-                line_val = f"{s_long}, {s_lat}, {s_vert}"
-
             new_line = f"{record.indentation}{record.key} = {line_val}{comment_str}{nl}"
+            record.raw_line = new_line
             serialized_lines.append(new_line)
 
-        # 3. Atomic Write via Temporary File with Windows retry
-        atomic_write_text(
+        backup_path = write_cfg_lines(
             dest_file,
             serialized_lines,
             encoding=config.encoding,
-            newline="",
+            has_bom=config.has_bom,
             prefix="omnimesh_cfg_",
-            sync=True,
         )
         logger.info("Successfully synced spatial coordinates to %s", dest_file)
-
         return backup_path
 
     @classmethod
@@ -371,84 +346,45 @@ class MSFSCSTParser:
         section: str,
         key: str,
         value_str: str,
-        output_path: Optional[str] = None,
+        output_path: str | None = None,
     ) -> str:
-        """Update a single scalar parameter in the configuration file losslessly.
-
-        Safely modifies or appends scalar values (such as static_cg_height = 4.45)
-        without perturbing spatial coordinate vectors, formatting, or comments.
-
-        Args:
-            config: AircraftSpatialConfig holding parsed CST line records.
-            section: Section name (e.g. "CONTACT_POINTS").
-            key: Key name (e.g. "static_cg_height").
-            value_str: String representation of the scalar value.
-            output_path: Target file path. If None, overwrites config.source_file.
-
-        Returns:
-            Path string to the pre-flight backup file created before writing.
-        """
-        dest_file = str(output_path or config.source_file)
-        if not dest_file:
-            raise ValueError("No output path specified and config.source_file is None.")
-
-        dest_file = os.path.abspath(dest_file)
-        dest_dir = os.path.dirname(dest_file)
-        os.makedirs(dest_dir, exist_ok=True)
-
-        # 1. Pre-flight Snapshot Backup
-        backup_obj = create_timestamped_backup(dest_file)
-        backup_path = str(backup_obj) if backup_obj is not None else ""
-        if backup_path:
-            logger.info("Created MSFS spatial backup: %s", backup_path)
-
-        # 2. Look for existing record matching section and key
+        """Updates or inserts a single scalar parameter in the configuration file losslessly."""
+        if "\r" in value_str or "\n" in value_str:
+            raise ValueError("Scalar value must not contain newline characters.")
+        dest_file = _resolve_dest_file(output_path, config.source_file)
+        nl = config.line_ending
         target_section = section.strip().upper()
         target_key = key.strip().lower()
 
-        found = False
-        serialized_lines: list[str] = []
-        nl = config.line_ending
+        exists = any(
+            rec.section.strip().upper() == target_section and rec.key.strip().lower() == target_key
+            for rec in config.lines
+        )
+        if not exists:
+            cls.insert_record_into_section(
+                config,
+                target_section,
+                CFGLineRecord(raw_line=f"{key} = {value_str}{nl}", section=target_section, key=key),
+            )
 
+        serialized_lines: list[str] = []
         for record in config.lines:
             if record.section.strip().upper() == target_section and record.key.strip().lower() == target_key:
-                found = True
                 comment_str = f" {record.inline_comment}" if record.inline_comment else ""
                 new_line = f"{record.indentation}{record.key} = {value_str}{comment_str}{nl}"
+                record.raw_line = new_line
                 serialized_lines.append(new_line)
             else:
                 serialized_lines.append(record.raw_line)
 
-        # 3. If not found, insert into section
-        if not found:
-            new_record = CFGLineRecord(
-                raw_line=f"{key} = {value_str}{nl}",
-                section=target_section,
-                key=key,
-                indentation="",
-            )
-            cls.insert_record_into_section(config, target_section, new_record)
-            # Re-serialize completely from config.lines
-            serialized_lines = []
-            for record in config.lines:
-                if record.section.strip().upper() == target_section and record.key.strip().lower() == target_key:
-                    comment_str = f" {record.inline_comment}" if record.inline_comment else ""
-                    new_line = f"{record.indentation}{record.key} = {value_str}{comment_str}{nl}"
-                    serialized_lines.append(new_line)
-                else:
-                    serialized_lines.append(record.raw_line)
-
-        # 4. Atomic Write via Temporary File
-        atomic_write_text(
+        backup_path = write_cfg_lines(
             dest_file,
             serialized_lines,
             encoding=config.encoding,
-            newline="",
+            has_bom=config.has_bom,
             prefix="omnimesh_scalar_",
-            sync=True,
         )
         logger.info("Successfully updated scalar param %s.%s = %s in %s", section, key, value_str, dest_file)
-
         return backup_path
 
     @classmethod
@@ -460,9 +396,9 @@ class MSFSCSTParser:
     def serialize_and_save_cameras(
         cls,
         config: CameraConfigFile,
-        updated_cameras: Optional[dict[str, CameraDefinition]] = None,
-        updated_eyepoint_ft: Optional[tuple[float, float, float]] = None,
-        target_path: Optional[str] = None,
+        updated_cameras: dict[str, CameraDefinition] | None = None,
+        updated_eyepoint_ft: tuple[float, float, float] | None = None,
+        target_path: str | None = None,
     ) -> str:
         """Serializes cameras back to cameras.cfg with gapless contiguous indexing (0..N-1)."""
         return MSFSCameraCST.serialize_and_save_cameras(config, updated_cameras, updated_eyepoint_ft, target_path)
@@ -476,8 +412,9 @@ class MSFSCSTParser:
     def serialize_and_save_attachments(
         cls,
         config: AttachmentsConfigFile,
-        updated_points: Optional[dict[str, tuple[float, float, float]]] = None,
-        updated_rotations: Optional[dict[str, tuple[float, float, float]]] = None,
-        target_path: Optional[str] = None,
+        updated_points: dict[str, tuple[float, float, float]] | None = None,
+        updated_rotations: dict[str, tuple[float, float, float]] | None = None,
+        target_path: str | None = None,
     ) -> str:
+        """Serializes attachment offsets and rotations back to attached_objects.cfg."""
         return MSFSAttachmentsCST.serialize_and_save(config, updated_points, updated_rotations, target_path=target_path)

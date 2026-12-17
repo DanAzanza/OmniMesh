@@ -284,3 +284,39 @@ attach_offset = 0.0, 0.0, 0.0
     finally:
         if os.path.exists(temp_path):
             os.remove(temp_path)
+
+
+def test_attachments_inline_header_comments_empty_merge_and_monotonic_index(tmp_path):
+    """Verify header comments, empty merge_model blocks, monotonic sim_attachment indexing, and UTF-16 BOM."""
+    raw = (
+        "[VERSION]\r\nmajor = 1\r\nminor = 0\r\n\r\n"
+        "[merge_model.0] ; empty merge section\r\n\r\n"
+        "[sim_attachment.0] ; primary\r\n"
+        'alias = "First"\r\n'
+        "attach_offset = 0, 0, 0\r\n"
+    )
+    cfg_path = tmp_path / "attached_objects.cfg"
+    cfg_path.write_bytes(b"\xff\xfe" + raw.encode("utf-16-le"))
+
+    parsed = MSFSAttachmentsCST.parse_attachments_file(str(cfg_path))
+    assert len(parsed.merge_models) == 1
+    assert parsed.merge_models[0] == {}
+
+    new_att = SimAttachmentPoint(
+        point_id="ATTACHMENTS:sim_attachment.99",
+        section="sim_attachment.99",
+        key="sim_attachment.99",
+        point_type="ATTACHMENT",
+        alias='Panel"\nInjected',
+        attachment_path="Sub/Panel.xml",
+        attach_offset_ft=(0.5, 0.25, -0.1),
+    )
+    MSFSAttachmentsCST.serialize_and_save(parsed, new_attachments=[new_att], target_path=str(cfg_path))
+
+    raw_bytes = cfg_path.read_bytes()
+    assert raw_bytes.startswith(b"\xff\xfe")
+    text = raw_bytes[2:].decode("utf-16-le")
+    assert text.count("[sim_attachment.0] ; primary") == 1
+    assert "[sim_attachment.1]" in text
+    assert "[sim_attachment.99]" not in text
+    assert 'alias = "Panel\'Injected"' in text

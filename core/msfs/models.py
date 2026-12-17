@@ -7,7 +7,7 @@ without any Blender (bpy) dependencies.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Optional
+from itertools import chain
 
 
 @dataclass
@@ -19,8 +19,8 @@ class CFGLineRecord:
     key: str = ""
     prefix_metadata: str = ""
     prefix_tokens: list[str] = field(default_factory=list)
-    coordinates: Optional[tuple[float, float, float]] = None  # (Longitudinal, Lateral, Vertical) in feet
-    rotation: Optional[tuple[float, float, float]] = None  # (Pitch, Bank, Heading) in degrees
+    coordinates: tuple[float, float, float] | None = None  # (Longitudinal, Lateral, Vertical) in feet
+    rotation: tuple[float, float, float] | None = None  # (Pitch, Bank, Heading) in degrees
     suffix_tokens: list[str] = field(default_factory=list)
     raw_tags: dict[str, str] = field(default_factory=dict)
     inline_comment: str = ""
@@ -55,8 +55,8 @@ class LightPoint(SpatialPoint):
     effect_file: str = ""
     em_mesh: str = ""  # Mesh or bone node name for node-relative attachment
     is_node_relative: bool = False
-    circuit_index: Optional[int] = None
-    potentiometer_index: Optional[int] = None
+    circuit_index: int | None = None
+    potentiometer_index: int | None = None
     raw_tags: dict[str, str] = field(default_factory=dict)
 
 
@@ -66,7 +66,6 @@ class ExitPoint(SpatialPoint):
 
     exit_type: int = 0  # 0=Main, 1=Cargo, 2=Emergency, etc.
     open_rate: float = 1.0
-    raw_properties: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -115,25 +114,13 @@ class AircraftSpatialConfig:
     @property
     def all_spatial_points(self) -> list[SpatialPoint]:
         """Returns unified list of all spatial entities anchored to the aircraft."""
-        return list(self.points) + list(self.exits) + list(self.engines) + list(self.station_loads)
+        return list(chain(self.points, self.exits, self.engines, self.station_loads))
 
-    def get_point_by_id(self, point_id: str) -> Optional[SpatialPoint]:
+    def get_point_by_id(self, point_id: str) -> SpatialPoint | None:
         """Look up a spatial point or light by its unique identifier."""
-        for p in self.points:
-            if p.point_id == point_id:
-                return p
-        for lt in self.lights:
-            if lt.point_id == point_id:
-                return lt
-        for ex in self.exits:
-            if ex.point_id == point_id:
-                return ex
-        for eng in self.engines:
-            if eng.point_id == point_id:
-                return eng
-        for st in self.station_loads:
-            if st.point_id == point_id:
-                return st
+        for item in chain(self.points, self.lights, self.exits, self.engines, self.station_loads):
+            if item.point_id == point_id:
+                return item
         return None
 
 
@@ -156,6 +143,7 @@ class CameraDefinition:
     properties: dict[str, str] = field(default_factory=dict)
     property_order: list[str] = field(default_factory=list)
     property_comments: dict[str, str] = field(default_factory=dict)
+    standalone_lines: list[tuple[str | None, str]] = field(default_factory=list)
     header_raw: str = ""
 
 
@@ -169,10 +157,9 @@ class CameraConfigFile:
     line_ending: str = "\r\n"
     eyepoint_ft: tuple[float, float, float] = (0.0, 0.0, 0.0)  # (Long, Lat, Vert) in feet
     eyepoint_comment: str = ""
-    version_lines: list[str] = field(default_factory=list)
-    views_lines: list[str] = field(default_factory=list)
     cameras: list[CameraDefinition] = field(default_factory=list)
     preamble_lines: list[str] = field(default_factory=list)  # Lines before first camera section
+    post_camera_lines: list[str] = field(default_factory=list)  # Non-camera lines after first camera section
     parse_warnings: list[str] = field(default_factory=list)
 
 

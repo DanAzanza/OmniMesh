@@ -9,10 +9,16 @@ from __future__ import annotations
 import logging
 import os
 import re
-from typing import Optional
 
-from ..io_utils import atomic_write_text, create_timestamped_backup, detect_text_file_format
-
+from ..io_utils import detect_text_file_format
+from ._cst_common import (
+    format_coord_triple,
+    parse_section_header,
+    quote_ini_value,
+    read_cfg_file,
+    split_cfg_inline_comment,
+    write_cfg_lines,
+)
 from .models import CameraConfigFile, CameraDefinition
 from .transforms import (
     format_coordinate_float,
@@ -24,58 +30,92 @@ logger = logging.getLogger(__name__)
 
 
 def detect_file_format(file_path: str) -> tuple[str, bool, str]:
-    """Detects encoding, BOM presence, and newline style (\\r\\n vs \\n).
-
-    Detects UTF-16 LE/BE, UTF-8 BOM, standard UTF-8, and CP1252 fallback.
-    Returns (encoding, has_bom, newline_style).
-    """
+    """Detects encoding, BOM presence, and line ending style (\\r\\n vs \\n)."""
     return detect_text_file_format(file_path)
+
+
+def _norm_camera_key(key: str) -> str:
+    return re.sub(r"[\s_]+", "", key.lower())
 
 
 def _parse_camera_property(
     current_cam: CameraDefinition,
     key: str,
     val: str,
-    comment: str,
+    comment_text: str,
     warnings: list[str] | None = None,
 ) -> None:
     """Parses individual key-value properties for a CameraDefinition."""
     current_cam.properties[key] = val
-    current_cam.property_order.append(key)
-    if comment:
-        current_cam.property_comments[key] = comment.strip()
+    if key not in current_cam.property_order:
+        current_cam.property_order.append(key)
+    if comment_text:
+        current_cam.property_comments[key] = comment_text
 
-    k_norm = re.sub(r"[\s_]+", "", key.lower())
-    if k_norm == "title":
-        current_cam.title = val.strip("\"'")
-    elif k_norm == "guid":
-        current_cam.guid = val.strip("\"'")
-    elif k_norm == "origin":
-        current_cam.origin = val.strip("\"'")
-    elif k_norm == "category":
-        current_cam.category = val.strip("\"'")
-    elif k_norm in ("subcategory", "subcategorytitle"):
-        current_cam.subcategory = val.strip("\"'")
-    elif k_norm == "subcategoryitem":
-        current_cam.subcategory_item = val.strip("\"'")
-    elif k_norm == "initialzoom":
+    k_norm = _norm_camera_key(key)
+    string_map = {
+        "title": "title",
+        "guid": "guid",
+        "origin": "origin",
+        "category": "category",
+        "subcategory": "subcategory",
+        "subcategorytitle": "subcategory",
+        "subcategoryitem": "subcategory_item",
+    }
+    if k_norm in string_map:
+        setattr(current_cam, string_map[k_norm], val.strip("\"'"))
+        return
+    if k_norm == "initialzoom":
         zoom = parse_float_value(val, f"camera {current_cam.index} initialzoom", warnings=warnings)
         if zoom is not None:
             current_cam.initial_zoom = zoom
-    elif k_norm == "initialxyz":
-        tokens = [t.strip() for t in val.split(",") if t.strip()]
+        return
+
+    tokens = [t.strip() for t in val.split(",")]
+    if k_norm == "initialxyz":
         xyz = parse_float_triple(tokens, f"camera {current_cam.index} initialxyz", warnings=warnings)
         if xyz is not None:
             current_cam.initial_xyz_m = xyz
         elif len(tokens) < 3:
             logger.debug("initialxyz has fewer than 3 tokens: %s", val)
     elif k_norm == "initialpbh":
-        tokens = [t.strip() for t in val.split(",") if t.strip()]
         pbh = parse_float_triple(tokens, f"camera {current_cam.index} initialpbh", warnings=warnings)
         if pbh is not None:
             current_cam.initial_pbh_deg = pbh
         elif len(tokens) < 3:
             logger.debug("initialpbh has fewer than 3 tokens: %s", val)
+
+
+def _open_camera_definition(header_content: str, line_str: str, fallback_index: int) -> CameraDefinition:
+    """Creates a new CameraDefinition from a `[CAMERADEFINITION.N]` header."""
+    idx = fallback_index
+    if "." in header_content:
+        try:
+            idx = int(header_content.split(".", 1)[1])
+        except ValueError as exc:
+            logger.debug("Non-integer camera header suffix '%s', using auto-index: %s", header_content, exc)
+            idx = fallback_index
+    return CameraDefinition(index=idx, header_raw=line_str)
+
+
+def _parse_views_eyepoint(raw_line: str, config: CameraConfigFile) -> None:
+    """Parses `[VIEWS] eyepoint = long, lat, vert ; optional comment` cleanly."""
+    code, inline_comment = split_cfg_inline_comment(raw_line)
+    if "=" not in code:
+        return
+    k, v_part = code.split("=", 1)
+    if k.strip().lower() != "eyepoint":
+        return
+
+    tokens = [t.strip() for t in v_part.split(",")]
+    if len(tokens) < 3:
+        logger.debug("eyepoint has fewer than 3 tokens: %s", v_part)
+        return
+    coords = parse_float_triple(tokens, "VIEWS.eyepoint", warnings=config.parse_warnings)
+    if coords is None:
+        return
+    config.eyepoint_ft = coords
+    config.eyepoint_comment = inline_comment[1:].strip() if inline_comment.startswith(";") else inline_comment.strip()
 
 
 def _insert_before_trailing_blanks(lines: list[str], new_line: str) -> None:
@@ -94,15 +134,12 @@ def _format_eyepoint_line(
 ) -> str:
     """Formats a ``[VIEWS] eyepoint`` line preserving optional comment and indentation."""
     cmt = f" ; {comment}" if comment else ""
-    s_long = format_coordinate_float(eyepoint_ft[0])
-    s_lat = format_coordinate_float(eyepoint_ft[1])
-    s_vert = format_coordinate_float(eyepoint_ft[2])
-    return f"{indent}eyepoint = {s_long}, {s_lat}, {s_vert}{cmt}{nl}"
+    return f"{indent}eyepoint = {format_coord_triple(eyepoint_ft)}{cmt}{nl}"
 
 
 def _serialize_preamble_lines(
     config: CameraConfigFile,
-    updated_eyepoint_ft: Optional[tuple[float, float, float]],
+    updated_eyepoint_ft: tuple[float, float, float] | None,
 ) -> list[str]:
     """Reconstructs preamble lines, updating or inserting ``[VIEWS] eyepoint`` when provided."""
     if updated_eyepoint_ft is None:
@@ -115,23 +152,21 @@ def _serialize_preamble_lines(
     eyepoint_written = False
 
     for raw_line in config.preamble_lines:
-        line_str = raw_line.strip()
-        if line_str.startswith("[") and "]" in line_str:
+        sec_hdr = parse_section_header(raw_line)
+        if sec_hdr is not None:
             if in_views and not eyepoint_written:
                 _insert_before_trailing_blanks(serialized_lines, eye_line)
                 eyepoint_written = True
-            sec = line_str[1 : line_str.index("]")].strip().upper()
-            in_views = sec == "VIEWS"
+            in_views = sec_hdr.upper() == "VIEWS"
             serialized_lines.append(raw_line)
             continue
 
-        if in_views and "=" in line_str and not eyepoint_written:
-            k, _ = line_str.split("=", 1)
-            if k.strip().lower() == "eyepoint":
-                indent = raw_line[: len(raw_line) - len(raw_line.lstrip(" \t"))]
-                serialized_lines.append(_format_eyepoint_line(updated_eyepoint_ft, config.eyepoint_comment, nl, indent))
-                eyepoint_written = True
-                continue
+        code, _ = split_cfg_inline_comment(raw_line)
+        if in_views and "=" in code and not eyepoint_written and code.split("=", 1)[0].strip().lower() == "eyepoint":
+            indent = raw_line[: len(raw_line) - len(raw_line.lstrip(" \t"))]
+            serialized_lines.append(_format_eyepoint_line(updated_eyepoint_ft, config.eyepoint_comment, nl, indent))
+            eyepoint_written = True
+            continue
 
         serialized_lines.append(raw_line)
 
@@ -146,213 +181,172 @@ def _serialize_preamble_lines(
     return serialized_lines
 
 
+def _apply_core_camera_properties(cam: CameraDefinition) -> dict[str, str]:
+    """Applies typed CameraDefinition fields back onto existing normalized property keys."""
+    props = dict(cam.properties)
+    norm_to_existing = {_norm_camera_key(k): k for k in props}
+
+    def _set_prop(norms: tuple[str, ...], canonical: str, formatted: str) -> None:
+        for norm_name in norms:
+            if norm_name in norm_to_existing:
+                props[norm_to_existing[norm_name]] = formatted
+                return
+        props[canonical] = formatted
+
+    if cam.title:
+        _set_prop(("title",), "Title", quote_ini_value(cam.title))
+    if cam.guid:
+        _set_prop(("guid",), "Guid", quote_ini_value(cam.guid))
+    if cam.origin:
+        _set_prop(("origin",), "Origin", quote_ini_value(cam.origin))
+    if cam.category:
+        _set_prop(("category",), "Category", quote_ini_value(cam.category))
+    if cam.subcategory:
+        _set_prop(("subcategory", "subcategorytitle"), "SubCategory", quote_ini_value(cam.subcategory))
+    if "subcategoryitem" in norm_to_existing or (cam.subcategory_item and cam.subcategory_item != "None"):
+        _set_prop(("subcategoryitem",), "SubCategoryItem", quote_ini_value(cam.subcategory_item))
+
+    _set_prop(("initialzoom",), "InitialZoom", format_coordinate_float(cam.initial_zoom, precision=4))
+    _set_prop(("initialxyz",), "InitialXyz", format_coord_triple(cam.initial_xyz_m))
+    _set_prop(("initialpbh",), "InitialPbh", format_coord_triple(cam.initial_pbh_deg))
+    return props
+
+
+def _serialize_single_camera(cam: CameraDefinition, seq_idx: int, nl: str) -> list[str]:
+    """Serializes one `[CAMERADEFINITION.N]` block preserving key order and comments."""
+    cam.index = seq_idx
+    lines = [f"[CAMERADEFINITION.{seq_idx}]{nl}"]
+    props = _apply_core_camera_properties(cam)
+
+    standalone_by_anchor: dict[str | None, list[str]] = {}
+    for anchor_key, raw_line in cam.standalone_lines:
+        standalone_by_anchor.setdefault(anchor_key, []).append(raw_line)
+
+    lines.extend(standalone_by_anchor.pop(None, ()))
+
+    ordered_keys = [k for k in cam.property_order if k in props]
+    for k in props:
+        if k not in ordered_keys:
+            ordered_keys.append(k)
+
+    for k in ordered_keys:
+        cmt = f" ; {cam.property_comments[k]}" if k in cam.property_comments else ""
+        lines.append(f"{k} = {props[k]}{cmt}{nl}")
+        lines.extend(standalone_by_anchor.pop(k, ()))
+
+    for remaining_lines in standalone_by_anchor.values():
+        lines.extend(remaining_lines)
+
+    lines.append(nl)
+    return lines
+
+
+def _match_updated_camera(
+    cam: CameraDefinition,
+    updated_cameras: dict[str, CameraDefinition],
+) -> CameraDefinition:
+    """Matches an existing CameraDefinition against GUID, title, or fallback index key."""
+    for candidate in (cam.guid, cam.title, f"Camera_{cam.index}"):
+        if candidate and candidate in updated_cameras:
+            return updated_cameras[candidate]
+    return cam
+
+
 class MSFSCameraCST:
     """Concrete Syntax Tree parser and serializer for MSFS cameras.cfg files."""
 
     @classmethod
     def parse_cameras_file(cls, file_path: str) -> CameraConfigFile:
-        """Parses an MSFS cameras.cfg file into a CameraConfigFile instance.
-
-        Extracts [VIEWS] eyepoint and all [CAMERADEFINITION.N] sections with full
-        property preservation (order, comments, and values).
-        """
+        """Parses an MSFS cameras.cfg file into a CameraConfigFile instance."""
         if not os.path.isfile(file_path):
             raise FileNotFoundError(f"cameras.cfg file not found: {file_path}")
 
-        encoding, has_bom, newline_style = detect_file_format(file_path)
-        with open(file_path, "r", encoding=encoding, errors="replace") as f:
-            lines = f.readlines()
-
+        lines, encoding, has_bom, newline_style = read_cfg_file(file_path)
         config = CameraConfigFile(
-            source_file=file_path,
+            source_file=os.path.abspath(file_path),
             encoding=encoding,
             has_bom=has_bom,
             line_ending=newline_style,
         )
 
-        current_cam: Optional[CameraDefinition] = None
+        current_cam: CameraDefinition | None = None
         current_section = ""
-        in_cameras = False
+        seen_camera = False
 
         for raw_line in lines:
-            line_str = raw_line.strip()
-
-            # Section header
-            if line_str.startswith("[") and "]" in line_str:
-                header_content = line_str[1 : line_str.index("]")].strip()
-                sec_upper = header_content.upper()
-
+            sec_header = parse_section_header(raw_line)
+            if sec_header is not None:
+                sec_upper = sec_header.upper()
+                if current_cam is not None:
+                    config.cameras.append(current_cam)
+                    current_cam = None
+                current_section = sec_upper
                 if sec_upper.startswith("CAMERADEFINITION"):
-                    in_cameras = True
-                    # Finish previous camera if open
-                    if current_cam is not None:
-                        config.cameras.append(current_cam)
-
-                    # Extract camera index
-                    idx = 0
-                    if "." in header_content:
-                        try:
-                            idx = int(header_content.split(".", 1)[1])
-                        except ValueError as exc:
-                            logger.debug(
-                                "Non-integer camera header suffix '%s', using auto-index: %s", header_content, exc
-                            )
-                            idx = len(config.cameras)
-                    else:
-                        idx = len(config.cameras)
-
-                    current_cam = CameraDefinition(
-                        index=idx,
-                        header_raw=line_str,
-                    )
-                    current_section = sec_upper
+                    seen_camera = True
+                    current_cam = _open_camera_definition(sec_header, raw_line.strip(), len(config.cameras))
                     continue
-                else:
-                    current_section = sec_upper
-                    if current_cam is not None:
-                        config.cameras.append(current_cam)
-                        current_cam = None
-
-            if not in_cameras:
-                config.preamble_lines.append(raw_line)
-                # Parse [VIEWS] eyepoint if encountered
-                if current_section == "VIEWS" and "=" in line_str:
-                    k, v_part = line_str.split("=", 1)
-                    if k.strip().lower() == "eyepoint":
-                        comment = ""
-                        if ";" in v_part:
-                            v_part, comment = v_part.split(";", 1)
-                        tokens = [t.strip() for t in v_part.split(",") if t.strip()]
-                        if len(tokens) >= 3:
-                            try:
-                                config.eyepoint_ft = (
-                                    float(tokens[0]),
-                                    float(tokens[1]),
-                                    float(tokens[2]),
-                                )
-                                config.eyepoint_comment = comment.strip()
-                            except ValueError as exc:
-                                msg = f"Malformed eyepoint coordinates '{v_part}': {exc}"
-                                logger.warning(msg)
-                                config.parse_warnings.append(msg)
-                        else:
-                            logger.debug("eyepoint has fewer than 3 tokens: %s", v_part)
+                target_bucket = config.post_camera_lines if seen_camera else config.preamble_lines
+                target_bucket.append(raw_line)
                 continue
 
-            # Parsing properties inside a [CAMERADEFINITION.N] section
-            if current_cam is not None and "=" in line_str:
-                k_part, v_part = line_str.split("=", 1)
-                key = k_part.strip()
-                comment = ""
-                if ";" in v_part:
-                    v_part, comment = v_part.split(";", 1)
-                val = v_part.strip()
+            if current_cam is not None:
+                cls._parse_camera_body_line(raw_line, current_cam, config.parse_warnings)
+                continue
 
-                _parse_camera_property(current_cam, key, val, comment, warnings=config.parse_warnings)
+            target_bucket = config.post_camera_lines if seen_camera else config.preamble_lines
+            target_bucket.append(raw_line)
+            if not seen_camera and current_section == "VIEWS":
+                _parse_views_eyepoint(raw_line, config)
 
         if current_cam is not None:
             config.cameras.append(current_cam)
-
         return config
+
+    @staticmethod
+    def _parse_camera_body_line(raw_line: str, current_cam: CameraDefinition, warnings: list[str]) -> None:
+        code, inline_comment = split_cfg_inline_comment(raw_line)
+        if "=" in code:
+            k_part, v_part = code.split("=", 1)
+            comment_text = inline_comment[1:].strip() if inline_comment.startswith(";") else inline_comment.strip()
+            _parse_camera_property(current_cam, k_part.strip(), v_part.strip(), comment_text, warnings=warnings)
+            return
+
+        if raw_line.strip():
+            anchor = current_cam.property_order[-1] if current_cam.property_order else None
+            current_cam.standalone_lines.append((anchor, raw_line))
 
     @classmethod
     def serialize_and_save_cameras(
         cls,
         config: CameraConfigFile,
-        updated_cameras: Optional[dict[str, CameraDefinition]] = None,
-        updated_eyepoint_ft: Optional[tuple[float, float, float]] = None,
-        target_path: Optional[str] = None,
+        updated_cameras: dict[str, CameraDefinition] | None = None,
+        updated_eyepoint_ft: tuple[float, float, float] | None = None,
+        target_path: str | None = None,
     ) -> str:
-        """Serializes cameras back to cameras.cfg with gapless contiguous indexing (0..N-1).
-
-        Preserves all existing comments, key ordering, and unknown attributes.
-        Creates pre-flight timestamped backup and performs atomic replacement.
-        """
+        """Serializes cameras back to cameras.cfg with gapless contiguous indexing (0..N-1)."""
         dest_file = target_path or config.source_file
         if not dest_file:
             raise ValueError("Target file path must be specified.")
-
         dest_file = os.path.abspath(dest_file)
-        dest_dir = os.path.dirname(dest_file)
-        os.makedirs(dest_dir, exist_ok=True)
 
-        # 1. Pre-flight Backup
-        backup_obj = create_timestamped_backup(dest_file)
-        backup_path = str(backup_obj) if backup_obj is not None else ""
-        if backup_path:
-            logger.info("Created cameras backup: %s", backup_path)
-
-        nl = config.line_ending
-
-        # 2. Reconstruct Preamble (and update/insert [VIEWS] eyepoint if given)
         if updated_eyepoint_ft is not None:
             config.eyepoint_ft = updated_eyepoint_ft
         serialized_lines = _serialize_preamble_lines(config, updated_eyepoint_ft)
 
-        # 3. Assemble camera list (ordered, contiguous 0..N-1)
-        cams = list(config.cameras)
-        if updated_cameras:
-            # Map existing by title or guid
-            for i, cam in enumerate(cams):
-                ident = cam.guid or cam.title or f"Camera_{cam.index}"
-                if ident in updated_cameras:
-                    cams[i] = updated_cameras[ident]
-
-        # 4. Serialize Cameras with contiguous gapless indices
+        cams = (
+            [_match_updated_camera(cam, updated_cameras) for cam in config.cameras]
+            if updated_cameras
+            else list(config.cameras)
+        )
+        nl = config.line_ending
         for seq_idx, cam in enumerate(cams):
-            cam.index = seq_idx
-            serialized_lines.append(f"[CAMERADEFINITION.{seq_idx}]{nl}")
+            serialized_lines.extend(_serialize_single_camera(cam, seq_idx, nl))
 
-            # Prepare properties
-            props = dict(cam.properties)
-
-            # Ensure core attributes are updated in props dictionary
-            if cam.title:
-                props["Title"] = f'"{cam.title}"' if not cam.title.startswith('"') else cam.title
-            if cam.guid:
-                props["Guid"] = f'"{cam.guid}"' if not cam.guid.startswith('"') else cam.guid
-            if cam.origin:
-                props["Origin"] = f'"{cam.origin}"' if not cam.origin.startswith('"') else cam.origin
-            if cam.category:
-                props["Category"] = f'"{cam.category}"' if not cam.category.startswith('"') else cam.category
-            if cam.subcategory:
-                props["SubCategory"] = (
-                    f'"{cam.subcategory}"' if not cam.subcategory.startswith('"') else cam.subcategory
-                )
-
-            props["InitialZoom"] = f"{cam.initial_zoom:.2f}"
-            props["InitialXyz"] = (
-                f"{format_coordinate_float(cam.initial_xyz_m[0])}, "
-                f"{format_coordinate_float(cam.initial_xyz_m[1])}, "
-                f"{format_coordinate_float(cam.initial_xyz_m[2])}"
-            )
-            props["InitialPbh"] = (
-                f"{format_coordinate_float(cam.initial_pbh_deg[0])}, "
-                f"{format_coordinate_float(cam.initial_pbh_deg[1])}, "
-                f"{format_coordinate_float(cam.initial_pbh_deg[2])}"
-            )
-
-            # Determine key ordering
-            ordered_keys = [k for k in cam.property_order if k in props]
-            for k in props:
-                if k not in ordered_keys:
-                    ordered_keys.append(k)
-
-            for k in ordered_keys:
-                val = props[k]
-                cmt = f" ; {cam.property_comments[k]}" if k in cam.property_comments else ""
-                serialized_lines.append(f"{k} = {val}{cmt}{nl}")
-
-            serialized_lines.append(nl)
-
-        # 5. Atomic Write via Temporary File with Windows retry
-        atomic_write_text(
+        serialized_lines.extend(config.post_camera_lines)
+        return write_cfg_lines(
             dest_file,
             serialized_lines,
             encoding=config.encoding,
-            newline="",
+            has_bom=config.has_bom,
             prefix="omnimesh_cam_",
-            sync=True,
         )
-
-        return backup_path

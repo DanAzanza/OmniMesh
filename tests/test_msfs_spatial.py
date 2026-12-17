@@ -224,3 +224,114 @@ def test_msfs_parsers_record_parse_warnings_and_scanner_os_errors(tmp_path, monk
     monkeypatch.setattr(type(tmp_path), "glob", lambda *_a, **_k: (_ for _ in ()).throw(PermissionError("denied")))
     with pytest.raises(ImportPipelineError):
         scanner_mod._safe_glob(tmp_path, "*.cfg")
+
+
+def test_gimbal_lock_and_non_finite_transform_guards():
+    """Verify exact matrix reconstruction at ry = +/-90 deg gimbal lock and finite guards."""
+    import math
+    from core.msfs.transforms import (
+        _euler_xyz_to_matrix,
+        _matrix_to_euler_xyz,
+        blender_focal_length_to_msfs_zoom,
+        msfs_zoom_to_blender_focal_length,
+        parse_float_triple,
+        parse_float_value,
+    )
+
+    for sign in (1.0, -1.0):
+        ry = sign * math.pi / 2.0
+        for rx_deg in (-125.0, -35.0, 0.0, 42.0, 140.0):
+            rx = math.radians(rx_deg)
+            m_in = _euler_xyz_to_matrix(rx, ry, 0.3)
+            rx_out, ry_out, rz_out = _matrix_to_euler_xyz(m_in)
+            m_out = _euler_xyz_to_matrix(rx_out, ry_out, rz_out)
+            for i in range(3):
+                for j in range(3):
+                    assert m_out[i][j] == pytest.approx(m_in[i][j], abs=1e-6)
+
+    with pytest.raises(ValueError):
+        format_coordinate_float(float("nan"))
+    with pytest.raises(ValueError):
+        format_coordinate_float(float("inf"))
+    with pytest.raises(ValueError):
+        msfs_zoom_to_blender_focal_length(1.0, base_focal_mm=0.0)
+    with pytest.raises(ValueError):
+        blender_focal_length_to_msfs_zoom(35.0, base_focal_mm=float("nan"))
+
+    assert msfs_zoom_to_blender_focal_length(float("nan"), 35.0) == 35.0
+    assert blender_focal_length_to_msfs_zoom(-10.0, 35.0) == 1.0
+
+    warnings: list[str] = []
+    assert parse_float_value("nan", "test", warnings=warnings) is None
+    assert parse_float_triple(["1.0", "inf", "2.0"], "test", warnings=warnings) is None
+    assert len(warnings) == 2
+
+
+def test_spatial_parsers_sections_empty_columns_and_tags(tmp_path):
+    """Verify engine sections, empty CSV columns, case-insensitive tags, and light rotation updates."""
+    cfg_text = (
+        "[WEIGHT_AND_BALANCE]\r\n"
+        "station_load.0 = 170, 1, 2, 3, , 2\r\n"
+        "\r\n"
+        "[CONTACT_POINTS]\r\n"
+        "point.0 = Name:Main;Gear#properties:1, 1, -2, -3, , 1\r\n"
+        "\r\n"
+        "[TURBINE_ENGINE]\r\n"
+        "Engine.0 = 5, -1, 0.5, extra_tok\r\n"
+        "\r\n"
+        "[LIGHTS]\r\n"
+        "lightdef.0 = Type:3#Index:0#Circuit:4#PotentiometerIndex:2#localposition:1,2,3#LocalRotation:0,0,10#EffectFile:fx\r\n"
+    )
+    cfg_file = tmp_path / "flight_model.cfg"
+    cfg_file.write_bytes(b"\xff\xfe" + cfg_text.encode("utf-16-le"))
+
+    parsed = MSFSCSTParser.parse_file(str(cfg_file))
+    assert parsed.encoding == "utf-16-le"
+    assert parsed.has_bom is True
+    assert parsed.station_loads[0].station_type == 2
+    assert parsed.engines[0].section == "TURBINE_ENGINE"
+    assert parsed.engines[0].point_id == "TURBINE_ENGINE:Engine.0"
+    assert parsed.lights[0].circuit_index == 4
+    assert parsed.lights[0].potentiometer_index == 2
+
+    # Rotation-only tagged light update + empty CSV columns preserved + UTF-16 LE BOM preserved
+    MSFSCSTParser.serialize_and_save(
+        parsed,
+        updated_points={"TURBINE_ENGINE:Engine.0": (6.0, -1.0, 0.5)},
+        updated_rotations={"LIGHTS:lightdef.0": (5.0, -2.0, 45.0)},
+    )
+    # Consecutive save updates the updated record cleanly
+    MSFSCSTParser.serialize_and_save(
+        parsed,
+        updated_points={"TURBINE_ENGINE:Engine.0": (7.5, -1.0, 0.5)},
+    )
+
+    reparsed = MSFSCSTParser.parse_file(str(cfg_file))
+    assert reparsed.has_bom is True and reparsed.encoding == "utf-16-le"
+    assert reparsed.engines[0].coords_msfs_rel_ft == (7.5, -1.0, 0.5)
+    assert reparsed.lights[0].coords_msfs_rel_ft == (1.0, 2.0, 3.0)
+    assert reparsed.lights[0].rotation_pbh_deg == (5.0, -2.0, 45.0)
+    raw_text = cfg_file.read_bytes()[2:].decode("utf-16-le")
+    assert "Name:Main;Gear#properties:1, 1, -2, -3, , 1" in raw_text
+    assert "Engine.0 = 7.5, -1, 0.5, extra_tok" in raw_text
+    assert "station_load.0 = 170, 1, 2, 3, , 2" in raw_text
+
+
+def test_insert_and_scalar_param_edge_cases(tmp_path):
+    """Verify missing section creation, EOF newline repair, and negative scalar checks."""
+    from core.msfs.models import AircraftSpatialConfig, CFGLineRecord
+
+    cfg_path = tmp_path / "scalar.cfg"
+    cfg_path.write_bytes(b"[WEIGHT_AND_BALANCE]\r\nreference_datum_position = 0, 0, 0")
+    cfg = MSFSCSTParser.parse_file(str(cfg_path))
+
+    MSFSCSTParser.update_scalar_param(cfg, "CONTACT_POINTS", "static_cg_height", "4.25")
+    text = cfg_path.read_text(encoding="utf-8")
+    assert "[CONTACT_POINTS]" in text
+    assert "static_cg_height = 4.25" in text
+
+    with pytest.raises(ValueError):
+        MSFSCSTParser.update_scalar_param(cfg, "CONTACT_POINTS", "bad", "1.0\ninjected = 2")
+    with pytest.raises(ValueError):
+        MSFSCSTParser.update_scalar_param(AircraftSpatialConfig(), "CONTACT_POINTS", "k", "1")
+    assert MSFSCSTParser.insert_record_into_section(cfg, "CUSTOM", CFGLineRecord(raw_line="x = 1", key="x")) > 0

@@ -313,3 +313,59 @@ def test_serialize_cameras_updates_and_inserts_eyepoint(tmp_path):
     no_views_text = cfg_no_views.read_text(encoding="utf-8")
     assert "[VIEWS]" in no_views_text
     assert MSFSCSTParser.parse_cameras_file(str(cfg_no_views)).eyepoint_ft == pytest.approx((-2.0, 0.0, 1.25))
+
+
+def test_camera_cst_preserves_comments_spaced_keys_post_sections_and_precision(tmp_path):
+    """Verify post-camera sections, standalone comments, spaced-key updates, SubCategoryItem, and zoom precision."""
+    raw_cfg = (
+        "[VERSION]\nmajor = 1\nminor = 0\n\n"
+        "[VIEWS]\neyepoint = -3.95, -0.85, 1.9\n\n"
+        "[CAMERADEFINITION.0]\n"
+        "; camera block note\n"
+        'Title = "Pilot;Left" ; view title\n'
+        'Guid = "{11111111-2222-3333-4444-555555555555}"\n'
+        'Origin = "Virtual Cockpit"\n'
+        'Category = "Cockpit"\n'
+        'SubCategory Title = "Pilot"\n'
+        'SubCategoryItem = "PilotVR"\n'
+        "Initial Zoom = 0.375\n"
+        "Initial Xyz = 0.1, 0.2, 0.3\n"
+        "Initial Pbh = 1, 2, 3\n\n"
+        "[EFFECTS]\nwake = fx_wake\n"
+    )
+    cfg_file = tmp_path / "cameras.cfg"
+    cfg_file.write_text(raw_cfg, encoding="utf-8")
+
+    parsed = MSFSCameraCST.parse_cameras_file(str(cfg_file))
+    assert parsed.cameras[0].title == "Pilot;Left"
+    assert parsed.cameras[0].subcategory_item == "PilotVR"
+    assert any("wake = fx_wake" in line for line in parsed.post_camera_lines)
+
+    # Match via title even though guid is set
+    updated = CameraDefinition(
+        index=0,
+        title="Pilot;Left",
+        guid=parsed.cameras[0].guid,
+        origin="Virtual Cockpit",
+        category="Cockpit",
+        subcategory="ClosePilot",
+        subcategory_item="ClosePilotVR",
+        initial_zoom=0.375,
+        initial_xyz_m=(0.25, 0.5, -0.1),
+        initial_pbh_deg=(0.0, 0.0, 15.0),
+        properties=dict(parsed.cameras[0].properties),
+        property_order=list(parsed.cameras[0].property_order),
+        property_comments=dict(parsed.cameras[0].property_comments),
+        standalone_lines=list(parsed.cameras[0].standalone_lines),
+    )
+    MSFSCameraCST.serialize_and_save_cameras(parsed, updated_cameras={"Pilot;Left": updated})
+
+    saved = cfg_file.read_text(encoding="utf-8")
+    assert "; camera block note" in saved
+    assert 'Title = "Pilot;Left" ; view title' in saved
+    assert 'SubCategory Title = "ClosePilot"' in saved
+    assert "SubCategory =" not in saved
+    assert 'SubCategoryItem = "ClosePilotVR"' in saved
+    assert "Initial Zoom = 0.375" in saved
+    assert "InitialZoom =" not in saved
+    assert "[EFFECTS]\nwake = fx_wake" in saved

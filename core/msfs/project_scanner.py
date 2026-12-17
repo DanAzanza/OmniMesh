@@ -8,14 +8,33 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import logging
+import math
 from pathlib import Path
 import re
-from typing import Optional
 import xml.etree.ElementTree as ET
 
 from ..exceptions import ImportPipelineError
+from ..io_utils import detect_text_file_format
+from ._cst_common import parse_section_header, read_cfg_file, split_cfg_inline_comment
 
 logger = logging.getLogger(__name__)
+
+_DTD_OR_ENTITY_RE = re.compile(r"<!\s*(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
+_KNOWN_PACKAGE_SUBDIRS = frozenset(
+    {
+        "config",
+        "model",
+        "common",
+        "flt",
+        "panel",
+        "sound",
+        "soundai",
+        "texture",
+        "texture.base",
+        "liveries",
+        "presets",
+    }
+)
 
 
 def _safe_glob(directory: Path, pattern: str, *, recursive: bool = False) -> list[Path]:
@@ -29,6 +48,30 @@ def _safe_glob(directory: Path, pattern: str, *, recursive: bool = False) -> lis
         raise ImportPipelineError(
             f"Failed scanning '{directory}' ({pattern}): {exc}. Verify directory permissions."
         ) from exc
+
+
+def _iter_subdirs(current: Path) -> list[Path]:
+    """Lists immediate subdirectories of ``current``, raising ImportPipelineError on OS errors."""
+    try:
+        return [entry for entry in current.iterdir() if entry.is_dir()]
+    except OSError as exc:
+        raise ImportPipelineError(f"Failed scanning '{current}': {exc}. Verify directory permissions.") from exc
+
+
+def _walk_dirs_bounded(root_dir: Path, max_depth: int = 4) -> list[Path]:
+    """Lists subdirectories under ``root_dir`` up to ``max_depth`` levels deep."""
+    found: list[Path] = []
+    frontier = [root_dir]
+    for _ in range(max_depth):
+        next_frontier: list[Path] = []
+        for current in frontier:
+            children = _iter_subdirs(current)
+            found.extend(children)
+            next_frontier.extend(children)
+        if not next_frontier:
+            break
+        frontier = next_frontier
+    return found
 
 
 @dataclass(frozen=True)
@@ -46,7 +89,7 @@ class MSFSModelTargetInfo:
     """Represents a model target (e.g. 'normal' for exterior or 'interior' for flight deck)."""
 
     target_type: str  # "normal" or "interior"
-    xml_path: Optional[Path]
+    xml_path: Path | None
     lods: list[MSFSLODInfo] = field(default_factory=list)
 
 
@@ -68,14 +111,14 @@ class MSFSProjectManifest:
 
     package_root: Path
     asset_name: str
-    model_cfg_path: Optional[Path]
+    model_cfg_path: Path | None
     models: dict[str, MSFSModelTargetInfo]  # "normal" -> info, "interior" -> info
-    flight_model_cfg_path: Optional[Path]
-    systems_cfg_path: Optional[Path]
-    cameras_cfg_path: Optional[Path]
+    flight_model_cfg_path: Path | None
+    systems_cfg_path: Path | None
+    cameras_cfg_path: Path | None
     variants: dict[str, MSFSModelTargetInfo] = field(default_factory=dict)
     model_options: MSFSModelOptions = field(default_factory=MSFSModelOptions)
-    attached_objects_cfg_path: Optional[Path] = None
+    attached_objects_cfg_path: Path | None = None
 
     @property
     def has_geometry(self) -> bool:
@@ -85,20 +128,17 @@ class MSFSProjectManifest:
         return has_base or has_var
 
     @property
-    def exterior_model(self) -> Optional[MSFSModelTargetInfo]:
+    def exterior_model(self) -> MSFSModelTargetInfo | None:
         """Returns the 'normal' (exterior) model info if present."""
         return self.models.get("normal")
 
     @property
-    def interior_model(self) -> Optional[MSFSModelTargetInfo]:
+    def interior_model(self) -> MSFSModelTargetInfo | None:
         """Returns the 'interior' model info if present."""
         return self.models.get("interior")
 
 
-_DTD_OR_ENTITY_RE = re.compile(r"<!\s*(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
-
-
-def _find_child_ci(directory: Path, target_lower: str) -> Optional[Path]:
+def _find_child_ci(directory: Path, target_lower: str) -> Path | None:
     """Finds a direct child of ``directory`` matching ``target_lower`` case-insensitively."""
     if not directory.is_dir():
         return None
@@ -111,7 +151,7 @@ def _find_child_ci(directory: Path, target_lower: str) -> Optional[Path]:
     return None
 
 
-def _is_within_boundary(candidate: Path, boundary_root: Optional[Path]) -> bool:
+def _is_within_boundary(candidate: Path, boundary_root: Path | None) -> bool:
     """Returns True when ``candidate`` resolves inside ``boundary_root`` (or no boundary is set)."""
     if boundary_root is None:
         return True
@@ -122,25 +162,27 @@ def _is_within_boundary(candidate: Path, boundary_root: Optional[Path]) -> bool:
 
 
 def _has_unsafe_path_syntax(part_clean: str) -> bool:
-    """Rejects null bytes, UNC paths, and drive-letter prefixes in relative path segments."""
-    if "\x00" in part_clean or part_clean.startswith(("\\\\", "//")):
+    """Rejects null bytes, leading root/UNC slashes, and drive-letter prefixes."""
+    if "\x00" in part_clean or part_clean.startswith(("/", "\\")):
         return True
-    if len(part_clean) >= 2 and part_clean[1] == ":" and part_clean[0].isalpha():
-        return True
-    return False
+    return len(part_clean) >= 2 and part_clean[1] == ":" and part_clean[0].isalpha()
+
+
+def _step_segment_ci(current: Path, segment: str) -> Path | None:
+    """Advances one normalized path segment case-insensitively."""
+    if segment == "..":
+        return current.parent
+    if not current.is_dir():
+        return None
+    return _find_child_ci(current, segment.lower())
 
 
 def resolve_path_ci(
     base: Path,
     *parts: str,
-    boundary_root: Optional[Path] = None,
-) -> Optional[Path]:
-    """Resolves a relative path case-insensitively across all operating systems.
-
-    Correctly resolves parent traversal ('..') and current directory ('.') while
-    enforcing optional ``boundary_root`` confinement and blocking absolute/UNC escapes.
-    Returns the actual filesystem Path if found, or None if missing or out of bounds.
-    """
+    boundary_root: Path | None = None,
+) -> Path | None:
+    """Resolves a relative path case-insensitively within an optional boundary root."""
     current = base.resolve()
     resolved_boundary = boundary_root.resolve() if boundary_root is not None else None
     if not _is_within_boundary(current, resolved_boundary):
@@ -156,15 +198,10 @@ def resolve_path_ci(
         for sp in re.split(r"[/\\]+", part_clean):
             if not sp or sp == ".":
                 continue
-            if sp == "..":
-                current = current.parent
-            else:
-                if not current.is_dir():
-                    return None
-                match = _find_child_ci(current, sp.lower())
-                if match is None:
-                    return None
-                current = match
+            nxt = _step_segment_ci(current, sp)
+            if nxt is None:
+                return None
+            current = nxt
             if not _is_within_boundary(current, resolved_boundary):
                 logger.warning("Rejected path escaping package boundary '%s': %r", resolved_boundary, part)
                 return None
@@ -181,138 +218,102 @@ def _safe_parse_xml(xml_str: str) -> ET.Element:
 def sanitize_asset_name(raw_name: str) -> str:
     """Sanitizes a string into a clean, valid Blender identifier without unwanted vendor prefixes."""
     clean = raw_name.strip()
-    # Strip common package prefixes like "MyCompany_" or "asobo-"
     clean = re.sub(r"^(?:mycompany[_\-]|asobo[_\-]|microsoft[_\-])+", "", clean, flags=re.IGNORECASE)
-    # Replace non-alphanumeric chars with underscore
     clean = re.sub(r"[^\w]", "_", clean)
     clean = re.sub(r"_+", "_", clean).strip("_")
     if not clean:
         clean = "Aircraft"
-    # Ensure it starts with a letter or underscore
     if clean[0].isdigit():
         clean = f"Asset_{clean}"
     return clean[:64]
 
 
-def find_package_root(start_path: Path | str) -> Optional[Path]:
-    """Heuristically detects the aircraft package directory given any folder inside or around it.
+def _is_package_root_dir(d: Path) -> bool:
+    """Returns True when ``d`` looks like an MSFS aircraft package root directory."""
+    if d.name.lower() in _KNOWN_PACKAGE_SUBDIRS:
+        return False
+    if resolve_path_ci(d, "common", "model", "model.cfg") or resolve_path_ci(d, "common", "config", "flight_model.cfg"):
+        return True
+    return bool(resolve_path_ci(d, "model", "model.cfg") or resolve_path_ci(d, "config", "flight_model.cfg"))
 
-    Supports:
-    - Package root (e.g. .../MyCompany_Simple_Aircraft)
-    - Subdirectories (common, model, config, liveries, presets)
-    - Parent directories (e.g. Airplanes/ which contains package directories)
-    """
+
+def _score_package_candidate(candidate: Path) -> tuple[int, int, int]:
+    """Ranks package root candidates, preferring full airplanes with `common/`."""
+    part_penalty = 1 if "airplaneparts" in [p.lower() for p in candidate.parts] else 0
+    has_common = 0 if resolve_path_ci(candidate, "common", "model", "model.cfg") else 1
+    return (part_penalty, has_common, len(candidate.parts))
+
+
+def find_package_root(start_path: Path | str) -> Path | None:
+    """Heuristically detects the aircraft package directory around ``start_path``."""
     path = Path(start_path).resolve()
     if not path.exists():
         return None
     if not path.is_dir():
         path = path.parent
 
-    known_subdirs = {
-        "config",
-        "model",
-        "common",
-        "flt",
-        "panel",
-        "sound",
-        "soundai",
-        "texture",
-        "texture.base",
-        "liveries",
-        "presets",
-    }
-
-    def is_package_root(d: Path) -> bool:
-        if d.name.lower() in known_subdirs:
-            return False
-        # Check common/ subdirectory (typical in MSFS 2024 SDK)
-        if resolve_path_ci(d, "common", "model", "model.cfg") or resolve_path_ci(
-            d, "common", "config", "flight_model.cfg"
-        ):
-            return True
-        # Check if direct child has model or config
-        if resolve_path_ci(d, "model", "model.cfg") or resolve_path_ci(d, "config", "flight_model.cfg"):
-            return True
-        return False
-
-    # 1. Walk up parents up to 4 levels if we might be in a package subfolder
     curr = path
     for _ in range(4):
-        if is_package_root(curr):
+        if _is_package_root_dir(curr):
             return curr
         if curr.parent == curr:
             break
         curr = curr.parent
 
-    # 2. Check current directory
-    if is_package_root(path):
-        return path
-
-    # 3. Check child directories recursively up to 4 levels down (e.g. PackageSources/SimObjects/Airplanes/<Asset>)
-    candidates = [
-        candidate
-        for candidate in _safe_glob(path, "*", recursive=True)
-        if candidate.is_dir() and is_package_root(candidate)
-    ]
+    candidates = [c for c in _walk_dirs_bounded(path, max_depth=4) if _is_package_root_dir(c)]
     if candidates:
-        # Score candidates: prefer complete airplane packages over sub-parts (AirplaneParts)
-        def _score_candidate(c: Path) -> tuple[int, int, int]:
-            # Negative priority for AirplaneParts, positive for Airplanes or common/
-            part_penalty = 1 if "airplaneparts" in [p.lower() for p in c.parts] else 0
-            has_common = 0 if resolve_path_ci(c, "common", "model", "model.cfg") else 1
-            return (part_penalty, has_common, len(c.parts))
-
-        candidates.sort(key=_score_candidate)
+        candidates.sort(key=_score_package_candidate)
         return candidates[0]
 
-    # 4. Fallback: if direct model.cfg or flight_model.cfg in path
     if (path / "model.cfg").is_file() or (path / "flight_model.cfg").is_file():
         return path
-
     return path if path.is_dir() else None
+
+
+def _extract_ini_section_entries(lines: list[str], target_lower: str) -> tuple[bool, list[tuple[str, str]]]:
+    """Collects lowercased key/value pairs belonging to ``target_lower`` from INI lines."""
+    found = False
+    current_section = ""
+    entries: list[tuple[str, str]] = []
+    for raw_line in lines:
+        sec_hdr = parse_section_header(raw_line)
+        if sec_hdr is not None:
+            current_section = sec_hdr.lower()
+            if current_section == target_lower:
+                found = True
+            continue
+        code, _cmt = split_cfg_inline_comment(raw_line)
+        if current_section == target_lower and "=" in code:
+            key_raw, val_raw = code.split("=", 1)
+            entries.append((key_raw.strip().lower(), val_raw.strip()))
+    return found, entries
+
+
+def _read_ini_section(cfg_path: Path, target_section: str) -> tuple[bool, list[tuple[str, str]]]:
+    """Reads lowercased key/value pairs from ``target_section`` tolerantly."""
+    if not cfg_path.is_file():
+        return False, []
+
+    target_lower = target_section.strip().lower()
+    try:
+        lines, _enc, _bom, _nl = read_cfg_file(cfg_path)
+        return _extract_ini_section_entries(lines, target_lower)
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        logger.warning("Error reading [%s] from '%s': %s", target_section, cfg_path, exc)
+        return False, []
+
+
+def _parse_ini_bool(val: str) -> bool:
+    return val.strip().lower() in ("true", "1", "yes")
 
 
 def parse_model_options(model_cfg_path: Path) -> MSFSModelOptions:
     """Parses [model.options] section in model.cfg if present."""
-    if not model_cfg_path.is_file():
-        return MSFSModelOptions(has_explicit_section=False)
-
-    options_dict: dict[str, bool] = {}
-    current_section = ""
-    has_section = False
-
-    def _to_bool(val: str, default: bool) -> bool:
-        v = val.strip().lower()
-        if v in ("true", "1", "yes"):
-            return True
-        if v in ("false", "0", "no"):
-            return False
-        return default
-
-    try:
-        with open(model_cfg_path, "r", encoding="utf-8-sig", errors="replace") as f:
-            for line in f:
-                line_str = line.strip()
-                if not line_str or line_str.startswith(";"):
-                    continue
-                if ";" in line_str:
-                    line_str = line_str.split(";", 1)[0].strip()
-
-                if line_str.startswith("[") and line_str.endswith("]"):
-                    current_section = line_str[1:-1].strip().lower()
-                    if current_section == "model.options":
-                        has_section = True
-                    continue
-
-                if current_section == "model.options" and "=" in line_str:
-                    key, val = line_str.split("=", 1)
-                    options_dict[key.strip().lower()] = _to_bool(val, False)
-    except (OSError, UnicodeDecodeError, ValueError) as exc:
-        logger.warning("Error reading [model.options] from '%s': %s", model_cfg_path, exc)
-
+    has_section, entries = _read_ini_section(model_cfg_path, "model.options")
     if not has_section:
         return MSFSModelOptions(has_explicit_section=False, is_msfs_2024=False)
 
+    options_dict = {key: _parse_ini_bool(val) for key, val in entries}
     return MSFSModelOptions(
         with_exterior_show_interior=options_dict.get("withexterior_showinterior", True),
         with_exterior_show_interior_hide_first_lod=options_dict.get("withexterior_showinterior_hidefirstlod", False),
@@ -324,45 +325,19 @@ def parse_model_options(model_cfg_path: Path) -> MSFSModelOptions:
 
 
 def parse_model_cfg(model_cfg_path: Path) -> dict[str, str]:
-    """Parses [models] section in model.cfg to extract XML references (normal, interior).
-
-    Returns a mapping such as: {"normal": "SimpleAircraft.xml", "interior": "SimpleAircraft_interior.xml"}
-    """
-    if not model_cfg_path.is_file():
-        return {}
+    """Parses [models] section in model.cfg to extract XML references (normal, interior)."""
+    _found, entries = _read_ini_section(model_cfg_path, "models")
     result: dict[str, str] = {}
-    current_section = ""
-
-    try:
-        with open(model_cfg_path, "r", encoding="utf-8-sig", errors="replace") as f:
-            for line in f:
-                line_str = line.strip()
-                if not line_str or line_str.startswith(";"):
-                    continue
-                # Strip inline comments
-                if ";" in line_str:
-                    line_str = line_str.split(";", 1)[0].strip()
-
-                if line_str.startswith("[") and line_str.endswith("]"):
-                    current_section = line_str[1:-1].strip().lower()
-                    continue
-
-                if current_section == "models" and "=" in line_str:
-                    key, val = line_str.split("=", 1)
-                    key = key.strip().lower()
-                    val = val.strip().strip("\"'")
-                    if key == "exterior":
-                        key = "normal"
-                    if key and val:
-                        result[key] = val
-    except (OSError, UnicodeDecodeError, ValueError) as exc:
-        logger.warning("Error reading model.cfg '%s': %s", model_cfg_path, exc)
-
+    for key_raw, val_raw in entries:
+        key = "normal" if key_raw == "exterior" else key_raw
+        val = val_raw.strip("\"'")
+        if key and val:
+            result[key] = val
     return result
 
 
-def _resolve_bounded_child(base_dir: Path, rel_path: str, boundary_root: Optional[Path]) -> Optional[Path]:
-    """Resolves ``rel_path`` relative to ``base_dir`` (with CI match fallback) inside ``boundary_root``."""
+def _resolve_bounded_child(base_dir: Path, rel_path: str, boundary_root: Path | None) -> Path | None:
+    """Resolves ``rel_path`` relative to ``base_dir`` (with CI fallback) inside ``boundary_root``."""
     cleaned = rel_path.strip()
     if not cleaned or _has_unsafe_path_syntax(cleaned):
         return None
@@ -376,8 +351,54 @@ def _resolve_bounded_child(base_dir: Path, rel_path: str, boundary_root: Optiona
     return candidate
 
 
-def parse_model_xml(xml_path: Path, *, boundary_root: Optional[Path] = None) -> list[MSFSLODInfo]:
-    """Parses ModelInfo XML file and extracts <LODS> entries with minSize and glTF file paths."""
+def _local_xml_tag(tag: str) -> str:
+    """Strips an optional XML namespace prefix and lowercases the tag name."""
+    return tag.rsplit("}", 1)[-1].lower()
+
+
+def _parse_lod_element(
+    child: ET.Element,
+    index: int,
+    xml_dir: Path,
+    eff_boundary: Path,
+) -> MSFSLODInfo | None:
+    """Parses one `<LOD>` element into MSFSLODInfo, enforcing finite minSize and path confinement."""
+    attrib_lower = {k.lower(): v for k, v in child.attrib.items()}
+    raw_min = attrib_lower.get("minsize", "0")
+    try:
+        min_size = float(raw_min)
+        if not math.isfinite(min_size) or min_size < 0.0:
+            min_size = 0.0
+    except ValueError:
+        min_size = 0.0
+
+    model_file = attrib_lower.get("modelfile", "").strip()
+    if not model_file:
+        return None
+    target_path = _resolve_bounded_child(xml_dir, model_file, eff_boundary)
+    if target_path is None:
+        return None
+    return MSFSLODInfo(index=index, min_size=min_size, gltf_path=target_path, exists=target_path.is_file())
+
+
+def _collect_lods_from_xml(xml_str: str, xml_dir: Path, eff_boundary: Path) -> list[MSFSLODInfo]:
+    """Extracts `<LOD>` entries from a parsed ModelInfo XML string."""
+    root = _safe_parse_xml(xml_str)
+    lods_elem = next((elem for elem in root.iter() if _local_xml_tag(elem.tag) == "lods"), None)
+    if lods_elem is None:
+        return []
+    lods: list[MSFSLODInfo] = []
+    for child in lods_elem:
+        if _local_xml_tag(child.tag) != "lod":
+            continue
+        lod_item = _parse_lod_element(child, len(lods), xml_dir, eff_boundary)
+        if lod_item is not None:
+            lods.append(lod_item)
+    return lods
+
+
+def parse_model_xml(xml_path: Path, *, boundary_root: Path | None = None) -> list[MSFSLODInfo]:
+    """Parses ModelInfo XML file and extracts <LODS> entries sorted by descending minSize."""
     if not xml_path.is_file():
         return []
 
@@ -386,51 +407,18 @@ def parse_model_xml(xml_path: Path, *, boundary_root: Optional[Path] = None) -> 
     eff_boundary = boundary_root if boundary_root is not None else xml_dir.parent
 
     try:
-        raw_bytes = xml_path.read_bytes()
-        if raw_bytes.startswith(b"\xef\xbb\xbf"):
-            raw_bytes = raw_bytes[3:]
-        try:
-            xml_str = raw_bytes.decode("utf-8")
-        except UnicodeDecodeError:
-            xml_str = raw_bytes.decode("cp1252", errors="replace")
-        root = _safe_parse_xml(xml_str)
-
-        lods_elem = next((elem for elem in root.iter() if elem.tag.lower() == "lods"), None)
-        if lods_elem is not None:
-            for child in lods_elem:
-                if child.tag.lower() != "lod":
-                    continue
-                raw_min = child.attrib.get("minSize") or child.attrib.get("minsize") or "0"
-                try:
-                    min_size = float(raw_min)
-                except ValueError:
-                    min_size = 0.0
-
-                model_file = (
-                    child.attrib.get("ModelFile")
-                    or child.attrib.get("modelfile")
-                    or child.attrib.get("modelFile")
-                    or ""
-                )
-                target_path = _resolve_bounded_child(xml_dir, model_file, eff_boundary) if model_file else None
-                if target_path is not None:
-                    lods.append(
-                        MSFSLODInfo(
-                            index=len(lods),
-                            min_size=min_size,
-                            gltf_path=target_path,
-                            exists=target_path.is_file(),
-                        )
-                    )
-
-    except (ET.ParseError, OSError, ValueError) as exc:
+        encoding, _bom, _nl = detect_text_file_format(xml_path)
+        xml_str = xml_path.read_text(encoding=encoding, errors="replace")
+        if xml_str.startswith("\ufeff"):
+            xml_str = xml_str[1:]
+        lods = _collect_lods_from_xml(xml_str, xml_dir, eff_boundary)
+    except (ET.ParseError, OSError, UnicodeDecodeError, ValueError) as exc:
         logger.warning("Failed parsing ModelInfo XML '%s': %s", xml_path, exc)
 
-    # Sort descending by min_size to guarantee highest LOD first, then re-index 0..N
     lods.sort(key=lambda item: item.min_size, reverse=True)
     return [
-        MSFSLODInfo(index=i, min_size=lod_item.min_size, gltf_path=lod_item.gltf_path, exists=lod_item.exists)
-        for i, lod_item in enumerate(lods)
+        MSFSLODInfo(index=i, min_size=item.min_size, gltf_path=item.gltf_path, exists=item.exists)
+        for i, item in enumerate(lods)
     ]
 
 
@@ -438,7 +426,7 @@ class MSFSProjectScanner:
     """High-level scanner that resolves an MSFS aircraft package and yields a typed project manifest."""
 
     @classmethod
-    def _discover_model_cfg(cls, root: Path) -> Optional[Path]:
+    def _discover_model_cfg(cls, root: Path) -> Path | None:
         """Finds the primary model.cfg within ``root``."""
         cfg = (
             resolve_path_ci(root, "common", "model", "model.cfg", boundary_root=root)
@@ -456,7 +444,7 @@ class MSFSProjectScanner:
     def _scan_base_models(
         cls,
         root: Path,
-        model_cfg_path: Optional[Path],
+        model_cfg_path: Path | None,
     ) -> tuple[dict[str, MSFSModelTargetInfo], MSFSModelOptions]:
         """Loads primary model targets and [model.options] from ``model.cfg`` or fallback XMLs."""
         models_dict: dict[str, MSFSModelTargetInfo] = {}
@@ -481,6 +469,8 @@ class MSFSProjectScanner:
             if not sdir.is_dir():
                 continue
             for xf in _safe_glob(sdir, "*.xml"):
+                if not _is_within_boundary(xf, root):
+                    continue
                 lods = parse_model_xml(xf, boundary_root=root)
                 if lods:
                     models_dict["normal"] = MSFSModelTargetInfo(target_type="normal", xml_path=xf, lods=lods)
@@ -488,14 +478,8 @@ class MSFSProjectScanner:
         return models_dict, model_options
 
     @classmethod
-    def _scan_variant_models(
-        cls,
-        root: Path,
-        model_cfg_path: Optional[Path],
-        models_dict: dict[str, MSFSModelTargetInfo],
-    ) -> dict[str, MSFSModelTargetInfo]:
-        """Discovers sibling ``model.<variant>`` directories and classifies base vs variant targets."""
-        variants_dict: dict[str, MSFSModelTargetInfo] = {}
+    def _collect_variant_dirs(cls, root: Path, model_cfg_path: Path | None) -> list[Path]:
+        """Discovers distinct `model.<variant>` subdirectories within ``root``."""
         search_roots = [root]
         common_dir = resolve_path_ci(root, "common", boundary_root=root)
         if common_dir and common_dir.is_dir():
@@ -508,21 +492,31 @@ class MSFSProjectScanner:
         variant_dirs: list[Path] = []
         for sroot in search_roots:
             for entry in _safe_glob(sroot, "*"):
-                if entry.is_dir() and entry.name.lower().startswith("model."):
-                    v_name = entry.name.split(".", 1)[1].strip()
-                    if v_name and entry not in variant_dirs:
-                        variant_dirs.append(entry)
+                if not (entry.is_dir() and entry.name.lower().startswith("model.")):
+                    continue
+                if not _is_within_boundary(entry, root):
+                    continue
+                if entry.name.split(".", 1)[1].strip() and entry not in variant_dirs:
+                    variant_dirs.append(entry)
+        return variant_dirs
 
-        for vdir in variant_dirs:
+    @classmethod
+    def _scan_variant_models(
+        cls,
+        root: Path,
+        model_cfg_path: Path | None,
+        models_dict: dict[str, MSFSModelTargetInfo],
+    ) -> dict[str, MSFSModelTargetInfo]:
+        """Discovers sibling ``model.<variant>`` directories and classifies base vs variant targets."""
+        variants_dict: dict[str, MSFSModelTargetInfo] = {}
+        for vdir in cls._collect_variant_dirs(root, model_cfg_path):
             variant_key = vdir.name.split(".", 1)[1].strip().lower()
-            v_cfg = resolve_path_ci(vdir, "model.cfg", boundary_root=root) or (vdir / "model.cfg")
-            if not v_cfg.is_file():
+            v_cfg = resolve_path_ci(vdir, "model.cfg", boundary_root=root)
+            if v_cfg is None or not v_cfg.is_file():
                 continue
             v_targets = parse_model_cfg(v_cfg)
             v_xml_rel = v_targets.get("normal") or v_targets.get("exterior") or v_targets.get("interior")
-            if not v_xml_rel:
-                continue
-            v_xml_path = _resolve_bounded_child(vdir, v_xml_rel, root)
+            v_xml_path = _resolve_bounded_child(vdir, v_xml_rel, root) if v_xml_rel else None
             if v_xml_path is None:
                 continue
             v_lods = parse_model_xml(v_xml_path, boundary_root=root) if v_xml_path.is_file() else []
@@ -530,19 +524,15 @@ class MSFSProjectScanner:
             if variant_key in ("interior", "cockpit") or (
                 "interior" in v_targets and "normal" not in v_targets and "exterior" not in v_targets
             ):
-                models_dict["interior"] = MSFSModelTargetInfo(
-                    target_type="interior", xml_path=xml_if_exists, lods=v_lods
-                )
+                models_dict["interior"] = MSFSModelTargetInfo("interior", xml_if_exists, v_lods)
             elif variant_key in ("exterior", "normal", "base") and "normal" not in models_dict:
-                models_dict["normal"] = MSFSModelTargetInfo(target_type="normal", xml_path=xml_if_exists, lods=v_lods)
+                models_dict["normal"] = MSFSModelTargetInfo("normal", xml_if_exists, v_lods)
             else:
-                variants_dict[variant_key] = MSFSModelTargetInfo(
-                    target_type="variant", xml_path=xml_if_exists, lods=v_lods
-                )
+                variants_dict[variant_key] = MSFSModelTargetInfo("variant", xml_if_exists, v_lods)
         return variants_dict
 
     @classmethod
-    def _discover_attached_objects_cfg(cls, root: Path) -> Optional[Path]:
+    def _discover_attached_objects_cfg(cls, root: Path) -> Path | None:
         """Finds MSFS 2024 ``attached_objects.cfg`` or ``attachment.cfg`` within ``root``."""
         direct = (
             resolve_path_ci(root, "common", "config", "attached_objects.cfg", boundary_root=root)
@@ -552,10 +542,15 @@ class MSFSProjectScanner:
         if direct is not None:
             return direct
         att_root = resolve_path_ci(root, "attachments", boundary_root=root)
-        if att_root and att_root.is_dir():
-            for cand in _safe_glob(att_root, "*.cfg", recursive=True):
-                if cand.name.lower() in ("attached_objects.cfg", "attachment.cfg") and cand.is_file():
-                    return cand
+        if not (att_root and att_root.is_dir()):
+            return None
+        for cand in _safe_glob(att_root, "*.cfg", recursive=True):
+            if (
+                cand.name.lower() in ("attached_objects.cfg", "attachment.cfg")
+                and cand.is_file()
+                and _is_within_boundary(cand, root)
+            ):
+                return cand
         return None
 
     @classmethod
@@ -586,7 +581,6 @@ class MSFSProjectScanner:
             or resolve_path_ci(root, "config", "cameras.cfg", boundary_root=root)
             or resolve_path_ci(root, "cameras.cfg", boundary_root=root)
         )
-        attached_objects_cfg = cls._discover_attached_objects_cfg(root)
 
         return MSFSProjectManifest(
             package_root=root,
@@ -598,5 +592,5 @@ class MSFSProjectScanner:
             cameras_cfg_path=cameras_cfg,
             variants=variants_dict,
             model_options=model_options,
-            attached_objects_cfg_path=attached_objects_cfg,
+            attached_objects_cfg_path=cls._discover_attached_objects_cfg(root),
         )

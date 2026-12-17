@@ -249,3 +249,40 @@ def test_scanner_blocks_path_traversal_and_dtd_xml(tmp_path: Path):
     )
     assert parse_model_xml(dtd_xml, boundary_root=pkg) == []
     assert resolve_path_ci(pkg, "..", "secret.gltf", boundary_root=pkg) is None
+    assert resolve_path_ci(pkg, "/etc/passwd", boundary_root=pkg) is None
+    assert resolve_path_ci(pkg, "\\Windows\\win.cfg", boundary_root=pkg) is None
+
+
+def test_scanner_namespaces_nan_utf16_and_bounded_depth(tmp_path: Path):
+    """Verify XML namespaces, NaN minSize guard, UTF-16 LE BOM files, and depth-4 scan bound."""
+    from core.msfs.project_scanner import find_package_root, parse_model_options
+
+    pkg = tmp_path / "l1" / "l2" / "l3" / "MyCompany_DeepBird"
+    model_dir = pkg / "model"
+    model_dir.mkdir(parents=True)
+    (model_dir / "Plane_LOD0.gltf").write_text("{}", encoding="utf-8")
+
+    cfg_text = "[models]\nnormal = Deep.xml\n[model.options]\nwithInterior_ForceFirstLOD = true\n"
+    (model_dir / "model.cfg").write_bytes(b"\xff\xfe" + cfg_text.encode("utf-16-le"))
+
+    xml_text = (
+        '<?xml version="1.0" encoding="utf-16"?>'
+        '<ModelInfo xmlns="urn:msfs:model">'
+        "<LODS>"
+        '<LOD minSize="nan" ModelFile="Plane_LOD0.gltf"/>'
+        "</LODS></ModelInfo>"
+    )
+    (model_dir / "Deep.xml").write_bytes(b"\xff\xfe" + xml_text.encode("utf-16-le"))
+
+    assert parse_model_cfg(model_dir / "model.cfg") == {"normal": "Deep.xml"}
+    assert parse_model_options(model_dir / "model.cfg").with_interior_force_first_lod is True
+    lods = parse_model_xml(model_dir / "Deep.xml", boundary_root=pkg)
+    assert len(lods) == 1 and lods[0].min_size == 0.0 and lods[0].exists is True
+
+    # Depth 4 from tmp_path finds DeepBird
+    assert find_package_root(tmp_path) == pkg.resolve()
+    # Depth 5+ should NOT scan indefinitely deep
+    too_deep = tmp_path / "a" / "b" / "c" / "d" / "e" / "TooDeepPkg"
+    (too_deep / "model").mkdir(parents=True)
+    (too_deep / "model" / "model.cfg").write_text("[models]\n", encoding="utf-8")
+    assert find_package_root(tmp_path / "a") != too_deep.resolve()

@@ -129,3 +129,50 @@ def test_merge_lods_file_raises_export_error_on_write_failure(tmp_path: Path, mo
     monkeypatch.setattr(merger_mod, "atomic_write_bytes", _boom)
     with pytest.raises(ExportPipelineError):
         ModelXMLMerger.merge_lods_file(target, [{"min_size": 10.0, "model_file": "A.gltf"}])
+
+
+def test_merge_lods_ignores_comments_cdata_validates_inputs_and_preserves_utf16(tmp_path: Path, monkeypatch):
+    import pytest
+    from core.exceptions import ExportPipelineError
+
+    commented_xml = (
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<!-- <ModelInfo><LODS><LOD minSize="99" ModelFile="Ghost.gltf"/></LODS></ModelInfo> -->\n'
+        '<ModelInfo version="1.1">\n'
+        '    <CompileBehaviors><![CDATA[<LODS><LOD minSize="88" ModelFile="Fake.gltf"/></LODS>]]></CompileBehaviors>\n'
+        "    <LODS>\n"
+        '        <LOD minSize="50" ModelFile="Real_LOD0.gltf"/>\n'
+        "    </LODS>\n"
+        "</ModelInfo>\n"
+    )
+    merged = ModelXMLMerger.merge_lods_into_xml_content(
+        commented_xml, [{"min_size": 40.0, "filename": "Shipped_LOD0.gltf"}]
+    )
+    assert 'ModelFile="Ghost.gltf"' in merged  # comment kept intact
+    assert 'ModelFile="Fake.gltf"' in merged  # CDATA kept intact
+    assert 'ModelFile="Shipped_LOD0.gltf"' in merged
+    assert 'ModelFile="Real_LOD0.gltf"' not in merged
+
+    for bad_tier in (
+        [{"min_size": float("nan"), "model_file": "A.gltf"}],
+        [{"min_size": -1.0, "model_file": "A.gltf"}],
+        [{"min_size": 10.0, "model_file": ""}],
+    ):
+        with pytest.raises(ValueError):
+            ModelXMLMerger.format_lods_block(bad_tier)
+
+    # UTF-16 LE BOM roundtrip
+    utf16_target = tmp_path / "model_utf16.xml"
+    utf16_target.write_bytes(b"\xff\xfe" + "<ModelInfo><LODS/></ModelInfo>".encode("utf-16-le"))
+    assert ModelXMLMerger.merge_lods_file(utf16_target, [{"min_size": 12.0, "model_file": "U16.gltf"}])
+    raw_bytes = utf16_target.read_bytes()
+    assert raw_bytes.startswith(b"\xff\xfe")
+    assert 'ModelFile="U16.gltf"' in raw_bytes[2:].decode("utf-16-le")
+
+    # Unreadable existing XML fails closed rather than wiping content
+    def _deny_read(*_args, **_kwargs):
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(Path, "read_text", _deny_read)
+    with pytest.raises(ExportPipelineError):
+        ModelXMLMerger.merge_lods_file(utf16_target, [{"min_size": 12.0, "model_file": "U16.gltf"}])
