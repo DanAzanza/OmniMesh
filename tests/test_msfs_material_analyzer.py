@@ -66,7 +66,7 @@ def test_classify_edge_cases_string_enums_and_heuristics():
     assert none_prof.kind == MSFSMaterialKind.STANDARD
     assert MSFSMaterialAnalyzer.analyze_mesh_object(None) == []
     empty_obj = type("Obj", (), {"type": "EMPTY", "material_slots": []})()
-    assert MSFSMaterialAnalyzer.analyze_mesh_object(empty_obj) == []
+    assert MSFSMaterialAnalyzer.analyze_mesh_object(empty_obj) == []  # type: ignore[arg-type]
     no_mat_mesh = MockMeshObject("BareMesh", [])
     assert MSFSMaterialAnalyzer.analyze_mesh_object(no_mat_mesh)[0].material_name == "Default"
 
@@ -128,3 +128,33 @@ def test_classify_edge_cases_string_enums_and_heuristics():
     coll = MSFSMaterialAnalyzer.classify_material(MockMaterial("Hull_Collision"))
     assert coll.kind == MSFSMaterialKind.INVISIBLE and coll.should_cull_distant_lods is False
     assert MSFSMaterialAnalyzer.classify_material(MockMaterial("Wing_Frost_Layer")).kind == MSFSMaterialKind.WEATHER
+
+    # Reject string "false"/"0" on OmniMesh boolean/int flags while honoring True and 1
+    assert (
+        MSFSMaterialAnalyzer.classify_material(MockMaterial("F1", {"_omnimesh_decal": "false"})).kind
+        == MSFSMaterialKind.STANDARD
+    )
+    assert (
+        MSFSMaterialAnalyzer.classify_material(MockMaterial("F2", {"_omnimesh_translucent": "0"})).kind
+        == MSFSMaterialKind.STANDARD
+    )
+    assert (
+        MSFSMaterialAnalyzer.classify_material(MockMaterial("F3", {"_omnimesh_invisible": "false"})).kind
+        == MSFSMaterialKind.STANDARD
+    )
+    assert (
+        MSFSMaterialAnalyzer.classify_material(MockMaterial("T1", {"_omnimesh_decal": 1})).kind
+        == MSFSMaterialKind.DECAL
+    )
+    assert (
+        MSFSMaterialAnalyzer.classify_material(MockMaterial("T2", {"_omnimesh_translucent": 1})).kind
+        == MSFSMaterialKind.WINDSHIELD
+    )
+    assert (
+        MSFSMaterialAnalyzer.classify_material(MockMaterial("T3", {"_omnimesh_invisible": 1})).kind
+        == MSFSMaterialKind.INVISIBLE
+    )
+    assert (
+        MSFSMaterialAnalyzer.classify_material(MockMaterial("T4", {"_omnimesh_invisible": True})).kind
+        == MSFSMaterialKind.INVISIBLE
+    )

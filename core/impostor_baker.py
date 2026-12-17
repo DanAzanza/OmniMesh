@@ -70,6 +70,7 @@ class _CyclesDeviceProto(Protocol):
 class _CyclesPrefsProto(Protocol):
     compute_device_type: str
     devices: Sequence[_CyclesDeviceProto] | None
+
     def get_device_types(self, context: bpy.types.Context | None) -> Sequence[tuple[str, str, str]]: ...
     def get_devices(self) -> object: ...
 
@@ -313,9 +314,7 @@ class ImpostorAtlasBaker:
         """Executes animation rendering for a single unlit pass and returns loaded frame tiles."""
         if blend_data is None:
             raise DependencyInjectionError("blend_data must not be None.")
-        saved_materials = apply_override_materials(
-            mesh_objs, harness_layer, target_engine, radius, dist, blend_data
-        )
+        saved_materials = apply_override_materials(mesh_objs, harness_layer, target_engine, radius, dist, blend_data)
         tiles: dict[tuple[int, int], np.ndarray] = {}
         try:
             chan_prefix = os.path.join(temp_dir, f"{chan_name}_")
@@ -361,8 +360,17 @@ class ImpostorAtlasBaker:
             raise DependencyInjectionError("blend_data must not be None.")
         return {
             chan_name: cls._render_single_octahedral_pass(
-                bake_scene, mesh_objs, chan_name, harness_layer, grid_size,
-                radius, dist, target_engine, temp_dir, context, blend_data,
+                bake_scene,
+                mesh_objs,
+                chan_name,
+                harness_layer,
+                grid_size,
+                radius,
+                dist,
+                target_engine,
+                temp_dir,
+                context,
+                blend_data,
             )
             for chan_name, harness_layer in passes
         }
@@ -395,9 +403,7 @@ class ImpostorAtlasBaker:
             opacity_mask = base_tile[:, :, 3] > 2
 
             norm_depth = (
-                np.dstack([norm_tile[:, :, :3], depth_tile[:, :, 0]])
-                if depth_tile is not None
-                else norm_tile.copy()
+                np.dstack([norm_tile[:, :, :3], depth_tile[:, :, 0]]) if depth_tile is not None else norm_tile.copy()
             )
             norm_depth[~opacity_mask, :3] = (128, 128, 255)
             norm_depth[~opacity_mask, 3] = 255
@@ -559,15 +565,25 @@ class ImpostorAtlasBaker:
             passes = [("BaseColor", "BASE_COLOR"), ("Normal", "NORMAL"), ("Depth", "DEPTH"), ("ORM", "ORM")]
             with tempfile.TemporaryDirectory() as temp_dir:
                 raw_tiles = cls._render_octahedral_passes(
-                    bake_scene, mesh_objs, passes, grid_size, radius, radius * 2.5,
-                    target_engine, temp_dir, context, blend_data=blend_data,
+                    bake_scene,
+                    mesh_objs,
+                    passes,
+                    grid_size,
+                    radius,
+                    radius * 2.5,
+                    target_engine,
+                    temp_dir,
+                    context,
+                    blend_data=blend_data,
                 )
 
         composed_tiles = cls._compose_octahedral_tiles(raw_tiles, grid_size, target_engine, dilation_iterations)
         results = cls._write_octahedral_atlases(composed_tiles, base_name, output_dir, grid_size, tile_res)
 
         if target_engine.upper() in {"UE5", "ALL"}:
-            results["UE5_Guide"] = cls._export_ue5_impostor_guide(base_name, output_dir, grid_size, radius, center, mode)
+            results["UE5_Guide"] = cls._export_ue5_impostor_guide(
+                base_name, output_dir, grid_size, radius, center, mode
+            )
         results["sphere_radius"] = str(radius)
         results["sphere_center"] = f"{center.x:.4f},{center.y:.4f},{center.z:.4f}"
         return results
@@ -610,16 +626,25 @@ class ImpostorAtlasBaker:
         norm_grid = normalize_impostor_grid_size(grid_size)
         if mode in {"OCTAHEDRAL_HEMI", "OCTAHEDRAL_SPHERE"}:
             return cls.bake_octahedral_animation_atlas(
-                mesh_objs=mesh_objs, base_name=base_name, output_dir=output_dir, mode=mode,
-                atlas_resolution=atlas_resolution, target_engine=target_engine,
-                dilation_iterations=dilation_iterations, grid_size=norm_grid, context=context, blend_data=blend_data,
+                mesh_objs=mesh_objs,
+                base_name=base_name,
+                output_dir=output_dir,
+                mode=mode,
+                atlas_resolution=atlas_resolution,
+                target_engine=target_engine,
+                dilation_iterations=dilation_iterations,
+                grid_size=norm_grid,
+                context=context,
+                blend_data=blend_data,
             )
 
         from .impostor import resolve_impostor_export_dir
 
         output_dir = resolve_impostor_export_dir(output_dir, blend_data=blend_data)
         bdata_objs = blend_data.objects
-        target_impostor = impostor_obj or (bdata_objs.get(f"{base_name}_LOD_Impostor") if bdata_objs is not None else None)
+        target_impostor = impostor_obj or (
+            bdata_objs.get(f"{base_name}_LOD_Impostor") if bdata_objs is not None else None
+        )
         if not target_impostor:
             logger.warning("No target impostor object found for baking '%s'", base_name)
             return {}
@@ -631,19 +656,33 @@ class ImpostorAtlasBaker:
             from .impostor_ortho_baker import bake_ortho_quads_atlas
 
             return bake_ortho_quads_atlas(
-                mesh_objs=mesh_objs, target_impostor=target_impostor, base_name=base_name, output_dir=output_dir,
-                res=max(256, int(atlas_resolution)), max_span=max_span, target_engine=target_engine,
-                dilation_iterations=dilation_iterations, configure_cycles_fn=cls.configure_cycles_compute_device,
+                mesh_objs=mesh_objs,
+                target_impostor=target_impostor,
+                base_name=base_name,
+                output_dir=output_dir,
+                res=max(256, int(atlas_resolution)),
+                max_span=max_span,
+                target_engine=target_engine,
+                dilation_iterations=dilation_iterations,
+                configure_cycles_fn=cls.configure_cycles_compute_device,
                 set_view_transform_fn=_set_bake_view_transform,
                 render_still_fn=lambda sc, ctx: _render_bake_scene(sc, ctx, animation=False),
-                context=context, blend_data=blend_data,
+                context=context,
+                blend_data=blend_data,
             )
 
         return bake_selected_to_active_impostor(
-            mesh_objs=mesh_objs, target_impostor=target_impostor, base_name=base_name, output_dir=output_dir,
-            atlas_resolution=atlas_resolution, max_span=max_span,
-            configure_cycles_fn=cls.configure_cycles_compute_device, set_render_engine_fn=_set_render_engine,
-            context=context, blend_data=blend_data, bpy_mod=bpy,
+            mesh_objs=mesh_objs,
+            target_impostor=target_impostor,
+            base_name=base_name,
+            output_dir=output_dir,
+            atlas_resolution=atlas_resolution,
+            max_span=max_span,
+            configure_cycles_fn=cls.configure_cycles_compute_device,
+            set_render_engine_fn=_set_render_engine,
+            context=context,
+            blend_data=blend_data,
+            bpy_mod=bpy,
         )
 
 

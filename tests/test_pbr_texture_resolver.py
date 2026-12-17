@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -395,7 +395,6 @@ def test_operator_import_pbr_set_invoke_opens_fileselect():
 
 
 def test_resolver_di_socket_priority_and_anti_false_positive_tokens():
-    from typing import Any, cast
     from core.exceptions import DependencyInjectionError
 
     with pytest.raises(DependencyInjectionError):
@@ -405,19 +404,19 @@ def test_resolver_di_socket_priority_and_anti_false_positive_tokens():
     norm_node = MockNode("N", "NORMAL_MAP")
     sep_node = MockNode("S", "SEPARATE_COLOR")
     tex_norm = MockNode("TexN", "TEX_IMAGE")
-    tex_norm.outputs = [
+    cast(Any, tex_norm).outputs = [
         SimpleNamespace(links=[SimpleNamespace(to_node=norm_node, to_socket=SimpleNamespace(name="Color"))])
     ]
     assert PBRTextureResolver.deduce_texture_type_from_sockets(tex_norm) == "NORMAL"  # type: ignore[arg-type]
 
     tex_sep = MockNode("TexS", "TEX_IMAGE")
-    tex_sep.outputs = [
+    cast(Any, tex_sep).outputs = [
         SimpleNamespace(links=[SimpleNamespace(to_node=sep_node, to_socket=SimpleNamespace(name="Color"))])
     ]
     assert PBRTextureResolver.deduce_texture_type_from_sockets(tex_sep) == "COMP"  # type: ignore[arg-type]
 
     tex_em = MockNode("TexE", "TEX_IMAGE")
-    tex_em.outputs = [
+    cast(Any, tex_em).outputs = [
         SimpleNamespace(
             links=[
                 SimpleNamespace(

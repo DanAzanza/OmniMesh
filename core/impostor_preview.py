@@ -428,7 +428,15 @@ def setup_impostor_preview_rig(
         return {}
 
     mat_name = _assign_preview_material_to_proxy(
-        proxy_obj, rig_base_name, base_color_file, normal_file, orm_file, grid_size, target_engine, impostor_mode, blend_data
+        proxy_obj,
+        rig_base_name,
+        base_color_file,
+        normal_file,
+        orm_file,
+        grid_size,
+        target_engine,
+        impostor_mode,
+        blend_data,
     )
     cam_obj, target_empty, aim_target, cam_dist = _ensure_preview_camera_and_tracker(
         blend_data, rig_coll, rig_base_name, center, radius, offset_x, mode
@@ -440,12 +448,22 @@ def setup_impostor_preview_rig(
     _ensure_preview_sun(blend_data, rig_coll, rig_base_name, center)
     if create_turntable:
         setup_preview_turntable(
-            cam_obj=cam_obj, target_center=aim_target, radius=cam_dist, height=radius * 2.2,
-            num_frames=num_frames, context=context, blend_data=blend_data,
+            cam_obj=cam_obj,
+            target_center=aim_target,
+            radius=cam_dist,
+            height=radius * 2.2,
+            num_frames=num_frames,
+            context=context,
+            blend_data=blend_data,
         )
 
     scene.camera = cam_obj
-    return {"collection": rig_coll_name, "proxy_object": proxy_name, "camera_object": cam_obj.name, "material": mat_name}
+    return {
+        "collection": rig_coll_name,
+        "proxy_object": proxy_name,
+        "camera_object": cam_obj.name,
+        "material": mat_name,
+    }
 
 
 def _remove_orphan_datablock(effective_bdata: BlendData, obj_data: object) -> bool:

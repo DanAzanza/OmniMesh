@@ -383,6 +383,7 @@ def test_resolve_channel_route_winners_and_rgb_invert_and_scoped_purge(tmp_path)
 
 def test_batch_matcher_deterministic_confinement_and_ocio_is_float(tmp_path):
     """Verify BatchMaterialSlotMatcher prefers non-aux, skips dirs named .png, and applies Linear OCIO."""
+
     class DummySlot:
         def __init__(self, name: str):
             self.name = name

@@ -79,9 +79,7 @@ def _configure_bake_render_engine(bake_scene: bpy.types.Scene, is_bg: bool) -> N
             return
         except (TypeError, ValueError, AttributeError, RuntimeError) as eng_err:
             engine_errors.append(f"{eng}: {eng_err}")
-    raise ImpostorBakeError(
-        f"No compatible bake render engine could be configured ({'; '.join(engine_errors)})."
-    )
+    raise ImpostorBakeError(f"No compatible bake render engine could be configured ({'; '.join(engine_errors)}).")
 
 
 class EphemeralBakeSceneGuard:

@@ -474,11 +474,11 @@ def test_headless_slot_compactor_cow_noop_and_blender53_empty_slot():
         copy=MagicMock(side_effect=AssertionError("CoW copy should not fire on no-op")),
     )
     obj = SimpleNamespace(type="MESH", data=mesh, material_slots=[DummyMaterialSlot(mat)], matrix_world=None)
-    assert HeadlessSlotCompactor.compact_slots(obj) == {"slots_removed": 0, "faces_remapped": 0}
+    assert HeadlessSlotCompactor.compact_slots(obj) == {"slots_removed": 0, "faces_remapped": 0}  # type: ignore[arg-type]
 
     # Blender 5.3 phantom empty slot [None] with len(mesh.materials) == 0 is a no-op
     empty_mesh = SimpleNamespace(polygons=[DummyPolygon(0, 5.0)], materials=[], users=1)
     obj_empty = SimpleNamespace(
         type="MESH", data=empty_mesh, material_slots=[DummyMaterialSlot(None)], matrix_world=None
     )
-    assert HeadlessSlotCompactor.compact_slots(obj_empty) == {"slots_removed": 0, "faces_remapped": 0}
+    assert HeadlessSlotCompactor.compact_slots(obj_empty) == {"slots_removed": 0, "faces_remapped": 0}  # type: ignore[arg-type]

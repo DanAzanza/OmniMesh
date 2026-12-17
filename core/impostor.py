@@ -451,9 +451,7 @@ class ImpostorManager:
     ) -> None:
         """Configures metadata, material, and collection linkage on a new impostor object."""
         impostor_obj.location = (
-            Vector((sphere_center[0], sphere_center[1], sphere_center[2]))
-            if is_octahedral
-            else Vector((0.0, 0.0, 0.0))
+            Vector((sphere_center[0], sphere_center[1], sphere_center[2])) if is_octahedral else Vector((0.0, 0.0, 0.0))
         )
         impostor_obj["_is_impostor"] = True
         impostor_obj["_impostor_base_name"] = base_name
@@ -515,7 +513,9 @@ class ImpostorManager:
         is_octahedral = mode in {"OCTAHEDRAL_HEMI", "OCTAHEDRAL_SPHERE"}
         sphere_center, _ = compute_bounding_sphere(all_coords)
         bm = (
-            ImpostorMeshBuilder.build_octahedral_cutout_polygon(coords=all_coords, padding_pct=0.04, bevel_pct=0.25, center_origin=True)
+            ImpostorMeshBuilder.build_octahedral_cutout_polygon(
+                coords=all_coords, padding_pct=0.04, bevel_pct=0.25, center_origin=True
+            )
             if is_octahedral
             else ImpostorMeshBuilder.build_intersecting_quads(coords=all_coords, padding_pct=0.02)
         )
@@ -530,9 +530,18 @@ class ImpostorManager:
         try:
             impostor_obj = blend_data.objects.new(impostor_name, impostor_mesh)
             cls._populate_impostor_object(
-                impostor_obj, impostor_mesh, target_coll, base_name=base_name, mode=mode,
-                target_engine=target_engine, atlas_resolution=atlas_resolution, norm_grid=norm_grid,
-                sphere_center=sphere_center, is_octahedral=is_octahedral, bounds_dims=bounds_dims, blend_data=blend_data,
+                impostor_obj,
+                impostor_mesh,
+                target_coll,
+                base_name=base_name,
+                mode=mode,
+                target_engine=target_engine,
+                atlas_resolution=atlas_resolution,
+                norm_grid=norm_grid,
+                sphere_center=sphere_center,
+                is_octahedral=is_octahedral,
+                bounds_dims=bounds_dims,
+                blend_data=blend_data,
             )
             completed = True
             return impostor_obj

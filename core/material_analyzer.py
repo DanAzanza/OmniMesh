@@ -74,6 +74,10 @@ class MSFSMaterialAnalyzer:
         "msfs_propeller": (19, MSFSMaterialKind.PROPELLER),
     }
 
+    @staticmethod
+    def _is_enabled_flag(raw: object) -> bool:
+        return isinstance(raw, (bool, int)) and bool(raw)
+
     @classmethod
     def _resolve_msfs_type_id(cls, mat: bpy.types.Material | None) -> int:
         if mat is None:
@@ -91,11 +95,11 @@ class MSFSMaterialAnalyzer:
                 return int(norm)
             except ValueError:
                 return 1
-        if mat.get("_omnimesh_decal"):
+        if cls._is_enabled_flag(mat.get("_omnimesh_decal")):
             return 2
-        if mat.get("_omnimesh_translucent"):
+        if cls._is_enabled_flag(mat.get("_omnimesh_translucent")):
             return 4
-        if mat.get("_omnimesh_invisible"):
+        if cls._is_enabled_flag(mat.get("_omnimesh_invisible")):
             return 12
         return 1
 

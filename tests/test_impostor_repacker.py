@@ -384,7 +384,9 @@ class TestImpostorTextureRepacker:
             source_convention="UE5",
         )
         # Normal unflip for MSFS_2024 + master override forces CANONICAL when *_Master.png exists
-        msfs_src = CanonicalImpostorSources("MSFS", sources.base_color_path, sources.normal_path, sources.orm_path, "MSFS_2024")
+        msfs_src = CanonicalImpostorSources(
+            "MSFS", sources.base_color_path, sources.normal_path, sources.orm_path, "MSFS_2024"
+        )
         msfs_res = ImpostorTextureRepacker.repack_impostor_textures(msfs_src, str(tmp_path / "msfs"), "UE5")
         assert "normal" in msfs_res
 
@@ -398,7 +400,10 @@ class TestImpostorTextureRepacker:
             _to_rgba_u8(np.zeros((4,), dtype=np.uint8))
         luma = _resolve_scalar_channel(
             {"target": "Base Color", "default": None},
-            {"base_rgb": np.full((2, 2, 3), [0, 200, 0], dtype=np.uint8), "alpha": np.full((2, 2), 255, dtype=np.uint8)},
+            {
+                "base_rgb": np.full((2, 2, 3), [0, 200, 0], dtype=np.uint8),
+                "alpha": np.full((2, 2), 255, dtype=np.uint8),
+            },
             (2, 2),
         )
         assert int(luma[0, 0]) == round(0.7152 * 200)

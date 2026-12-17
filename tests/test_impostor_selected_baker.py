@@ -20,7 +20,9 @@ from core.impostor_selected_baker import (
 )
 
 
-def _make_scene_for_selected_bake(*, device: str = "GPU", use_clear: bool = False) -> tuple[MagicMock, MagicMock, MagicMock]:
+def _make_scene_for_selected_bake(
+    *, device: str = "GPU", use_clear: bool = False
+) -> tuple[MagicMock, MagicMock, MagicMock]:
     cycles = MagicMock()
     cycles.samples = 64
     cycles.use_denoising = True
@@ -183,7 +185,9 @@ def test_prepare_target_impostor_bake_node_reuses_empty_slot_zero_and_mutes_unbo
         _prepare_target_impostor_bake_node(imp_obj, "Imp", blend_data=None)  # type: ignore[arg-type]
 
     _nodes, slot, _orig_active, muted = _prepare_target_impostor_bake_node(
-        imp_obj, "Imp", blend_data=bdata  # type: ignore[arg-type]
+        imp_obj,  # type: ignore[arg-type]
+        "Imp",
+        blend_data=bdata,
     )
     assert slot is bake_slot
     assert imp_mesh.materials == [new_mat]

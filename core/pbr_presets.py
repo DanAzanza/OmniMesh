@@ -1,8 +1,4 @@
-"""
-OmniMesh PBR Presets Subsystem.
-Manages decoupled JSON-based templates for Import and Export, schema validation,
-atomic disk I/O, and cross-session pipeline state persistence.
-"""
+"""OmniMesh PBR Presets Subsystem: JSON template validation, atomic I/O, and state persistence."""
 
 from __future__ import annotations
 
@@ -41,14 +37,7 @@ def format_texture_name(
     suffix: str = "",
     udim: str = "",
 ) -> str:
-    """Formats a texture file name from a naming pattern string with fallback safety.
-
-    Supported placeholders (case-insensitive):
-      - {asset}, {asset_name}, {assetname}: Asset identifier
-      - {material}, {material_name}, {materialname}: Material identifier
-      - {suffix}, {type}, {texturart}, {texture_type}: Texture map role/suffix
-      - {udim}: Optional UDIM tile index (e.g. '1001' or '_1001')
-    """
+    """Formats a texture filename from naming placeholders ({asset}, {material}, {suffix}/{type}, {udim})."""
     clean_mat = re.sub(r"[^\w\-]", "_", material or "Material")
     clean_asset = re.sub(r"[^\w\-]", "_", asset or "")
 
@@ -65,10 +54,17 @@ def format_texture_name(
     effective_pattern = pattern or DEFAULT_NAMING_PATTERN
 
     replacements: dict[str, str] = {
-        "{asset}": clean_asset, "{asset_name}": clean_asset, "{assetname}": clean_asset,
-        "{material}": clean_mat, "{material_name}": clean_mat, "{materialname}": clean_mat,
-        "{suffix}": clean_suffix, "{type}": pure_type, "{texturart}": pure_type,
-        "{texture_type}": pure_type, "{udim}": clean_udim,
+        "{asset}": clean_asset,
+        "{asset_name}": clean_asset,
+        "{assetname}": clean_asset,
+        "{material}": clean_mat,
+        "{material_name}": clean_mat,
+        "{materialname}": clean_mat,
+        "{suffix}": clean_suffix,
+        "{type}": pure_type,
+        "{texturart}": pure_type,
+        "{texture_type}": pure_type,
+        "{udim}": clean_udim,
     }
 
     result = effective_pattern
@@ -102,7 +98,11 @@ _PRESET_CACHE: dict[str, dict[str, Any]] = {}
 _INITIALIZED_CATEGORIES: set[str] = set()
 _PRESET_LOCK = threading.RLock()
 _TRANSIENT_PRESET_KEYS: tuple[str, ...] = (
-    "description", "_is_builtin", "_is_builtin_override", "_has_user_override", "_filepath",
+    "description",
+    "_is_builtin",
+    "_is_builtin_override",
+    "_has_user_override",
+    "_filepath",
 )
 
 
@@ -136,9 +136,12 @@ class BasePresetManager:
     DEFAULT_PRESET_ID: ClassVar[str] = "unreal_engine_5"
 
     DOS_DEVICE_NAMES: ClassVar[set[str]] = {
-        "CON", "PRN", "AUX", "NUL",
-        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
-        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        *(f"COM{i}" for i in range(1, 10)),
+        *(f"LPT{i}" for i in range(1, 10)),
     }
 
     @classmethod
@@ -200,9 +203,7 @@ class BasePresetManager:
 
             data[key] = value
             try:
-                atomic_write_text(
-                    sf, json.dumps(data, indent=2), prefix="om_state_", create_parents=True
-                )
+                atomic_write_text(sf, json.dumps(data, indent=2), prefix="om_state_", create_parents=True)
             except (OSError, TypeError, ValueError) as exc:
                 raise OmniMeshError(f"Failed saving pipeline setting '{key}' to '{sf}': {exc}") from exc
 
@@ -594,12 +595,21 @@ class BasePresetManager:
         return {
             "name": clean_name,
             "version": 2,
-            "maps": [{
-                "id": "base_color", "name": "Base Color", "priority": 10,
-                "suffixes": ["_BaseColor", "_BC", "_Albedo", "_Diff", "_Color"],
-                "export_suffix": "_BaseColor", "export": True, "color_space": "sRGB",
-                "channels": {"rgb": {"target": "Base Color", "invert": False}, "a": {"target": "Alpha", "invert": False}},
-            }],
+            "maps": [
+                {
+                    "id": "base_color",
+                    "name": "Base Color",
+                    "priority": 10,
+                    "suffixes": ["_BaseColor", "_BC", "_Albedo", "_Diff", "_Color"],
+                    "export_suffix": "_BaseColor",
+                    "export": True,
+                    "color_space": "sRGB",
+                    "channels": {
+                        "rgb": {"target": "Base Color", "invert": False},
+                        "a": {"target": "Alpha", "invert": False},
+                    },
+                }
+            ],
         }
 
     @classmethod
@@ -616,9 +626,7 @@ class BasePresetManager:
         return candidate_id, existing
 
     @classmethod
-    def create_new_preset(
-        cls, name: str, description: str = "", template_id: str | None = None
-    ) -> str:
+    def create_new_preset(cls, name: str, description: str = "", template_id: str | None = None) -> str:
         """Creates a new unique custom preset from a template or minimal starter definition."""
         del description  # Ignored by schema; retained for UI caller signature compatibility
         clean_name = name.strip() if name else ""

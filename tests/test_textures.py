@@ -670,7 +670,8 @@ def test_packer_vertical_flip_normal16_and_security_guards():
     buf = np.zeros(16, dtype=np.float32)
     buf[8:] = 1.0  # row 1 (Blender top) = white, row 0 (Blender bottom) = black
     top_bot_img.pixels.foreach_get = lambda dest: np.copyto(dest, buf)
-    mat.node_tree.nodes[0].inputs["Base Color"] = DummySocket(
+    assert mat.node_tree is not None
+    cast(Any, mat.node_tree.nodes[0]).inputs["Base Color"] = DummySocket(
         [1.0, 1.0, 1.0, 1.0], linked_node=DummyTexImageNode(top_bot_img)
     )
 

@@ -189,7 +189,9 @@ def _resolve_scalar_channel(
         arr = canonical[key]
     elif target == "Base Color":
         rgb = canonical["base_rgb"].astype(np.float32)
-        arr = np.rint(0.2126 * rgb[:, :, 0] + 0.7152 * rgb[:, :, 1] + 0.0722 * rgb[:, :, 2]).clip(0, 255).astype(np.uint8)
+        arr = (
+            np.rint(0.2126 * rgb[:, :, 0] + 0.7152 * rgb[:, :, 1] + 0.0722 * rgb[:, :, 2]).clip(0, 255).astype(np.uint8)
+        )
     else:
         fill = int(round(max(0.0, min(1.0, default_val)) * 255.0))
         arr = np.full(shape_hw, fill, dtype=np.uint8)

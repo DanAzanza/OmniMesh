@@ -25,7 +25,6 @@ from core.material_hasher import DeepMaterialHasher
 from core.material_presets import create_or_update_material_preset
 from core.materials import (
     HeadlessSlotCompactor,
-    MaterialCleanOptions,
     MaterialOptimizer,
     SemanticTextureAuditor,
 )
@@ -258,5 +257,5 @@ class TestMaterialPipeline(unittest.TestCase):
             self.assertEqual(MSFSMaterialAnalyzer.classify_material(p_mat).kind, MSFSMaterialKind.WINDSHIELD)
 
             create_or_update_material_preset("M_PresetLive", "PBR_STANDARD", blend_data=bpy.data)
-            self.assertNotIn("_omnimesh_translucent", p_mat)
+            self.assertNotIn("_omnimesh_translucent", list(p_mat.keys()))
             self.assertEqual(MSFSMaterialAnalyzer.classify_material(p_mat).kind, MSFSMaterialKind.STANDARD)

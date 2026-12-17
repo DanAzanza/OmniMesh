@@ -1,15 +1,4 @@
-"""
-OmniMesh PBR Texture Importer & Multi-Channel Shader Graph Builder.
-Architected for Blender 5.0+ & Blender 5.2 LTS (EEVEE Next, Principled BSDF V2, AgX / OpenColorIO).
-Features:
-- Dynamic JSON preset-driven semantic classification with UDIM and tag stripping.
-- Priority-based socket conflict arbitration.
-- Hardened channel demuxing (RGB, R, G, B via SeparateColor, Alpha tapped directly).
-- Anti-chrome mirror guard on missing alpha.
-- Type-safe ShaderNodeMix RGBA socket resolution across Blender 5.0+ & 5.2 LTS.
-- Non-destructive DirectX normal map green-channel inversion.
-- Longest-prefix tokenized material slot matcher.
-"""
+"""OmniMesh PBR Texture Importer & Multi-Channel Shader Graph Builder (Blender 5.0+ / 5.2 LTS)."""
 
 from __future__ import annotations
 
@@ -36,21 +25,15 @@ else:
         from bpy.types import Material, Node, NodeSocket, NodeTree, Object
     except ImportError:
         bpy = None
-        Material = object
-        Node = object
-        NodeSocket = object
-        NodeTree = object
-        Object = object
+        Material = Node = NodeSocket = NodeTree = Object = object
     BlendData = object
+
 
 logger = logging.getLogger(__name__)
 
 
 class OCIOColorSpaceResolver:
-    """
-    Dynamically resolves valid OpenColorIO color spaces across AgX, Filmic, ACES,
-    and Standard configs without raising runtime exceptions.
-    """
+    """Resolves valid OpenColorIO color spaces across AgX, Filmic, ACES, and Standard configs."""
 
     COLOR_FALLBACKS = ["sRGB", "sRGB - Texture", "Utility - sRGB - Texture", "sRGB Encoded", "colorspace_srgb"]
     LINEAR_FALLBACKS = ["Linear Rec.709", "Linear", "Linear CIE-XYZ", "ACEScg", "Utility - Linear - sRGB"]
@@ -566,8 +549,15 @@ class ShaderGraphBuilder:
 
         for target, route in target_winners.items():
             raw_tex_node, y_cursor = cls._get_or_create_tex_node(
-                route["filepath"], route["color_space"], path_mode, nodes, links,
-                mapping, loaded_tex_nodes, y_cursor, blend_data=blend_data,
+                route["filepath"],
+                route["color_space"],
+                path_mode,
+                nodes,
+                links,
+                mapping,
+                loaded_tex_nodes,
+                y_cursor,
+                blend_data=blend_data,
             )
             t_node = cast("bpy.types.ShaderNodeTexImage | None", raw_tex_node)
             if not t_node:
@@ -639,15 +629,22 @@ class ShaderGraphBuilder:
             prev_images = {
                 tex_img
                 for n in nt.nodes
-                if n.type == "TEX_IMAGE"
-                and (tex_img := cast("bpy.types.ShaderNodeTexImage", n).image) is not None
+                if n.type == "TEX_IMAGE" and (tex_img := cast("bpy.types.ShaderNodeTexImage", n).image) is not None
             }
 
         nodes, links = nt.nodes, nt.links
         output_node, bsdf_node, mapping = cls._ensure_base_shader_nodes(nodes, links, preserve_existing)
         has_any_link = cls._wire_resolved_routes(
-            target_winners, path_mode, ao_blend_mode, nodes, links,
-            mapping, bsdf_node, output_node, material, blend_data=blend_data,
+            target_winners,
+            path_mode,
+            ao_blend_mode,
+            nodes,
+            links,
+            mapping,
+            bsdf_node,
+            output_node,
+            material,
+            blend_data=blend_data,
         )
 
         if not preserve_existing:
@@ -713,8 +710,7 @@ class BatchMaterialSlotMatcher:
 
         slot_names = sorted((slot.name for slot in obj.material_slots if slot.name), key=len, reverse=True)
         slot_patterns = [
-            (s_name, re.compile(rf"(?:^|[._-]){re.escape(s_name)}(?:[._-]|$)", re.IGNORECASE))
-            for s_name in slot_names
+            (s_name, re.compile(rf"(?:^|[._-]){re.escape(s_name)}(?:[._-]|$)", re.IGNORECASE)) for s_name in slot_names
         ]
         results: dict[str, dict[str, str]] = {name: {} for name in slot_names}
 
@@ -722,7 +718,11 @@ class BatchMaterialSlotMatcher:
             if os.path.splitext(filename)[1].lower() not in cls._VALID_EXTS:
                 continue
             cand_path = Path(folder_path) / filename
-            if cand_path.is_symlink() or not cand_path.is_file() or not cand_path.resolve().is_relative_to(root_resolved):
+            if (
+                cand_path.is_symlink()
+                or not cand_path.is_file()
+                or not cand_path.resolve().is_relative_to(root_resolved)
+            ):
                 continue
             res = PBRSemanticClassifier.classify_with_preset(filename, preset)
             if not res:

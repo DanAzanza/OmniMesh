@@ -72,7 +72,9 @@ def test_resolve_impostor_export_dir_and_impostor_manager(tmp_path: Path) -> Non
         patch.object(imp_mod, "bmesh", fake_bmesh_mod),
         patch.object(imp_mod, "bpy", fake_bpy),
     ):
-        bm_quads = ImpostorMeshBuilder.build_intersecting_quads(min_coords=(-1.0, -1.0, 0.0), max_coords=(1.0, 1.0, 3.0))
+        bm_quads = ImpostorMeshBuilder.build_intersecting_quads(
+            min_coords=(-1.0, -1.0, 0.0), max_coords=(1.0, 1.0, 3.0)
+        )
         assert bm_quads is not None
         bm_oct = ImpostorMeshBuilder.build_octahedral_cutout_polygon(bevel_pct=0.25)
         assert bm_oct is not None

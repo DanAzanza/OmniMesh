@@ -13,7 +13,12 @@ import pytest
 from core.exceptions import DependencyInjectionError, ImpostorBakeError
 from core.impostor import ImpostorManager, ImpostorMeshBuilder, resolve_impostor_export_dir
 from core.impostor_math import ImpostorMath, compute_impostor_atlas_resolution
-from core.impostor_rig import EphemeralBakeSceneGuard, ImpostorCameraRig, _configure_bake_render_engine, _restore_impostor_bake_state
+from core.impostor_rig import (
+    EphemeralBakeSceneGuard,
+    ImpostorCameraRig,
+    _configure_bake_render_engine,
+    _restore_impostor_bake_state,
+)
 
 
 def test_octahedral_dense_grid_and_camera_basis_invariants() -> None:
@@ -76,8 +81,10 @@ def test_dilation_rounding_mask_dtype_and_atlas_res_nan() -> None:
 
 def test_impostor_rig_empty_collections_action_cleanup_and_engine_errors() -> None:
     """Verify empty BlendData collections don't look falsy, Actions clean up, and rejected engines raise."""
+
     class EmptyBlendCollection(list):
         """Mimics bpy.data.worlds / bpy.data.cameras where bool(collection) is False when len == 0."""
+
         def new(self, name: str):
             item = MagicMock(name=name)
             item.name = name
@@ -102,7 +109,9 @@ def test_impostor_rig_empty_collections_action_cleanup_and_engine_errors() -> No
         mock_bpy.app.background = True
         assert bake_scene is not None
         assert len(bdata.worlds) == 1
-        cam_obj = ImpostorCameraRig.setup_camera(bake_scene, (0, 0, 0), 1.0, 2.0, pitch_rad=math.pi / 2, blend_data=bdata)
+        cam_obj = ImpostorCameraRig.setup_camera(
+            bake_scene, (0, 0, 0), 1.0, 2.0, pitch_rad=math.pi / 2, blend_data=bdata
+        )
         assert cam_obj is not None
         cam_action = MagicMock(users=0)
         bake_scene.camera.animation_data = MagicMock(action=cam_action)  # type: ignore[union-attr]

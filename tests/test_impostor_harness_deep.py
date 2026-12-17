@@ -451,10 +451,16 @@ def test_harness_reroute_valueless_socket_cycle_and_error_rollback():
 
         # NORMAL pass exact UE5 vs OpenGL scale vectors + DEPTH radius<=0 clamp
         mat_ue5 = ImpostorShaderHarness.create_unlit_override_material(
-            source_mat=None, channel_layer="NORMAL", target_engine="UE5", blend_data=bdata  # type: ignore[arg-type]
+            source_mat=None,
+            channel_layer="NORMAL",
+            target_engine="UE5",
+            blend_data=bdata,  # type: ignore[arg-type]
         )
         mat_gl = ImpostorShaderHarness.create_unlit_override_material(
-            source_mat=None, channel_layer="NORMAL", target_engine="UNITY_6", blend_data=bdata  # type: ignore[arg-type]
+            source_mat=None,
+            channel_layer="NORMAL",
+            target_engine="UNITY_6",
+            blend_data=bdata,  # type: ignore[arg-type]
         )
         assert mat_ue5 is not None and mat_ue5.node_tree is not None
         assert mat_gl is not None and mat_gl.node_tree is not None
@@ -464,7 +470,11 @@ def test_harness_reroute_valueless_socket_cycle_and_error_rollback():
         assert tuple(vmath_gl.inputs[1].default_value) == (0.5, 0.5, -0.5)  # type: ignore[attr-defined]
 
         mat_depth = ImpostorShaderHarness.create_unlit_override_material(
-            source_mat=None, channel_layer="DEPTH", radius=0.0, cam_distance=0.5, blend_data=bdata  # type: ignore[arg-type]
+            source_mat=None,
+            channel_layer="DEPTH",
+            radius=0.0,
+            cam_distance=0.5,
+            blend_data=bdata,  # type: ignore[arg-type]
         )
         assert mat_depth is not None and mat_depth.node_tree is not None
         mrange = next(n for n in mat_depth.node_tree.nodes if n.type == "ShaderNodeMapRange")
@@ -472,5 +482,7 @@ def test_harness_reroute_valueless_socket_cycle_and_error_rollback():
 
         with pytest.raises(ValueError, match="Unsupported channel_layer"):
             ImpostorShaderHarness.create_unlit_override_material(
-                source_mat=None, channel_layer="INVALID", blend_data=bdata  # type: ignore[arg-type]
+                source_mat=None,
+                channel_layer="INVALID",
+                blend_data=bdata,  # type: ignore[arg-type]
             )

@@ -293,13 +293,13 @@ def test_preset_validation_state_reset_and_rna_assignment(monkeypatch):
     mat = create_or_update_material_preset("DynMat", "EMISSIVE_LIGHT", emission_strength=9.0, blend_data=mock_bdata_dyn)
     assert mat is not None and mat.get("_omnimesh_emissive") is True
     bsdf = get_or_create_principled_node(mat)
-    assert bsdf is not None and bsdf.inputs["Emission Strength"].default_value == 9.0
+    assert bsdf is not None and cast(Any, bsdf.inputs["Emission Strength"]).default_value == 9.0
 
     mat2 = create_or_update_material_preset("DynMat", "PBR_STANDARD", blend_data=mock_bdata_dyn)
     assert mat2 is mat
-    assert "_omnimesh_emissive" not in mat2
-    assert bsdf.inputs["Emission Strength"].default_value == 0.0
-    assert bsdf.inputs["Transmission Weight"].default_value == 0.0
+    assert mat2 is not None and "_omnimesh_emissive" not in cast(Any, mat2)
+    assert cast(Any, bsdf.inputs["Emission Strength"]).default_value == 0.0
+    assert cast(Any, bsdf.inputs["Transmission Weight"]).default_value == 0.0
 
     # _set_msfs_material_type assigns RNA attribute when present on bl_rna.properties
     rna_holder = MagicMock()

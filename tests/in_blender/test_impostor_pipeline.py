@@ -557,7 +557,7 @@ class TestImpostorPipeline(unittest.TestCase):
             bpy.ops.mesh.primitive_plane_add(size=2.0, location=(0.0, 0.0, 0.0))
             imp_obj = bpy.context.active_object
             assert imp_obj is not None
-            imp_mesh = imp_obj.data
+            imp_mesh = cast(Any, imp_obj.data)
             assert imp_mesh is not None and hasattr(imp_mesh, "materials")
             imp_mesh.materials.append(None)  # Blender 5.3 empty slot [None]
 
@@ -595,9 +595,11 @@ class TestImpostorPipeline(unittest.TestCase):
             )
             norm_img = bpy.data.images.load(oct_baked["Normal"])
             try:
-                px = np.empty(len(norm_img.pixels), dtype=np.float32)
+                size_vals = tuple(int(v) for v in cast(Any, norm_img.size))
+                w, h = size_vals[0], size_vals[1]
+                px = np.empty(w * h * 4, dtype=np.float32)
                 norm_img.pixels.foreach_get(px)
-                px_u8 = np.rint(px.reshape((norm_img.size[1], norm_img.size[0], 4)) * 255.0).astype(np.uint8)
+                px_u8 = np.rint(px.reshape((h, w, 4)) * 255.0).astype(np.uint8)
                 self.assertEqual(tuple(int(c) for c in px_u8[0, 0, :3]), (128, 128, 255))
             finally:
                 bpy.data.images.remove(norm_img, do_unlink=True)
@@ -621,17 +623,30 @@ class TestImpostorPipeline(unittest.TestCase):
             out_dir = self._get_isolated_export_dir()
 
             baked = ImpostorAtlasBaker.bake_octahedral_animation_atlas(
-                mesh_objs=mesh_objs, base_name="SM_PrevUnity", output_dir=out_dir,
-                mode="OCTAHEDRAL_SPHERE", atlas_resolution=64, target_engine="UNITY_6", grid_size=2,
-                context=bpy.context, blend_data=bpy.data,
+                mesh_objs=mesh_objs,
+                base_name="SM_PrevUnity",
+                output_dir=out_dir,
+                mode="OCTAHEDRAL_SPHERE",
+                atlas_resolution=64,
+                target_engine="UNITY_6",
+                grid_size=2,
+                context=bpy.context,
+                blend_data=bpy.data,
             )
             tex_dir = os.path.dirname(baked["BaseColor"])
             actions_before = len(bpy.data.actions)
 
             rig = setup_impostor_preview_rig(
-                bpy.context, mesh_objs, "SM_PrevUnity", tex_dir, num_frames=4,
-                target_engine="UNITY_6", create_turntable=True, grid_size=2,
-                impostor_mode="OCTAHEDRAL_SPHERE", blend_data=bpy.data,
+                bpy.context,
+                mesh_objs,
+                "SM_PrevUnity",
+                tex_dir,
+                num_frames=4,
+                target_engine="UNITY_6",
+                create_turntable=True,
+                grid_size=2,
+                impostor_mode="OCTAHEDRAL_SPHERE",
+                blend_data=bpy.data,
             )
             preview_cam = bpy.data.objects[rig["camera_object"]]
             action = preview_cam.animation_data.action if preview_cam.animation_data else None
@@ -645,8 +660,14 @@ class TestImpostorPipeline(unittest.TestCase):
             self.assertEqual(len(bpy.data.actions), actions_before)
 
             sphere_mat = create_octahedral_preview_material(
-                "M_LiveUnitySphere", baked["BaseColor"], baked["Normal"], baked["ORM"],
-                grid_size=2, target_engine="UNITY_6", mode="OCTAHEDRAL_SPHERE", blend_data=bpy.data,
+                "M_LiveUnitySphere",
+                baked["BaseColor"],
+                baked["Normal"],
+                baked["ORM"],
+                grid_size=2,
+                target_engine="UNITY_6",
+                mode="OCTAHEDRAL_SPHERE",
+                blend_data=bpy.data,
             )
             self.assertIsNotNone(sphere_mat)
             if sphere_mat and sphere_mat.node_tree:

@@ -314,9 +314,7 @@ def _render_ortho_face_tile(
     try:
         render_still_fn(bake_scene, context)
     except (RuntimeError, ValueError) as exc:
-        raise ImpostorBakeError(
-            f"Orthographic Cycles bake failed on pass '{chan_name}' face {idx}: {exc}"
-        ) from exc
+        raise ImpostorBakeError(f"Orthographic Cycles bake failed on pass '{chan_name}' face {idx}: {exc}") from exc
     return load_rendered_tile_u8(out_tile_path, bdata_imgs)
 
 
@@ -347,9 +345,16 @@ def _render_single_ortho_pass(
     try:
         return [
             _render_ortho_face_tile(
-                bake_scene=bake_scene, cam_obj=cam_obj, cam_data=cam_data, spec=spec, idx=idx,
-                chan_name=chan_name, temp_dir=temp_dir, bdata_imgs=bdata_imgs,
-                render_still_fn=render_still_fn, context=context,
+                bake_scene=bake_scene,
+                cam_obj=cam_obj,
+                cam_data=cam_data,
+                spec=spec,
+                idx=idx,
+                chan_name=chan_name,
+                temp_dir=temp_dir,
+                bdata_imgs=bdata_imgs,
+                render_still_fn=render_still_fn,
+                context=context,
             )
             for idx, spec in enumerate(face_specs)
         ]
@@ -378,11 +383,22 @@ def _render_ortho_pass_tiles(
     with tempfile.TemporaryDirectory() as temp_dir:
         return {
             chan_name: _render_single_ortho_pass(
-                bake_scene=bake_scene, mesh_objs=mesh_objs, face_specs=face_specs, cam_obj=cam_obj,
-                cam_data=cam_data, cam_distance=cam_distance, max_span=max_span, target_engine=target_engine,
-                chan_name=chan_name, harness_layer=harness_layer, temp_dir=temp_dir, bdata_imgs=bdata_imgs,
-                set_view_transform_fn=set_view_transform_fn, render_still_fn=render_still_fn,
-                context=context, blend_data=blend_data,
+                bake_scene=bake_scene,
+                mesh_objs=mesh_objs,
+                face_specs=face_specs,
+                cam_obj=cam_obj,
+                cam_data=cam_data,
+                cam_distance=cam_distance,
+                max_span=max_span,
+                target_engine=target_engine,
+                chan_name=chan_name,
+                harness_layer=harness_layer,
+                temp_dir=temp_dir,
+                bdata_imgs=bdata_imgs,
+                set_view_transform_fn=set_view_transform_fn,
+                render_still_fn=render_still_fn,
+                context=context,
+                blend_data=blend_data,
             )
             for chan_name, harness_layer in passes
         }
@@ -536,10 +552,19 @@ def bake_ortho_quads_atlas(
 
         try:
             raw_tiles = _render_ortho_pass_tiles(
-                bake_scene=bake_scene, mesh_objs=mesh_objs, face_specs=face_specs, cam_obj=cam_obj,
-                cam_data=cam_data, cam_distance=cam_distance, max_span=max_span, target_engine=target_engine,
-                bdata_imgs=bdata_imgs, set_view_transform_fn=set_view_transform_fn,
-                render_still_fn=render_still_fn, context=context, blend_data=blend_data,
+                bake_scene=bake_scene,
+                mesh_objs=mesh_objs,
+                face_specs=face_specs,
+                cam_obj=cam_obj,
+                cam_data=cam_data,
+                cam_distance=cam_distance,
+                max_span=max_span,
+                target_engine=target_engine,
+                bdata_imgs=bdata_imgs,
+                set_view_transform_fn=set_view_transform_fn,
+                render_still_fn=render_still_fn,
+                context=context,
+                blend_data=blend_data,
             )
         finally:
             bake_scene.camera = None

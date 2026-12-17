@@ -280,7 +280,9 @@ def test_apply_override_materials_rolls_back_midloop_failure() -> None:
         created_overrides.append(ov)
         return ov
 
-    with patch("core.impostor_harness.ImpostorShaderHarness.create_unlit_override_material", side_effect=_create_side_effect):
+    with patch(
+        "core.impostor_harness.ImpostorShaderHarness.create_unlit_override_material", side_effect=_create_side_effect
+    ):
         with pytest.raises(RuntimeError, match="override build boom"):
             ortho_baker.apply_override_materials(
                 [obj_a, obj_b],  # type: ignore[list-item]

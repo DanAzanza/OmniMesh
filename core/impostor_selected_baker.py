@@ -126,7 +126,9 @@ def _resolve_scene_and_images(
     blend_data: BlendData,
 ) -> tuple[bpy.types.Scene | None, bpy.types.BlendDataImages | None]:
     bdata_scenes = blend_data.scenes
-    scene = (ctx.scene if ctx else None) or (bdata_scenes[0] if bdata_scenes is not None and len(bdata_scenes) > 0 else None)
+    scene = (ctx.scene if ctx else None) or (
+        bdata_scenes[0] if bdata_scenes is not None and len(bdata_scenes) > 0 else None
+    )
     bdata_imgs = blend_data.images
     return scene, bdata_imgs
 
@@ -383,9 +385,7 @@ def bake_selected_to_active_impostor(
     temp_images: list[bpy.types.Image] = []
 
     try:
-        _configure_selected_bake_scene(
-            scene, context, bpy_rt, max_span, configure_cycles_fn, set_render_engine_fn
-        )
+        _configure_selected_bake_scene(scene, context, bpy_rt, max_span, configure_cycles_fn, set_render_engine_fn)
         orig_vis = _activate_bake_selection(scene, vl, mesh_objs, target_impostor)
         images = _prepare_bake_images(bdata_imgs, base_name, atlas_resolution, temp_images)
         nodes, bake_slot, orig_active_node, muted_unbound_nodes = _prepare_target_impostor_bake_node(
@@ -402,9 +402,16 @@ def bake_selected_to_active_impostor(
         raise ImpostorBakeError(f"Selected-to-active impostor bake failed for '{base_name}': {b_err}") from b_err
     finally:
         _restore_impostor_bake_state(
-            muted_unbound_nodes=muted_unbound_nodes, nodes=nodes, bake_slot=bake_slot,
-            orig_active_node=orig_active_node, temp_images=temp_images, bdata_imgs=bdata_imgs,
-            orig_vis=orig_vis, vl=vl, scene=scene, orig_selected=orig_selected,
+            muted_unbound_nodes=muted_unbound_nodes,
+            nodes=nodes,
+            bake_slot=bake_slot,
+            orig_active_node=orig_active_node,
+            temp_images=temp_images,
+            bdata_imgs=bdata_imgs,
+            orig_vis=orig_vis,
+            vl=vl,
+            scene=scene,
+            orig_selected=orig_selected,
             orig_active_obj=orig_active_obj,
             restore_render_fn=lambda: snapshot.restore(scene, set_render_engine_fn),
         )

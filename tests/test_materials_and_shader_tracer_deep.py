@@ -23,9 +23,10 @@ from core.materials import (
 
 
 class _FakeSocket:
-    def __init__(self, name: str, default_value: Any = None) -> None:
+    def __init__(self, name: str, default_value: Any = None, sock_type: str = "RGBA") -> None:
         self.name = name
         self.default_value = default_value
+        self.type = sock_type
         self.links: list[Any] = []
 
     @property

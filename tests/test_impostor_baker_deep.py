@@ -232,7 +232,9 @@ def test_compose_octahedral_tiles_neutral_normal_and_orm_fallbacks() -> None:
     norm_tile[3:5, 3:5] = (128, 250, 255, 255)
     raw = {"BaseColor": {(0, 0): base_tile}, "Normal": {(0, 0): norm_tile}, "Depth": {}, "ORM": {}}
 
-    ue5_tiles = ImpostorAtlasBaker._compose_octahedral_tiles(raw, grid_size=1, target_engine="UE5", dilation_iterations=1)
+    ue5_tiles = ImpostorAtlasBaker._compose_octahedral_tiles(
+        raw, grid_size=1, target_engine="UE5", dilation_iterations=1
+    )
     assert tuple(ue5_tiles["Normal"][0][0][0, 0]) == (128, 128, 255, 255)
     assert tuple(ue5_tiles["Normal"][0][0][3, 3]) == (128, 250, 255, 255)
     assert tuple(ue5_tiles["ORM"][0][0][0, 0]) == (255, 128, 0, 255)

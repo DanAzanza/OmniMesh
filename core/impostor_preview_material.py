@@ -244,12 +244,8 @@ def _build_full_octahedral_uv(
     oy_sock = _build_octahedral_fold_coord(nodes, links, ny.outputs["Value"], one_m_nx.outputs["Value"], 120)
     z_neg = _add_math_node(nodes, links, "LESS_THAN", (240, 300), (sep_v.outputs["Z"], 0.0))
 
-    final_nx = _build_octahedral_hemi_select(
-        nodes, links, z_neg.outputs["Value"], nx.outputs["Value"], ox_sock, 460
-    )
-    final_ny = _build_octahedral_hemi_select(
-        nodes, links, z_neg.outputs["Value"], ny.outputs["Value"], oy_sock, 220
-    )
+    final_nx = _build_octahedral_hemi_select(nodes, links, z_neg.outputs["Value"], nx.outputs["Value"], ox_sock, 460)
+    final_ny = _build_octahedral_hemi_select(nodes, links, z_neg.outputs["Value"], ny.outputs["Value"], oy_sock, 220)
     return _add_octahedral_map_output(nodes, links, final_nx, final_ny, 680)
 
 
@@ -414,9 +410,7 @@ def _build_atlas_tile_uv(
     row.location = (-320, -250)
     links.new(floor_row.outputs["Value"], row.inputs["Value"])
 
-    row_blender = _add_math_node(
-        nodes, links, "SUBTRACT", (-160, -250), (float(grid_size - 1), row.outputs["Result"])
-    )
+    row_blender = _add_math_node(nodes, links, "SUBTRACT", (-160, -250), (float(grid_size - 1), row.outputs["Result"]))
 
     tex_coord = nodes.new(type="ShaderNodeTexCoord")
     tex_coord.location = (-600, -400)
@@ -468,9 +462,7 @@ def create_octahedral_preview_material(
     octahedral projection dynamically on the GPU in real-time.
     """
     if blend_data is None:
-        raise DependencyInjectionError(
-            "create_octahedral_preview_material requires an explicit blend_data instance."
-        )
+        raise DependencyInjectionError("create_octahedral_preview_material requires an explicit blend_data instance.")
     grid_size = normalize_impostor_grid_size(grid_size)
     if not bpy:
         return None
@@ -506,9 +498,15 @@ def create_octahedral_preview_material(
 
     comb_uv = _build_atlas_tile_uv(nodes, links, u_socket, v_socket, grid_size)
     _wire_octahedral_textures(
-        nodes=nodes, links=links, comb_uv=comb_uv, bsdf=bsdf,
-        base_color_path=base_color_path, normal_path=normal_path, orm_path=orm_path,
-        target_engine=target_engine, allow_unbound_tex_nodes=allow_unbound_tex_nodes,
+        nodes=nodes,
+        links=links,
+        comb_uv=comb_uv,
+        bsdf=bsdf,
+        base_color_path=base_color_path,
+        normal_path=normal_path,
+        orm_path=orm_path,
+        target_engine=target_engine,
+        allow_unbound_tex_nodes=allow_unbound_tex_nodes,
         blend_data=blend_data,
     )
     return mat
