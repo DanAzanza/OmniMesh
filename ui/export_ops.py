@@ -167,8 +167,10 @@ class LOD_OT_pack_pbr_textures(Operator):
                 logger.error("Failed packing texture set for material '%s': %s", getattr(mat, "name", "Mat"), exc)
 
         # Synchronize background disk compression barrier
+        failed_writes = 0
         if all_futures:
-            TexturePoolManager.wait_all(all_futures, timeout=60.0)
+            write_results = TexturePoolManager.wait_all(all_futures, timeout=60.0)
+            failed_writes = sum(1 for ok in write_results if not ok)
 
         # Repack canonical engine-independent Impostor atlas textures if present
         impostor_packed = _repack_asset_impostor_if_present(
@@ -181,6 +183,9 @@ class LOD_OT_pack_pbr_textures(Operator):
             bdata=bdata,
         )
         packed_count += impostor_packed
+
+        if failed_writes > 0:
+            self.report({"WARNING"}, f"{failed_writes} texture write task(s) failed or timed out; see system console.")
 
         if packed_count == 0 and not materials:
             self.report({"WARNING"}, "No materials or canonical impostor textures found to pack.")

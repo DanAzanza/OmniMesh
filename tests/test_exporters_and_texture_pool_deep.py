@@ -455,3 +455,20 @@ def test_impostor_export_per_engine_contract_and_negative(tmp_path: Path) -> Non
     ):
         ok_uni, msg_uni = unity_export.UnityExporter.export_asset(ctx, str(tmp_path / "uni_imp"), "SM_Craft")
     assert ok_uni is False and "No generated LOD objects found" in msg_uni
+
+
+def test_texture_pool_cancelled_timeout_and_invalid_bit_depth() -> None:
+    import concurrent.futures
+    from core.texture_pool import TexturePoolManager
+
+    with pytest.raises(ValueError):
+        TexturePoolManager.submit_save(np.zeros((2, 2), dtype=np.uint8), "x.png", bit_depth=24)
+
+    f_cancel: concurrent.futures.Future[bool] = concurrent.futures.Future()
+    f_cancel.cancel()
+    f_pending: concurrent.futures.Future[bool] = concurrent.futures.Future()
+
+    with patch("core.texture_pool.concurrent.futures.wait", return_value=({f_cancel}, {f_pending})):
+        res = TexturePoolManager.wait_all([f_cancel, f_pending], timeout=0.01)
+    assert res == [False, False]
+    assert f_pending.cancelled() is True

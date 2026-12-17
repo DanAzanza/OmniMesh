@@ -558,3 +558,70 @@ class TestShaderTracerDeep:
         # OOB channel_index safely falls back
         fb = np.full((2, 2), 99, dtype=np.uint8)
         assert np.all(ShaderTracer._extract_from_image(_make_image("Ok"), (2, 2), 7, fb) == 99)
+
+
+def test_srgb_oetf_conversion_flag():
+    """Verify that _extract_from_image respects apply_srgb_oetf flag."""
+    from unittest.mock import MagicMock
+
+    img_mock = MagicMock()
+    img_mock.size = (2, 2)
+    raw = np.full(16, 0.18, dtype=np.float32)
+    img_mock.pixels.foreach_get = lambda buf: np.copyto(buf, raw)
+    fallback = np.zeros((2, 2), dtype=np.uint8)
+
+    linear_out = ShaderTracer._extract_from_image(img_mock, (2, 2), 0, fallback, bit_depth=8, apply_srgb_oetf=False)
+    assert abs(int(linear_out[0, 0]) - int(round(0.18 * 255))) <= 1
+
+    srgb_out = ShaderTracer._extract_from_image(img_mock, (2, 2), 0, fallback, bit_depth=8, apply_srgb_oetf=True)
+    assert int(srgb_out[0, 0]) > int(linear_out[0, 0]) + 50
+
+
+def test_shader_tracer_srgb_scalar_linearization_inversion():
+    """Verify _extract_from_image inverts sRGB OETF when scalar data is loaded from sRGB image."""
+    from unittest.mock import MagicMock
+
+    img_mock = MagicMock()
+    img_mock.size = (2, 2)
+    img_mock.colorspace_settings.name = "sRGB"
+    raw = np.full(16, 0.18, dtype=np.float32)
+    img_mock.pixels.foreach_get = lambda buf: np.copyto(buf, raw)
+    fallback = np.zeros((2, 2), dtype=np.uint8)
+
+    scalar_out = ShaderTracer._extract_from_image(img_mock, (2, 2), 0, fallback, bit_depth=8, apply_srgb_oetf=False)
+    assert int(scalar_out[0, 0]) >= 110
+
+
+def test_pure_numpy_bilinear_resampler_accuracy():
+    """Verify resample_channel_bilinear_numpy accurately downsamples and upsamples."""
+    src = np.array(
+        [[0, 32, 64, 96], [32, 64, 96, 128], [64, 96, 128, 160], [96, 128, 160, 192]],
+        dtype=np.uint8,
+    )
+    down = ShaderTracer.resample_channel_bilinear_numpy(src, 2, 2, bit_depth=8)
+    assert down.shape == (2, 2) and down[0, 0] == 32
+
+    up = ShaderTracer.resample_channel_bilinear_numpy(src, 8, 8, bit_depth=8)
+    assert up.shape == (8, 8) and up.dtype == np.uint8
+    assert up[0, 0] <= up[0, 7] and up[0, 0] <= up[7, 0]
+
+    src_16 = src.astype(np.uint16) * 257
+    res_16 = ShaderTracer.resample_channel_bilinear_numpy(src_16, 2, 2, bit_depth=16)
+    assert res_16.dtype == np.uint16 and abs(int(res_16[0, 0]) - 32 * 257) <= 1
+
+
+def test_shader_tracer_pillow_absent_fallback_parity():
+    """Verify _extract_from_image runs the pure-NumPy bilinear resampler without Pillow."""
+    from unittest.mock import MagicMock
+
+    img_mock = MagicMock()
+    img_mock.size = (4, 4)
+    ramp = np.linspace(0.0, 1.0, 16, dtype=np.float32)
+    raw = np.zeros(64, dtype=np.float32)
+    raw[0::4] = ramp
+    img_mock.pixels.foreach_get = lambda buf: np.copyto(buf, raw)
+    fallback = np.zeros((2, 2), dtype=np.uint8)
+
+    out_numpy = ShaderTracer._extract_from_image(img_mock, (2, 2), 0, fallback, bit_depth=8, apply_srgb_oetf=False)
+    assert out_numpy.shape == (2, 2) and out_numpy.dtype == np.uint8
+    assert out_numpy[0, 0] < out_numpy[1, 1]

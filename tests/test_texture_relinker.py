@@ -6,6 +6,8 @@ import tempfile
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from core.texture_relinker import (
     ProjectTextureRelinker,
     RelinkSummary,
@@ -249,3 +251,62 @@ def test_resolve_absolute_image_path_with_blend_data():
     )
 
     assert os.path.normpath(resolved) == os.path.normpath("C:/TestProject/Art/Textures/diffuse.png")
+
+
+def test_relinker_di_symlinks_depth_rollback_and_udim(tmp_path: Path):
+    from typing import Any, cast
+    from core.exceptions import DependencyInjectionError
+    from tests.conftest import MockBlendData
+
+    bdata = MockBlendData()
+    with pytest.raises(DependencyInjectionError):
+        ProjectTextureRelinker.is_image_valid(None, blend_data=cast(Any, None))
+    with pytest.raises(DependencyInjectionError):
+        ProjectTextureRelinker.resolve_absolute_image_path("//a.png", blend_data=cast(Any, None))
+    with pytest.raises(DependencyInjectionError):
+        ProjectTextureRelinker.relink_images([], [], blend_data=cast(Any, None))
+
+    # max_depth=0 must index files at root depth, and deduplicate overlapping roots
+    root = tmp_path / "proj"
+    sub = root / "nested"
+    sub.mkdir(parents=True)
+    f0 = root / "albedo.png"
+    f1 = sub / "deep.png"
+    f0.write_bytes(b"png")
+    f1.write_bytes(b"png")
+    idx0 = ProjectTextureRelinker.build_texture_index([root, str(root)], max_depth=0)
+    assert len(idx0.get("albedo.png", [])) == 1
+    assert "deep.png" not in idx0
+
+    # Double extension .png.dds reverse lookup
+    idx_dds = ProjectTextureRelinker.build_texture_index([root], max_depth=1)
+    assert ProjectTextureRelinker.find_matching_file("albedo.png.dds", "", idx_dds) == f0
+
+    # UDIM tile validation
+    tile_file = sub / "diff_1001.png"
+    tile_file.write_bytes(b"png")
+    udim_img = MagicMock(
+        source="TILED",
+        packed_file=None,
+        packed_files=[],
+        filepath=str(sub / "diff_<UDIM>.png"),
+        tiles=[MagicMock(number=1001)],
+    )
+    assert ProjectTextureRelinker.is_image_valid(udim_img, blend_data=bdata) is True
+
+    # Rollback on reload failure + empty-name accounting + single-subdir Blender '//' relative path on Windows
+    rel_img = MagicMock(source="FILE", packed_file=None, packed_files=[], filepath="//textures/albedo.png")
+    rel_img.name = "ArbitraryDatablockName"
+    bad_img = MagicMock(source="FILE", packed_file=None, packed_files=[], filepath="orig/albedo.png")
+    bad_img.name = "albedo.png"
+    unnamed = MagicMock(source="FILE", packed_file=None, packed_files=[], filepath="")
+    unnamed.name = ""
+    with patch("core.texture_relinker.reload_image_buffer", side_effect=RuntimeError("reload fail")):
+        summary = ProjectTextureRelinker.relink_images([bad_img, unnamed], [root], blend_data=bdata)
+    assert summary.relinked == 0
+    assert summary.missing_unresolved == 2
+    assert bad_img.filepath == "orig/albedo.png"
+
+    with patch("core.texture_relinker.reload_image_buffer", return_value=True):
+        ok_summary = ProjectTextureRelinker.relink_images([rel_img], [root], blend_data=bdata)
+    assert ok_summary.relinked == 1

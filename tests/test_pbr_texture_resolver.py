@@ -3,8 +3,11 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from core.texture_resolver import (
     PBRTextureResolver,
@@ -389,3 +392,49 @@ def test_operator_import_pbr_set_invoke_opens_fileselect():
         assert res == {"RUNNING_MODAL"}
         assert op.directory == "C:/Textures"
         mock_ctx.window_manager.fileselect_add.assert_called_once_with(op)
+
+
+def test_resolver_di_socket_priority_and_anti_false_positive_tokens():
+    from typing import Any, cast
+    from core.exceptions import DependencyInjectionError
+
+    with pytest.raises(DependencyInjectionError):
+        PBRTextureResolver.resolve_material_textures([], [], blend_data=cast(Any, None))
+
+    # Socket priority: NORMAL_MAP / SEPARATE_COLOR / Emission Color must NOT collapse to ALBEDO
+    norm_node = MockNode("N", "NORMAL_MAP")
+    sep_node = MockNode("S", "SEPARATE_COLOR")
+    tex_norm = MockNode("TexN", "TEX_IMAGE")
+    tex_norm.outputs = [
+        SimpleNamespace(links=[SimpleNamespace(to_node=norm_node, to_socket=SimpleNamespace(name="Color"))])
+    ]
+    assert PBRTextureResolver.deduce_texture_type_from_sockets(tex_norm) == "NORMAL"  # type: ignore[arg-type]
+
+    tex_sep = MockNode("TexS", "TEX_IMAGE")
+    tex_sep.outputs = [
+        SimpleNamespace(links=[SimpleNamespace(to_node=sep_node, to_socket=SimpleNamespace(name="Color"))])
+    ]
+    assert PBRTextureResolver.deduce_texture_type_from_sockets(tex_sep) == "COMP"  # type: ignore[arg-type]
+
+    tex_em = MockNode("TexE", "TEX_IMAGE")
+    tex_em.outputs = [
+        SimpleNamespace(
+            links=[
+                SimpleNamespace(
+                    to_node=SimpleNamespace(type="BSDF_PRINCIPLED"), to_socket=SimpleNamespace(name="Emission Color")
+                )
+            ]
+        )
+    ]
+    assert PBRTextureResolver.deduce_texture_type_from_sockets(tex_em) == "EMISSIVE"  # type: ignore[arg-type]
+
+    # Anti-false-positive filename token checks
+    dummy_tex = MockNode("Tex", "TEX_IMAGE")
+    assert PBRTextureResolver.deduce_texture_type(dummy_tex, r"D:\dir\column_roughness.png") == "ROUGHNESS"  # type: ignore[arg-type]
+    assert PBRTextureResolver.deduce_texture_type(dummy_tex, r"D:\dir\helmet_emissive.png") == "EMISSIVE"  # type: ignore[arg-type]
+    assert PBRTextureResolver.deduce_texture_type(dummy_tex, r"D:\dir\armor_roughness.png") == "ROUGHNESS"  # type: ignore[arg-type]
+
+    # Empty material or UNKNOWN texture_type must return None
+    idx = {"foo_comp.png": [Path("foo_comp.png")]}
+    assert PBRTextureResolver.find_texture_by_preset_pattern("A", "", "ALBEDO", idx) is None
+    assert PBRTextureResolver.find_texture_by_preset_pattern("A", "Mat", "UNKNOWN", idx) is None

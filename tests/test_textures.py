@@ -16,10 +16,11 @@ import tempfile
 from typing import Any, cast
 import numpy as np
 from PIL import Image
+import pytest
 
-from core.pbr_presets import PBRImporterPresetManager
+from core.pbr_presets import PBRImporterPresetManager, PBRImportPresetManager
 from core.shader_tracer import ShaderTracer
-from core.textures import TextureChannelPacker, TexturePoolManager, write_png_direct
+from core.textures import TextureChannelPacker, TexturePoolManager
 from tests.conftest import MockBlendData
 
 
@@ -179,11 +180,28 @@ def test_reroute_cycle_protection():
 
 
 def test_pack_orm_ue5():
+    from tests.conftest import MockBlendData
+
     mat = DummyMaterial()
+    preset = {
+        "maps": [
+            {
+                "id": "orm",
+                "export_suffix": "_ORM",
+                "channels": {
+                    "r": {"target": "Ambient Occlusion", "default": 1.0},
+                    "g": {"target": "Roughness", "default": 0.5},
+                    "b": {"target": "Metallic", "default": 0.0},
+                },
+            }
+        ]
+    }
     with tempfile.TemporaryDirectory() as tmpdir:
-        out_path = os.path.join(tmpdir, "T_Test_ORM.png")
-        success = TextureChannelPacker.pack_orm_ue5(mat, out_path, (128, 128))
-        assert success is True
+        futs = TextureChannelPacker.pack_material_preset(
+            mat, preset, tmpdir, asset_name="T_Test", target_size=(128, 128), blend_data=MockBlendData()
+        )
+        assert all(TexturePoolManager.wait_all(futs, timeout=10.0))
+        out_path = os.path.join(tmpdir, "T_Test_M_TestPBR_ORM.png")
         assert os.path.exists(out_path)
 
         with Image.open(out_path) as img:
@@ -197,13 +215,29 @@ def test_pack_orm_ue5():
 
 
 def test_pack_maskmap_unity_smoothness():
-    mat = DummyMaterial()
-    with tempfile.TemporaryDirectory() as tmpdir:
-        out_path = os.path.join(tmpdir, "T_Test_MaskMap.png")
-        success = TextureChannelPacker.pack_maskmap_unity(mat, out_path, (64, 64))
-        assert success is True
-        assert os.path.exists(out_path)
+    from tests.conftest import MockBlendData
 
+    mat = DummyMaterial()
+    preset = {
+        "maps": [
+            {
+                "id": "maskmap",
+                "export_suffix": "_MaskMap",
+                "channels": {
+                    "r": {"target": "Metallic", "default": 0.0},
+                    "g": {"target": "Ambient Occlusion", "default": 1.0},
+                    "b": {"target": "Detail Mask", "default": 0.0},
+                    "a": {"target": "Roughness", "invert": True, "default": 0.5},
+                },
+            }
+        ]
+    }
+    with tempfile.TemporaryDirectory() as tmpdir:
+        futs = TextureChannelPacker.pack_material_preset(
+            mat, preset, tmpdir, asset_name="T_Test", target_size=(64, 64), blend_data=MockBlendData()
+        )
+        assert all(TexturePoolManager.wait_all(futs, timeout=10.0))
+        out_path = os.path.join(tmpdir, "T_Test_M_TestPBR_MaskMap.png")
         with Image.open(out_path) as img:
             arr = np.asarray(img)
             assert np.allclose(arr[:, :, 0], 191, atol=1)
@@ -213,10 +247,18 @@ def test_pack_maskmap_unity_smoothness():
 
 
 def test_pack_comp_msfs():
+    from tests.conftest import MockBlendData
+
     mat = DummyMaterial()
+    preset = PBRImportPresetManager.get_preset("msfs_2024_comp")
+    assert preset is not None
+    comp_map = next(m for m in preset["maps"] if m["id"] == "comp")  # type: ignore[index]
     with tempfile.TemporaryDirectory() as tmpdir:
-        out_path_msfs = os.path.join(tmpdir, "T_Test_COMP.png")
-        assert TextureChannelPacker.pack_comp_msfs(mat, out_path_msfs, (64, 64)) is True
+        futs = TextureChannelPacker.pack_material_preset(
+            mat, {"maps": [comp_map]}, tmpdir, asset_name="T_Test", target_size=(64, 64), blend_data=MockBlendData()
+        )
+        assert all(TexturePoolManager.wait_all(futs, timeout=10.0))
+        out_path_msfs = os.path.join(tmpdir, "T_Test_M_TestPBR_COMP.png")
         with Image.open(out_path_msfs) as img1:
             arr1 = np.asarray(img1)
             assert np.all(arr1[:, :, 0] == 255)
@@ -249,21 +291,31 @@ def test_convert_normal_directx():
             return PixelsWrapper(self._pixels)
 
     src_img = DummyNormalImage()
-    with tempfile.TemporaryDirectory() as tmpdir:
-        out_path = os.path.join(tmpdir, "T_Normal_DirectX.png")
-        success = TextureChannelPacker.convert_normal_directx(src_img, out_path, (64, 64))
-        assert success is True
-        assert os.path.exists(out_path)
+    mat = DummyMaterial(normal_node=DummyTexImageNode(src_img))
+    dx_preset = {
+        "maps": [
+            {
+                "id": "normal",
+                "export_suffix": "_NormalDX",
+                "normal_format": "DIRECTX",
+                "channels": {"rgb": {"target": "Normal"}, "a": {"target": "Alpha", "default": 1.0}},
+            }
+        ]
+    }
+    from tests.conftest import MockBlendData
 
+    with tempfile.TemporaryDirectory() as tmpdir:
+        futs = TextureChannelPacker.pack_material_preset(
+            mat, dx_preset, tmpdir, asset_name="T", target_size=(64, 64), blend_data=MockBlendData()
+        )
+        assert all(TexturePoolManager.wait_all(futs, timeout=10.0))
+        out_path = os.path.join(tmpdir, "T_M_TestPBR_NormalDX.png")
         with Image.open(out_path) as img:
             arr = np.asarray(img)
             assert np.allclose(arr[:, :, 0], 128, atol=1)
             assert np.allclose(arr[:, :, 1], 64, atol=1)
             assert np.all(arr[:, :, 2] == 255)
             assert np.all(arr[:, :, 3] == 255)
-
-    # Null / zero size image returns False
-    assert TextureChannelPacker.convert_normal_directx(None, "dummy.png") is False
 
 
 def test_convert_normal_directx_nan_inf_sanitization():
@@ -291,55 +343,30 @@ def test_convert_normal_directx_nan_inf_sanitization():
             return PixelsWrapper(self._pixels)
 
     src_img = CorruptNormalImage()
-    with tempfile.TemporaryDirectory() as tmpdir:
-        out_path = os.path.join(tmpdir, "T_Normal_Sanitized.png")
-        success = TextureChannelPacker.convert_normal_directx(src_img, out_path, (32, 32))
-        assert success is True
-        assert os.path.exists(out_path)
+    mat = DummyMaterial(normal_node=DummyTexImageNode(src_img))
+    dx_preset = {
+        "maps": [
+            {
+                "id": "normal",
+                "export_suffix": "_NormalSanitized",
+                "normal_format": "DIRECTX",
+                "channels": {"rgb": {"target": "Normal"}},
+            }
+        ]
+    }
+    from tests.conftest import MockBlendData
 
+    with tempfile.TemporaryDirectory() as tmpdir:
+        futs = TextureChannelPacker.pack_material_preset(
+            mat, dx_preset, tmpdir, asset_name="T", target_size=(32, 32), blend_data=MockBlendData()
+        )
+        assert all(TexturePoolManager.wait_all(futs, timeout=10.0))
+        out_path = os.path.join(tmpdir, "T_M_TestPBR_NormalSanitized.png")
         with Image.open(out_path) as img:
             arr = np.asarray(img)
-            # NaN in Red -> 0.5 -> 128
             assert np.allclose(arr[:, :, 0], 128, atol=1)
-            # Inf in Green -> 1.0 -> inverted for DirectX (255 - 255 = 0)
             assert np.allclose(arr[:, :, 1], 0, atol=1)
-            # -Inf in Blue -> 0.0 -> 0
             assert np.all(arr[:, :, 2] == 0)
-
-
-def test_save_array_to_disk_dimensions():
-    with tempfile.TemporaryDirectory() as tmpdir:
-        # 2D Grayscale
-        arr_2d = np.full((32, 32), 100, dtype=np.uint8)
-        p_2d = os.path.join(tmpdir, "test_2d.png")
-        assert TextureChannelPacker._save_array_to_disk(arr_2d, p_2d) is True
-        with Image.open(p_2d) as img_2d:
-            assert img_2d.mode == "L"
-
-        # 3D 1-channel
-        arr_3d_1 = np.full((32, 32, 1), 150, dtype=np.uint8)
-        p_3d_1 = os.path.join(tmpdir, "test_3d_1.png")
-        assert TextureChannelPacker._save_array_to_disk(arr_3d_1, p_3d_1) is True
-        with Image.open(p_3d_1) as img_3d_1:
-            assert img_3d_1.mode == "L"
-
-        # 3D 3-channel RGB
-        arr_rgb = np.full((32, 32, 3), 200, dtype=np.uint8)
-        p_rgb = os.path.join(tmpdir, "test_rgb.png")
-        assert TextureChannelPacker._save_array_to_disk(arr_rgb, p_rgb) is True
-        with Image.open(p_rgb) as img_rgb:
-            assert img_rgb.mode == "RGB"
-
-        # 3D 4-channel RGBA
-        arr_rgba = np.full((32, 32, 4), 255, dtype=np.uint8)
-        p_rgba = os.path.join(tmpdir, "test_rgba.png")
-        assert TextureChannelPacker._save_array_to_disk(arr_rgba, p_rgba) is True
-        with Image.open(p_rgba) as img_rgba:
-            assert img_rgba.mode == "RGBA"
-
-        # Invalid arrays
-        assert TextureChannelPacker._save_array_to_disk(None, p_rgba) is False  # type: ignore
-        assert TextureChannelPacker._save_array_to_disk(np.empty((0, 0), dtype=np.uint8), p_rgba) is False
 
 
 def test_texture_pool_manager_worker_exception_handling():
@@ -384,35 +411,6 @@ def test_texture_pool_manager_submit_and_wait_all():
 def test_texture_pool_manager_wait_empty():
     assert TexturePoolManager.wait_all([]) == []
     TexturePoolManager.shutdown()
-
-
-def test_write_png_direct_8bit_and_16bit():
-    with tempfile.TemporaryDirectory() as tmpdir:
-        # 8-bit RGB
-        arr_8_rgb = np.full((32, 32, 3), 128, dtype=np.uint8)
-        p_8_rgb = os.path.join(tmpdir, "test_8_rgb.png")
-        assert write_png_direct(p_8_rgb, arr_8_rgb, bit_depth=8) is True
-        assert os.path.exists(p_8_rgb)
-        with Image.open(p_8_rgb) as img_read:
-            assert img_read.size == (32, 32)
-            assert img_read.mode == "RGB"
-
-        # 16-bit RGBA
-        arr_16_rgba = np.full((16, 16, 4), 32768, dtype=np.uint16)
-        p_16_rgba = os.path.join(tmpdir, "test_16_rgba.png")
-        assert write_png_direct(p_16_rgba, arr_16_rgba, bit_depth=16) is True
-        assert os.path.exists(p_16_rgba)
-
-        # Verify 16-bit PNG header directly (byte 24 in PNG stream is bit depth)
-        with open(p_16_rgba, "rb") as f:
-            header = f.read(30)
-            assert header[:8] == b"\x89PNG\r\n\x1a\n"
-            # IHDR chunk: 4 bytes length, 4 bytes "IHDR", 4 bytes width, 4 bytes height, 1 byte bit depth
-            bit_depth_byte = header[24]
-            assert bit_depth_byte == 16
-
-        # Invalid array
-        assert write_png_direct(os.path.join(tmpdir, "invalid.png"), cast(Any, None)) is False
 
 
 def test_pack_material_preset_ue5():
@@ -643,106 +641,52 @@ def test_shader_tracer_methods():
     assert ShaderTracer.trace_upstream_channel(None, "Base Color") == (None, 0, False, None)
 
 
-def test_srgb_oetf_conversion_flag():
-    """Verify that _extract_from_image respects apply_srgb_oetf flag."""
-    from unittest.mock import MagicMock
-
-    img_mock = MagicMock()
-    img_mock.size = (2, 2)
-    # 4 pixels RGBA with linear mid-gray (0.18 linear ~ 0.458 sRGB)
-    raw = np.full(16, 0.18, dtype=np.float32)
-    img_mock.pixels.foreach_get = lambda buf: np.copyto(buf, raw)
-
-    fallback = np.zeros((2, 2), dtype=np.uint8)
-
-    # Linear extraction (default)
-    linear_out = ShaderTracer._extract_from_image(img_mock, (2, 2), 0, fallback, bit_depth=8, apply_srgb_oetf=False)
-    # 0.18 * 255 = ~46
-    assert abs(int(linear_out[0, 0]) - int(round(0.18 * 255))) <= 1
-
-    # sRGB OETF extraction
-    srgb_out = ShaderTracer._extract_from_image(img_mock, (2, 2), 0, fallback, bit_depth=8, apply_srgb_oetf=True)
-    # sRGB transfer function elevates 0.18 to ~117 (0.458 * 255)
-    assert int(srgb_out[0, 0]) > int(linear_out[0, 0]) + 50
-
-
-def test_shader_tracer_srgb_scalar_linearization_inversion():
-    """Verify _extract_from_image inverts sRGB OETF when scalar data is loaded from sRGB image."""
-    from unittest.mock import MagicMock
-
-    img_mock = MagicMock()
-    img_mock.size = (2, 2)
-    img_mock.colorspace_settings.name = "sRGB"
-    # Blender foreach_get delivers linearized float: 0.18 linear
-    raw = np.full(16, 0.18, dtype=np.float32)
-    img_mock.pixels.foreach_get = lambda buf: np.copyto(buf, raw)
-
-    fallback = np.zeros((2, 2), dtype=np.uint8)
-
-    # When extracting a scalar data channel (apply_srgb_oetf=False) from an sRGB-tagged image,
-    # it must re-encode / invert OETF to recover the original byte value (~117)
-    scalar_out = ShaderTracer._extract_from_image(img_mock, (2, 2), 0, fallback, bit_depth=8, apply_srgb_oetf=False)
-    assert int(scalar_out[0, 0]) >= 110
-
-
-def test_pure_numpy_bilinear_resampler_accuracy():
-    """Verify resample_channel_bilinear_numpy accurately downsamples and upsamples with pixel-center alignment."""
-    # Create test ramp: 4x4 array
-    src = np.array(
-        [
-            [0, 32, 64, 96],
-            [32, 64, 96, 128],
-            [64, 96, 128, 160],
-            [96, 128, 160, 192],
-        ],
-        dtype=np.uint8,
-    )
-
-    # 1. Exact integer downsampling (4x4 -> 2x2 box average)
-    down = ShaderTracer.resample_channel_bilinear_numpy(src, 2, 2, bit_depth=8)
-    assert down.shape == (2, 2)
-    # Top-left block average: (0 + 32 + 32 + 64) / 4 = 32
-    assert down[0, 0] == 32
-
-    # 2. General bilinear upsampling (4x4 -> 8x8)
-    up = ShaderTracer.resample_channel_bilinear_numpy(src, 8, 8, bit_depth=8)
-    assert up.shape == (8, 8)
-    assert up.dtype == np.uint8
-    # Center monotonicity
-    assert up[0, 0] <= up[0, 7]
-    assert up[0, 0] <= up[7, 0]
-
-    # 3. 16-bit support
-    src_16 = src.astype(np.uint16) * 257
-    res_16 = ShaderTracer.resample_channel_bilinear_numpy(src_16, 2, 2, bit_depth=16)
-    assert res_16.dtype == np.uint16
-    assert abs(int(res_16[0, 0]) - 32 * 257) <= 1
-
-
-def test_shader_tracer_pillow_absent_fallback_parity():
-    """Verify _extract_from_image runs the pure-NumPy bilinear resampler without Pillow."""
-    from unittest.mock import MagicMock
-
-    img_mock = MagicMock()
-    img_mock.size = (4, 4)
-    # 4x4 image with gradient
-    ramp = np.linspace(0.0, 1.0, 16, dtype=np.float32)
-    raw = np.zeros(64, dtype=np.float32)
-    raw[0::4] = ramp  # Red channel
-    img_mock.pixels.foreach_get = lambda buf: np.copyto(buf, raw)
-
-    fallback = np.zeros((2, 2), dtype=np.uint8)
-
-    out_numpy = ShaderTracer._extract_from_image(img_mock, (2, 2), 0, fallback, bit_depth=8, apply_srgb_oetf=False)
-    assert out_numpy.shape == (2, 2)
-    assert out_numpy.dtype == np.uint8
-    # Should be smooth gradient, not unhandled or corrupted
-    assert out_numpy[0, 0] < out_numpy[1, 1]
-
-
 def test_shader_tracer_bake_socket_di_without_bpy_data():
     """Verify bake_material_socket safely fails closed when images container is absent."""
     from unittest.mock import MagicMock
 
     mat = MagicMock(use_nodes=True, node_tree=MagicMock())
     assert ShaderTracer.bake_material_socket(mat, "Base Color", (32, 32), blend_data=MockBlendData()) is None
+
+
+def test_packer_vertical_flip_normal16_and_security_guards():
+    from unittest.mock import MagicMock
+    from core.exceptions import DependencyInjectionError
+    from core.textures import _SRGB_TARGETS
+
+    with pytest.raises(DependencyInjectionError):
+        TextureChannelPacker.pack_material_preset(MagicMock(), {"maps": []}, "out", blend_data=cast(Any, None))
+
+    # "Emission Color" must trigger sRGB OETF
+    assert "emission color" in _SRGB_TARGETS
+
+    # Non-symmetric bottom-up source image -> top row in packed PNG must equal Blender's top row!
+    # Row 0 (bottom) = 0.0 (black), Row 1 (top) = 1.0 (white)
+    mat = DummyMaterial()
+    top_bot_img = MagicMock()
+    top_bot_img.size = (2, 2)
+    top_bot_img.name = "Grad.png"
+    top_bot_img.colorspace_settings = None
+    buf = np.zeros(16, dtype=np.float32)
+    buf[8:] = 1.0  # row 1 (Blender top) = white, row 0 (Blender bottom) = black
+    top_bot_img.pixels.foreach_get = lambda dest: np.copyto(dest, buf)
+    mat.node_tree.nodes[0].inputs["Base Color"] = DummySocket(
+        [1.0, 1.0, 1.0, 1.0], linked_node=DummyTexImageNode(top_bot_img)
+    )
+
+    preset = {"maps": [{"id": "albedo", "export_suffix": "_BC", "channels": {"rgb": {"target": "Base Color"}}}]}
+    with tempfile.TemporaryDirectory() as tmpdir:
+        futs = TextureChannelPacker.pack_material_preset(
+            mat, preset, tmpdir, asset_name="Grad", target_size=(2, 2), blend_data=MockBlendData()
+        )
+        assert all(TexturePoolManager.wait_all(futs, timeout=10.0))
+        with Image.open(os.path.join(tmpdir, "Grad_M_TestPBR_BC.png")) as im_out:
+            arr_out = np.asarray(im_out)
+            assert int(arr_out[0, 0, 0]) == 255  # top row of PNG is white
+            assert int(arr_out[1, 0, 0]) == 0  # bottom row of PNG is black
+
+        # 16-bit normal fallback uses 32768 / 65535 (not 128 / 255)
+        n16 = TextureChannelPacker._assemble_normal_map(
+            mat, {"rgb": {"target": "Normal"}}, (2, 2), "NONE", 16, 65535, np.uint16
+        )
+        assert tuple(n16[0, 0]) == (32768, 32768, 65535)
