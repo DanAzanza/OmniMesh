@@ -298,6 +298,83 @@ class TestExportPipeline(unittest.TestCase):
                 self.assertTrue((tmp_path / "Textures" / "shaders" / "SM_ImpExp_Octahedral_UE5.hlsl").is_file())
                 self.assertTrue((tmp_path / "Textures" / "README_SM_ImpExp_UE5_SETUP.txt").is_file())
 
+    def test_msfs_project_package_multiscene_non_meter_and_skeletal(self) -> None:
+        """Verify live skeletal MSFS package export under cm scale and multi-scene isolation."""
+        import bmesh
+        from exporters.msfs_export import MSFSExporter
+
+        with in_blender_sandbox() as scene:
+            if scene is None or bpy is None:
+                return
+
+            other_scene = bpy.data.scenes.new("OtherScene")
+            other_mesh = bpy.data.meshes.new("OtherMesh")
+            other_obj = bpy.data.objects.new("Unrelated_OtherScene_Obj", other_mesh)
+            other_scene.collection.objects.link(other_obj)
+
+            try:
+                scene.unit_settings.scale_length = 0.01
+                props: Any = scene.lod_tool  # type: ignore[attr-defined]
+                props.asset_category = "HERO_CHARACTER"
+                props.msfs_target_version = "2024"
+
+                root_col = bpy.data.collections.new("C172_Skel")
+                scene.collection.children.link(root_col)
+                lod0_col = bpy.data.collections.new("C172_Skel_LOD0")
+                root_col.children.link(lod0_col)
+                spatial_col = bpy.data.collections.new("C172_Skel_Spatial")
+                root_col.children.link(spatial_col)
+
+                arm_data = bpy.data.armatures.new("C172_Skel_Arm")
+                arm_obj = bpy.data.objects.new("C172_Skel_Rig", arm_data)
+                arm_obj.location = (10.0, 20.0, 30.0)
+                lod0_col.objects.link(arm_obj)
+
+                mesh = bpy.data.meshes.new("C172_Skel_Mesh")
+                bm = bmesh.new()
+                bmesh.ops.create_cube(bm, size=2.0)
+                bm.to_mesh(mesh)
+                bm.free()
+                mesh_obj = bpy.data.objects.new("C172_Skel_Body", mesh)
+                mesh_obj.location = (5.0, 0.0, 0.0)
+                mesh_obj.parent = arm_obj
+                arm_mod = mesh_obj.modifiers.new(name="Armature", type="ARMATURE")
+                arm_mod.object = arm_obj  # type: ignore[attr-defined]
+                lod0_col.objects.link(mesh_obj)
+
+                datum = bpy.data.objects.new("C172_Skel_Datum", None)
+                datum["msfs_id"] = "WEIGHT_AND_BALANCE:reference_datum_position"
+                spatial_col.objects.link(datum)
+                wheel = bpy.data.objects.new("C172_Skel_Wheel", None)
+                wheel.location = (0.0, 0.0, -100.0)
+                spatial_col.objects.link(wheel)
+
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    ok, msg = MSFSExporter.export_project_package(
+                        bpy.context,
+                        tmpdir,
+                        "C172_Skel",
+                        blend_data=bpy.data,
+                    )
+                    self.assertTrue(ok, f"Skeletal MSFS export failed: {msg}")
+                    pkg = Path(tmpdir)
+                    self.assertTrue((pkg / "model" / "C172_Skel_LOD0.gltf").is_file())
+                    self.assertTrue((pkg / "model" / "C172_Skel.xml").is_file())
+                    self.assertTrue((pkg / "model" / "model.cfg").is_file())
+                    self.assertTrue((pkg / "config" / "flight_model.cfg").is_file())
+                    self.assertIn("[model.options]", (pkg / "model" / "model.cfg").read_text(encoding="utf-8"))
+
+                self.assertAlmostEqual(arm_obj.location.x, 10.0, places=4)
+                self.assertAlmostEqual(mesh_obj.location.x, 5.0, places=4)
+                self.assertAlmostEqual(arm_obj.scale.x, 1.0, places=4)
+            finally:
+                if other_scene.name in bpy.data.scenes:
+                    bpy.data.scenes.remove(other_scene)
+                if other_obj.name in bpy.data.objects:
+                    bpy.data.objects.remove(other_obj)
+                if other_mesh.name in bpy.data.meshes:
+                    bpy.data.meshes.remove(other_mesh)
+
 
 if __name__ == "__main__":
     unittest.main()
