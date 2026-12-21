@@ -53,7 +53,7 @@
 ---
 
 ## 4. Robust Code Construction & Quality
-* **Flat Control Flow & Guard Clauses**: Use early returns/raises to keep nesting to at most **3 control-flow levels** (`if`/`for`/`while`/`try`) per function.
+* **Flat Control Flow & Guard Clauses**: Use early returns/raises to keep nesting to at most **3 control-flow levels** (`if`/`for`/`while`/`try`) per function. `elif` chains do not add nesting depth, and resource-scoping `with` blocks or a single top-level cleanup `try...finally` do not count as control-flow nesting.
 * **Single Level of Abstraction**: Keep orchestration separate from low-level manipulation without fragmenting clear switch/match or declarative blocks.
 * **Command-Query Separation (CQS) & Pure Functions**: Separate state-mutating commands from side-effect-free queries; never mutate inputs in-place unless explicitly marked in the function name/contract.
 * **No Boolean Behavioral Flags**: Avoid positional booleans that fork unrelated execution paths; split functions or use explicit enums/config objects (keyword-only option flags at API/IO boundaries are fine).
@@ -84,8 +84,8 @@
 ## 7. Quality Gate & Pre-Commit Audit
 * **CI Parity Gate**: For code changes, run the project's central verification script (per [`.agents/PROJECT.md`](PROJECT.md) or `KNOWLEDGE.md`) so formatters, linters, type checks, and tests pass deterministically. Skip for pure docs/comment edits.
 * **Subagent Pre-Commit Audit (`pre_commit_auditor`) — Large or Critical Changes Only**:
-  * **Default: Skip** for docs/configs, test-only edits, bugfixes, or changes $< 300$ lines once CI Parity passes.
-  * **Trigger only** for large cross-cutting changes ($\ge 300$ lines), security/concurrency/process-lifecycle logic, or on explicit request (`research` subagent, `Role: "Pre-Commit Auditor (pre_commit_auditor)"`).
+  * **Default: Skip** for docs/configs, test-only edits, bugfixes, pure mechanical extractions/formatting-only diffs, or changes $< 300$ *functional* lines once CI Parity passes.
+  * **Trigger only** for large cross-cutting changes ($\ge 300$ *functional* lines), security/concurrency/process- or RNA-lifecycle logic, or on explicit request (`research` subagent, `Role: "Pre-Commit Auditor (pre_commit_auditor)"`).
   * **Scope**: Check `git diff` strictly for objective `BLOCKER` issues (bugs, boundary breaches, resource/security leaks, missing negative tests).
 * **Zero Regression Enforcement**: Commits and pushes remain blocked until CI Parity passes (and `pre_commit_auditor` finds zero `BLOCKER`s, if triggered).
 

@@ -50,6 +50,7 @@ python scripts/verify_ci.py
   1. *Host Unit Tests (`tests/`)*: Fast pytest suite against `fake-bpy-module` stubs (`tests/conftest.py` provides canonical `MockVector`, `MockQuaternion`, `MockMeshObject`, and `MockAction` test doubles). Host coverage threshold is enforced via `[tool.coverage.report] fail_under` in `pyproject.toml`.
   2. *In-Blender Integration Tests (`tests/in_blender/`)*: Headless integration tests running inside a live Blender C-runtime via `scripts/run_blender_tests.py`. Note: `run_blender_tests.py` (`ensure_extension_zip`) only auto-builds `dist/omnimesh-v*.zip` when the archive is missing; always run `python scripts/build_extension.py` after editing `core/`, `exporters/`, `ui/`, `presets/`, or `__init__.py` before `verify_ci.py` so the in-Blender extension smoke test does not validate a stale ZIP.
   3. *Unified Coverage Gate*: `scripts/verify_ci.py` merges both coverage databases and enforces the configured unified coverage floor (`--fail-under` in `scripts/verify_ci.py`).
+  4. *Headless UI Operator Mock Contract*: UI operator tests must set `ctx.blend_data = fake_bpy.data` (because `resolve_blend_data` prefers explicit `context.blend_data` over `bpy.data`) and initialize `StringProperty` fields explicitly on manually instantiated operators (`op.filepath = ""`) rather than bending production code for incomplete mocks.
 * **Pinned Dev & CI Lockfile (`requirements-dev.lock`)**: Development and CI toolchains are pinned in `requirements-dev.lock`; keep it synchronized with `pyproject.toml` whenever dependencies change.
 * **Large 3D Binary Asset Limit**: Model files (`.blend`, `.fbx`, `.gltf`, `.bin`, `.dds`) and raw textures must not exceed **50 MB** in Git tracking. Temporary bake scratch files and `.coverage*` artifacts must remain `.gitignore`d.
 
@@ -105,6 +106,10 @@ Repository-specific component scopes required by `AGENTS.md` Section 6:
   * **Centralized RNA Lifecycle & Reentrancy Guards**: UI modules register and unregister Blender RNA classes exclusively via `register_classes` / `unregister_classes` (`ui/rna_helpers.py`), and bidirectional preset/property callbacks or state restorations must execute under `PresetSyncGuard` / `StateRestorationGuard` (`ui/properties/guards.py`) to prevent recursive RNA update cascades. New extension submodules must be listed in topological dependency order inside `_SUBMODULE_NAMES` (`__init__.py`).
   * **Operator vs. RNA Property Naming Contract**: All operator `bl_idname`s use the unified `omnimesh.*` namespace (`bpy.ops.omnimesh.*`), whereas persistent RNA property groups intentionally remain mounted at `scene.lod_tool` / `obj.lod_tool` / `mat.lod_tool`.
   * **Clean Path Initialization & Auto-Persistence**: Path properties (`DIR_PATH`, `FILE_PATH`) default to `""` (avoiding `//` relative path freezes per `BLENDER_KNOWLEDGE.md` §6) and auto-synchronize via `ui/properties/callbacks.py` to `user_state.json`.
+  * **Shared UI & CFG Helper Single Sources of Truth**: Reuse existing helpers rather than duplicating them:
+    * `ui/utils.py`: `resolve_blend_data(context)` and `resolve_ui_path(raw_path, context)` (central `//` path resolution without Windows UNC freezes).
+    * `ui/vehicle_helpers.py`: MSFS vehicle operator helpers (`find_scene_datum`, `apply_object_parent`, `acquire_updated_depsgraph`, `read_attachment_local_matrix`, `iter_view3d_regions`, `resolve_cfg_filepath`).
+    * `exporters/_msfs_cfg_helpers.py`: CFG transform and sanitization helpers (`read_obj_euler_xyz`, `relative_pos_bu`, `light_rel_pos_bu`, `sanitize_tag_value`).
 
 ### 1.2 Vehicle & Interactive Asset Scene-Graph Invariants
 * **Unified Scene Data Model (`{AssetName}_Config`)**:
