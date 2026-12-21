@@ -2,6 +2,7 @@
 
 > **Scope**: OmniMesh (LOD-Tool) architectural specifications, verification gates, module boundaries, and multi-engine export contracts.
 > **Cross-Reference**: For universal Blender platform invariants, C-API memory rules, and RNA lifecycle traps, refer to [`.agents/BLENDER_KNOWLEDGE.md`](BLENDER_KNOWLEDGE.md).
+> **Public Overview**: Keep [`docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md) (layering diagram, high-level ADRs, verification pyramid) in sync on major architectural changes.
 
 ---
 
