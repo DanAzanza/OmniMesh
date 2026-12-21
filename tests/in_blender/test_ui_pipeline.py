@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
+import tempfile
 from typing import TYPE_CHECKING, Any, cast
 import unittest
 
@@ -158,6 +160,131 @@ class TestUIPipeline(unittest.TestCase):
             self.assertFalse(scene_any.lod_tool.is_side_by_side_active)
             self.assertAlmostEqual(lod1_obj.location.x, orig_x, places=4)
             self.assertTrue(lod1_col.hide_viewport)
+
+    def test_vehicle_spatial_mirror_in_blender(self) -> None:
+        """Verify mirror_vehicle_marker reflects lateral markers and rejects centerline markers."""
+        with in_blender_sandbox() as scene:
+            if scene is None or bpy is None:
+                return
+            col = bpy.data.collections.new("SM_Vehicle_Spatial")
+            scene.collection.children.link(col)
+
+            marker = bpy.data.objects.new("Wheel_Main_L", None)
+            marker.location = (1.5, -0.5, 0.2)
+            marker["msfs_id"] = "FLIGHT_MODEL:CONTACT_POINTS:point.1"
+            marker["msfs_type"] = "CONTACT"
+            marker["msfs_section"] = "CONTACT_POINTS"
+            marker["msfs_key"] = "point.1"
+            marker["msfs_name_tag"] = "Wheel_Main_L"
+            col.objects.link(marker)
+            bpy.context.view_layer.objects.active = marker
+
+            ops_om: Any = cast(Any, bpy.ops).omnimesh
+            res_mir = ops_om.mirror_vehicle_marker()
+            self.assertEqual(res_mir, {"FINISHED"})
+
+            mirrored = bpy.data.objects.get("Wheel_Main_R")
+            self.assertIsNotNone(mirrored)
+            assert mirrored is not None
+            self.assertAlmostEqual(float(mirrored.location.x), -1.5, places=4)
+            self.assertAlmostEqual(float(mirrored.location.y), -0.5, places=4)
+            self.assertAlmostEqual(float(mirrored.location.z), 0.2, places=4)
+            self.assertIn(mirrored.name, col.objects)
+
+            # Negative boundary: centerline marker must be cancelled
+            center = bpy.data.objects.new("Wheel_Nose", None)
+            center.location = (0.0, 2.0, 0.0)
+            center["msfs_id"] = "FLIGHT_MODEL:CONTACT_POINTS:point.0"
+            center["msfs_type"] = "CONTACT"
+            col.objects.link(center)
+            bpy.context.view_layer.objects.active = center
+            self.assertEqual(ops_om.mirror_vehicle_marker(), {"CANCELLED"})
+
+    def test_vehicle_camera_look_through_and_restore_in_blender(self) -> None:
+        """Verify switching to a vehicle camera saves and restores the original scene camera."""
+        with in_blender_sandbox() as scene:
+            if scene is None or bpy is None:
+                return
+            orig_cam_data = bpy.data.cameras.new("OrigCamData")
+            orig_cam = bpy.data.objects.new("OrigCam", orig_cam_data)
+            scene.collection.objects.link(orig_cam)
+            scene.camera = orig_cam
+
+            veh_cam_data = bpy.data.cameras.new("PilotCamData")
+            veh_cam = bpy.data.objects.new("PilotCam", veh_cam_data)
+            veh_cam["msfs_camera_index"] = 0
+            scene.collection.objects.link(veh_cam)
+            bpy.context.view_layer.objects.active = veh_cam
+
+            ops_om: Any = cast(Any, bpy.ops).omnimesh
+            self.assertEqual(ops_om.look_through_vehicle_camera(), {"FINISHED"})
+            self.assertEqual(scene.camera, veh_cam)
+            self.assertEqual(scene.get("omnimesh_previous_scene_camera"), "OrigCam")
+
+            self.assertEqual(ops_om.restore_scene_camera(), {"FINISHED"})
+            self.assertEqual(scene.camera, orig_cam)
+            self.assertIsNone(scene.get("omnimesh_previous_scene_camera"))
+
+    def test_vehicle_attachment_add_in_blender(self) -> None:
+        """Verify add_vehicle_attachment spawns at cursor and parents to active ATTACH_ socket."""
+        with in_blender_sandbox() as scene:
+            if scene is None or bpy is None:
+                return
+            mesh_objs = create_hierarchy_fixture("SM_AttAsset")
+            for obj in mesh_objs:
+                obj.select_set(True)
+            bpy.context.view_layer.objects.active = mesh_objs[0]
+
+            ops_om: Any = cast(Any, bpy.ops).omnimesh
+            self.assertEqual(ops_om.initialize_asset(asset_name="SM_AttAsset"), {"FINISHED"})
+            scene.cursor.location = (0.5, 1.0, 0.25)
+
+            res_add = ops_om.add_vehicle_attachment(alias="Altimeter", attach_to_model="Interior")
+            self.assertEqual(res_add, {"FINISHED"})
+            att = bpy.data.objects.get("ATT_Altimeter")
+            self.assertIsNotNone(att)
+            assert att is not None
+            self.assertEqual(att.get("msfs_type"), "ATTACHMENT")
+            self.assertEqual(att.get("msfs_alias"), "Altimeter")
+            self.assertAlmostEqual(float(att.location.x), 0.5, places=4)
+            self.assertAlmostEqual(float(att.location.y), 1.0, places=4)
+            self.assertAlmostEqual(float(att.location.z), 0.25, places=4)
+
+            socket = bpy.data.objects.new("ATTACH_Panel", None)
+            socket.location = (1.0, 2.0, 3.0)
+            scene.collection.objects.link(socket)
+            bpy.context.view_layer.objects.active = socket
+            self.assertEqual(ops_om.add_vehicle_attachment(alias="Gauge", attach_to_model="Interior"), {"FINISHED"})
+            gauge = bpy.data.objects.get("ATT_Gauge")
+            self.assertIsNotNone(gauge)
+            assert gauge is not None
+            self.assertEqual(gauge.parent, socket)
+            self.assertEqual(gauge.get("msfs_attach_to_node"), "ATTACH_Panel")
+            self.assertAlmostEqual(float(gauge.location.length), 0.0, places=4)
+
+    def test_vehicle_lights_import_in_blender(self) -> None:
+        """Verify import_msfs_lights parses real systems.cfg entries and rejects missing paths."""
+        with in_blender_sandbox() as scene:
+            if scene is None or bpy is None:
+                return
+            ops_om: Any = cast(Any, bpy.ops).omnimesh
+            with tempfile.TemporaryDirectory() as tmp_dir:
+                missing_cfg = str(Path(tmp_dir) / "does_not_exist.cfg")
+                with self.assertRaises(RuntimeError):
+                    ops_om.import_msfs_lights(filepath=missing_cfg)
+
+                systems_cfg = Path(tmp_dir) / "systems.cfg"
+                systems_cfg.write_text(
+                    "[LIGHTS]\nlightdef.0 = Type:5#Index:0#LocalPosition:10,0,1#LocalRotation:0,0,0#EmMesh:MeshLanding\n",
+                    encoding="utf-8",
+                )
+                self.assertEqual(ops_om.import_msfs_lights(filepath=str(systems_cfg)), {"FINISHED"})
+
+                light_obj = bpy.data.objects.get("Light_MeshLanding")
+                self.assertIsNotNone(light_obj)
+                assert light_obj is not None
+                self.assertEqual(light_obj.type, "LIGHT")
+                self.assertTrue(bool(light_obj.get("msfs_id")))
 
 
 if __name__ == "__main__":
