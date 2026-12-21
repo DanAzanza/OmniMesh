@@ -92,6 +92,16 @@ def _resolve_eye_pose(region_3d: Any, view_persp: str, scene: Any) -> tuple[Any 
     return view_inv.translation.copy(), view_inv
 
 
+def _sync_preview_camera(base_name: str, eye_pos: Any, pose_mat: Any) -> None:
+    cam_obj = bpy.data.objects.get(f"{base_name}_Preview_Camera")
+    if not cam_obj or cam_obj.animation_data:
+        return
+    if (eye_pos - cam_obj.location).length_squared >= 1e-4:
+        cam_obj.location = eye_pos
+    if pose_mat is not None and hasattr(pose_mat, "to_euler"):
+        cam_obj.rotation_euler = pose_mat.to_euler()
+
+
 def sync_rig_to_viewport(base_name: str) -> Optional[float]:
     """Syncs preview rig and octahedral impostor target empties to the active 3D Viewport eye."""
     if not bpy:
@@ -115,12 +125,7 @@ def sync_rig_to_viewport(base_name: str) -> Optional[float]:
                 target_empty.location = eye_pos
 
         if rig_coll:
-            cam_obj = bpy.data.objects.get(f"{base_name}_Preview_Camera")
-            if cam_obj and not cam_obj.animation_data:
-                if (eye_pos - cam_obj.location).length_squared >= 1e-4:
-                    cam_obj.location = eye_pos
-                if pose_mat is not None and hasattr(pose_mat, "to_euler"):
-                    cam_obj.rotation_euler = pose_mat.to_euler()
+            _sync_preview_camera(base_name, eye_pos, pose_mat)
     except (ReferenceError, AttributeError) as exc:
         logger.debug("Impostor viewport sync skipped invalidated RNA ref: %s", exc)
         _ACTIVE_TIMERS.pop(base_name, None)

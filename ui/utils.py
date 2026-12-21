@@ -486,20 +486,24 @@ def get_asset_collection(context: Any, asset_name: str) -> Any | None:
     return bdata_colls.get(f"{asset_name}_LOD0") or bdata_colls.get(asset_name)
 
 
+def _collect_all_asset_base_meshes(context: Any) -> list[Any]:
+    all_meshes: list[Any] = []
+    seen: set[int] = set()
+    for a_name in get_available_asset_names(context):
+        coll_sub = get_asset_collection(context, a_name)
+        if coll_sub is None:
+            continue
+        for obj in coll_sub.objects:
+            if _is_base_render_mesh(obj) and id(obj) not in seen:
+                seen.add(id(obj))
+                all_meshes.append(obj)
+    return all_meshes
+
+
 def get_asset_base_meshes(context: Any, asset_name: str) -> list[Any]:
     """Retrieves all non-collider, non-impostor mesh objects belonging to the asset's LOD0."""
     if asset_name == "ALL":
-        all_meshes: list[Any] = []
-        seen: set[int] = set()
-        for a_name in get_available_asset_names(context):
-            coll_sub = get_asset_collection(context, a_name)
-            if coll_sub is None:
-                continue
-            for obj in coll_sub.objects:
-                if _is_base_render_mesh(obj) and id(obj) not in seen:
-                    seen.add(id(obj))
-                    all_meshes.append(obj)
-        return all_meshes
+        return _collect_all_asset_base_meshes(context)
 
     coll = get_asset_collection(context, asset_name)
     if coll is not None:

@@ -477,6 +477,42 @@ class ImpostorManager:
             bounds_dims[2],
         )
 
+    @staticmethod
+    def _cleanup_failed_impostor(
+        blend_data: BlendData,
+        impostor_obj: bpy.types.Object | None,
+        impostor_mesh: bpy.types.Mesh,
+    ) -> None:
+        if impostor_obj is not None and blend_data.objects is not None:
+            remove_datablock_safe(blend_data.objects, impostor_obj, do_unlink=True, label="impostor obj")
+        if blend_data.meshes.get(impostor_mesh.name):
+            remove_datablock_safe(blend_data.meshes, impostor_mesh, label="impostor mesh")
+
+    @classmethod
+    def _build_impostor_mesh_and_bounds(
+        cls,
+        all_coords: Sequence[Vector],
+        mode: str,
+        impostor_name: str,
+        blend_data: BlendData,
+    ) -> tuple[bpy.types.Mesh | None, tuple[float, float, float], Vector | tuple[float, float, float], bool]:
+        bounds_dims = (
+            max(max(c.x for c in all_coords) - min(c.x for c in all_coords), 0.5),
+            max(max(c.y for c in all_coords) - min(c.y for c in all_coords), 0.5),
+            max(max(c.z for c in all_coords) - min(c.z for c in all_coords), 0.5),
+        )
+        is_octahedral = mode in {"OCTAHEDRAL_HEMI", "OCTAHEDRAL_SPHERE"}
+        sphere_center, _ = compute_bounding_sphere(all_coords)
+        bm = (
+            ImpostorMeshBuilder.build_octahedral_cutout_polygon(
+                coords=all_coords, padding_pct=0.04, bevel_pct=0.25, center_origin=True
+            )
+            if is_octahedral
+            else ImpostorMeshBuilder.build_intersecting_quads(coords=all_coords, padding_pct=0.02)
+        )
+        impostor_mesh = cls._replace_impostor_mesh_datablock(impostor_name, bm, blend_data) if bm else None
+        return impostor_mesh, bounds_dims, sphere_center, is_octahedral
+
     @classmethod
     def generate_impostor_for_objects(
         cls,
@@ -505,22 +541,10 @@ class ImpostorManager:
         if not target_coll or not all_coords:
             return None
 
-        bounds_dims = (
-            max(max(c.x for c in all_coords) - min(c.x for c in all_coords), 0.5),
-            max(max(c.y for c in all_coords) - min(c.y for c in all_coords), 0.5),
-            max(max(c.z for c in all_coords) - min(c.z for c in all_coords), 0.5),
-        )
-        is_octahedral = mode in {"OCTAHEDRAL_HEMI", "OCTAHEDRAL_SPHERE"}
-        sphere_center, _ = compute_bounding_sphere(all_coords)
-        bm = (
-            ImpostorMeshBuilder.build_octahedral_cutout_polygon(
-                coords=all_coords, padding_pct=0.04, bevel_pct=0.25, center_origin=True
-            )
-            if is_octahedral
-            else ImpostorMeshBuilder.build_intersecting_quads(coords=all_coords, padding_pct=0.02)
-        )
         impostor_name = impostor_object_name or target_collection_name or f"{base_name}_LOD_Impostor"
-        impostor_mesh = cls._replace_impostor_mesh_datablock(impostor_name, bm, blend_data) if bm else None
+        impostor_mesh, bounds_dims, sphere_center, is_octahedral = cls._build_impostor_mesh_and_bounds(
+            all_coords, mode, impostor_name, blend_data
+        )
         if not impostor_mesh:
             return None
 
@@ -547,10 +571,7 @@ class ImpostorManager:
             return impostor_obj
         finally:
             if not completed:
-                if impostor_obj is not None and blend_data.objects is not None:
-                    remove_datablock_safe(blend_data.objects, impostor_obj, do_unlink=True, label="impostor obj")
-                if blend_data.meshes.get(impostor_mesh.name):
-                    remove_datablock_safe(blend_data.meshes, impostor_mesh, label="impostor mesh")
+                cls._cleanup_failed_impostor(blend_data, impostor_obj, impostor_mesh)
 
 
 def resolve_impostor_export_dir(

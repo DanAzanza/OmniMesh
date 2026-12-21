@@ -444,6 +444,21 @@ def _build_atlas_tile_uv(
     return comb_uv
 
 
+def _init_preview_material_surface(
+    blend_data: BlendData,
+    mat_name: str,
+    view_dir_mode: str,
+) -> bpy.types.Material:
+    mat = blend_data.materials.get(mat_name) or blend_data.materials.new(mat_name)
+    mat.use_nodes = True
+    mat.surface_render_method = "BLENDED"
+    mat.use_transparent_shadow = True
+    mat.use_backface_culling = view_dir_mode != "VIEWPORT_INCOMING"
+    if mat.node_tree:
+        mat.node_tree.nodes.clear()
+    return mat
+
+
 def create_octahedral_preview_material(
     mat_name: str,
     base_color_path: str,
@@ -467,24 +482,13 @@ def create_octahedral_preview_material(
     if not bpy:
         return None
 
-    mat = blend_data.materials.get(mat_name)
-    if not mat:
-        mat = blend_data.materials.new(mat_name)
-    mat.use_nodes = True
-
-    mat.surface_render_method = "BLENDED"
-    mat.use_transparent_shadow = True
-    mat.use_backface_culling = view_dir_mode != "VIEWPORT_INCOMING"
-
+    mat = _init_preview_material_surface(blend_data, mat_name, view_dir_mode)
     if not mat.node_tree:
         return mat
-    nodes = mat.node_tree.nodes
-    links = mat.node_tree.links
-    nodes.clear()
+    nodes, links = mat.node_tree.nodes, mat.node_tree.links
 
     out_node = nodes.new(type="ShaderNodeOutputMaterial")
     out_node.location = (1400, 0)
-
     bsdf = nodes.new(type="ShaderNodeBsdfPrincipled")
     bsdf.location = (1100, 0)
     links.new(bsdf.outputs["BSDF"], out_node.inputs["Surface"])
@@ -495,7 +499,6 @@ def create_octahedral_preview_material(
         if mode == "OCTAHEDRAL_SPHERE"
         else _build_hemi_octahedral_uv(nodes, links, sep_v)
     )
-
     comb_uv = _build_atlas_tile_uv(nodes, links, u_socket, v_socket, grid_size)
     _wire_octahedral_textures(
         nodes=nodes,

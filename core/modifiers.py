@@ -154,6 +154,15 @@ class ModifierManager:
                 mod.show_viewport = True
 
     @staticmethod
+    def _apply_single_modifier(obj: bpy.types.Object, mod_name: str, context: bpy.types.Context | None) -> None:
+        if context is not None:
+            override_ctx = cast(_TempOverrideContextProtocol, context)
+            with override_ctx.temp_override(active_object=obj, object=obj, selected_objects=[obj]):
+                bpy.ops.object.modifier_apply(modifier=mod_name)
+        else:
+            bpy.ops.object.modifier_apply(modifier=mod_name)
+
+    @staticmethod
     def apply_all_modifiers_in_place(
         obj: bpy.types.Object | None,
         preserve_armature: bool = True,
@@ -187,15 +196,9 @@ class ModifierManager:
                     mod.show_render = False
                     logger.debug("Could not remove hidden modifier %s: %s", mod.name, exc)
                 continue
-
             mod_name = mod.name
             try:
-                if context is not None:
-                    override_ctx = cast(_TempOverrideContextProtocol, context)
-                    with override_ctx.temp_override(active_object=obj, object=obj, selected_objects=[obj]):
-                        bpy.ops.object.modifier_apply(modifier=mod_name)
-                else:
-                    bpy.ops.object.modifier_apply(modifier=mod_name)
+                ModifierManager._apply_single_modifier(obj, mod_name, context)
                 applied_count += 1
             except (RuntimeError, AttributeError, TypeError) as exc:
                 failed_count += 1

@@ -96,6 +96,23 @@ def register_classes(
             log.warning("Could not register %s: %s", getattr(cls, "__name__", "cls"), exc)
 
 
+def _unregister_stale_rna_duplicates(
+    bpy_mod: Any,
+    bpy_types: Any,
+    cls: Any,
+    cls_name: str,
+    log: logging.Logger,
+) -> bool:
+    if bpy_types is None:
+        return False
+    unregistered_any = False
+    for rna_name in _resolve_rna_type_names(cls):
+        existing = getattr(bpy_types, rna_name, None)
+        if existing is not None and existing is not cls:
+            unregistered_any = _unregister_single_rna(bpy_mod, existing, cls_name, log) or unregistered_any
+    return unregistered_any
+
+
 def unregister_classes(
     bpy_mod: Any,
     classes: Sequence[Any],
@@ -109,12 +126,7 @@ def unregister_classes(
     bpy_types = getattr(bpy_mod, "types", None)
     for cls in reversed(classes):
         cls_name = getattr(cls, "__name__", "cls")
-        unregistered_any = False
-        if bpy_types is not None:
-            for rna_name in _resolve_rna_type_names(cls):
-                existing = getattr(bpy_types, rna_name, None)
-                if existing is not None and existing is not cls:
-                    unregistered_any = _unregister_single_rna(bpy_mod, existing, cls_name, log) or unregistered_any
+        unregistered_any = _unregister_stale_rna_duplicates(bpy_mod, bpy_types, cls, cls_name, log)
         if not unregistered_any or getattr(cls, "is_registered", False):
             try:
                 bpy_mod.utils.unregister_class(cls)

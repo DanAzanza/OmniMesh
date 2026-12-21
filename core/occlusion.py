@@ -271,6 +271,39 @@ class HardenedOcclusionCuller:
         visible_face_indices, candidate_set, is_high_poly = bvh_res
         return visible_face_indices, candidate_set, None, is_high_poly, False
 
+    @staticmethod
+    def _prepare_bmesh_tables(bm: bmesh.types.BMesh) -> int:
+        bm.faces.ensure_lookup_table()
+        bm.verts.ensure_lookup_table()
+        bm.edges.ensure_lookup_table()
+        bm.faces.index_update()
+        bm.normal_update()
+        return len(bm.faces)
+
+    @staticmethod
+    def _delete_culled_and_sanitize(
+        bm: bmesh.types.BMesh,
+        faces_to_delete: list[bmesh.types.BMVert | bmesh.types.BMEdge | bmesh.types.BMFace],
+        effective_mode: str,
+    ) -> None:
+        bmesh.ops.delete(bm, geom=faces_to_delete, context="FACES")
+        bm.faces.ensure_lookup_table()
+        bm.edges.ensure_lookup_table()
+        bm.verts.ensure_lookup_table()
+        bm.faces.index_update()
+        bm.edges.index_update()
+        if effective_mode != "ISLAND_ONLY":
+            from .topology_repair import TopologyRepairEngine
+
+            TopologyRepairEngine.fill_small_boundary_holes(bm, max_edges=6)
+        MeshSanitizer.execute_tier0_pure_hygiene(bm)
+
+    @staticmethod
+    def _compute_gpu_delta_local(obj: bpy.types.Object | None, delta_world: float | None) -> float | None:
+        if delta_world is None or not math.isfinite(delta_world) or delta_world <= 0.0:
+            return None
+        return float(delta_world) / max(get_parent_world_scale(obj))
+
     @classmethod
     def cull_interior_faces(
         cls,
@@ -283,92 +316,49 @@ class HardenedOcclusionCuller:
         mode: str = "ISLAND_ONLY",
         min_island_pixels: int = 4,
     ) -> dict[str, int]:
-        """
-        Detects and strips interior/occluded faces from BMesh.
-        Returns dictionary with 'culled_faces', 'culled_islands', and 'used_gpu_subpixel'.
-        """
+        """Strips interior/occluded faces from BMesh; returns culled face/island counts and GPU flag."""
         if mode not in _VALID_CULL_MODES:
             raise ValueError(f"Invalid occlusion culling mode {mode!r}; expected 'ISLAND_ONLY' or 'FACE_LEVEL'.")
         if not bmesh or not bm or len(bm.faces) == 0:
             return cls._empty_result()
-
         if _is_rigged_or_skinned(obj):
-            logger.debug(
-                "Skipping interior/visibility culling on rigged/skinned object '%s'",
-                obj.name if obj is not None else "",
-            )
+            logger.debug("Skipping interior/visibility culling on rigged/skinned object '%s'", obj.name if obj else "")
             return cls._empty_result()
 
-        bm.faces.ensure_lookup_table()
-        bm.verts.ensure_lookup_table()
-        bm.edges.ensure_lookup_table()
-        bm.faces.index_update()
-        bm.normal_update()
-        total_initial_faces = len(bm.faces)
-
+        total_initial_faces = cls._prepare_bmesh_tables(bm)
         islands = cls._find_connected_islands(bm)
         if len(islands) <= 1 and mode == "ISLAND_ONLY":
             return cls._empty_result()
-
         trans_slots = cls._build_transparency_table(obj, evaluate_alpha=evaluate_alpha)
         center, radius = compute_bounding_sphere([v.co for v in bm.verts])
         if radius < 1e-6 or not any(not trans_slots.get(f.material_index, False) for f in bm.faces):
             return cls._empty_result()
 
-        sx, sy, sz = get_parent_world_scale(obj)
-        obj_max_scale = max(sx, sy, sz)
-        gpu_delta_local: float | None = (
-            float(delta_world) / obj_max_scale
-            if (delta_world is not None and math.isfinite(delta_world) and delta_world > 0.0)
-            else None
-        )
-
+        c_xyz = (float(center[0]), float(center[1]), float(center[2]))
         vis_res = cls._evaluate_visibility(
-            bm,
-            islands,
-            trans_slots,
-            (float(center[0]), float(center[1]), float(center[2])),
-            radius,
-            ray_density,
-            gpu_delta_local,
+            bm, islands, trans_slots, c_xyz, radius, ray_density, cls._compute_gpu_delta_local(obj, delta_world)
         )
         if vis_res is None:
             return cls._empty_result()
-        visible_face_indices, candidate_set, gpu_face_hits, is_high_poly, dynamic_subpixel_active = vis_res
-
-        effective_mode = "ISLAND_ONLY" if (is_high_poly or dynamic_subpixel_active) else mode
-        faces_to_delete, culled_islands_count = cls._select_culled_faces(
+        vis_idx, cand_set, gpu_hits, is_high_poly, dyn_subpixel = vis_res
+        eff_mode = "ISLAND_ONLY" if (is_high_poly or dyn_subpixel) else mode
+        faces_to_del, culled_islands = cls._select_culled_faces(
             islands,
-            visible_face_indices,
-            candidate_set,
-            gpu_face_hits,
-            effective_mode=effective_mode,
+            vis_idx,
+            cand_set,
+            gpu_hits,
+            effective_mode=eff_mode,
             total_initial_faces=total_initial_faces,
-            dynamic_subpixel_active=dynamic_subpixel_active,
+            dynamic_subpixel_active=dyn_subpixel,
             min_island_pixels=max(1, int(min_island_pixels)),
         )
-
-        culled_count = len(faces_to_delete)
-        if culled_count <= 0 or culled_count >= total_initial_faces:
-            return {"culled_faces": 0, "culled_islands": 0, "used_gpu_subpixel": 1 if dynamic_subpixel_active else 0}
-
-        bmesh.ops.delete(bm, geom=faces_to_delete, context="FACES")
-        bm.faces.ensure_lookup_table()
-        bm.edges.ensure_lookup_table()
-        bm.verts.ensure_lookup_table()
-        bm.faces.index_update()
-        bm.edges.index_update()
-
-        if effective_mode != "ISLAND_ONLY":
-            from .topology_repair import TopologyRepairEngine
-
-            TopologyRepairEngine.fill_small_boundary_holes(bm, max_edges=6)
-
-        MeshSanitizer.execute_tier0_pure_hygiene(bm)
+        if not faces_to_del or len(faces_to_del) >= total_initial_faces:
+            return {"culled_faces": 0, "culled_islands": 0, "used_gpu_subpixel": 1 if dyn_subpixel else 0}
+        cls._delete_culled_and_sanitize(bm, faces_to_del, eff_mode)
         return {
-            "culled_faces": culled_count,
-            "culled_islands": culled_islands_count,
-            "used_gpu_subpixel": 1 if dynamic_subpixel_active else 0,
+            "culled_faces": len(faces_to_del),
+            "culled_islands": culled_islands,
+            "used_gpu_subpixel": 1 if dyn_subpixel else 0,
         }
 
     @staticmethod

@@ -170,6 +170,19 @@ def _clear_category_collections(
             )
 
 
+def _find_lod0_meshes_in_collections(colls: Any, primary_sub_asset: str, asset_name: str) -> list[Any]:
+    if colls is None:
+        return []
+    for cname in (f"{primary_sub_asset}_LOD0", primary_sub_asset, f"{asset_name}_LOD0", asset_name):
+        lod0_c = colls.get(cname)
+        if lod0_c is None:
+            continue
+        meshes = [o for o in lod0_c.objects if o.type == "MESH"]
+        if meshes:
+            return meshes
+    return []
+
+
 def _relink_imported_textures(
     folder: str,
     asset_name: str,
@@ -177,15 +190,9 @@ def _relink_imported_textures(
     lod_mesh_map: dict[int, list[Any]],
     bdata: Any,
 ) -> int:
-    lod0_objs = lod_mesh_map.get(0, [])
-    if not lod0_objs:
-        colls = bdata.collections
-        for cname in (f"{primary_sub_asset}_LOD0", primary_sub_asset, f"{asset_name}_LOD0", asset_name):
-            lod0_c = colls.get(cname) if colls is not None else None
-            if lod0_c is not None:
-                lod0_objs = [o for o in lod0_c.objects if o.type == "MESH"]
-                if lod0_objs:
-                    break
+    lod0_objs = lod_mesh_map.get(0, []) or _find_lod0_meshes_in_collections(
+        bdata.collections, primary_sub_asset, asset_name
+    )
     mats = PBRTextureResolver.extract_unique_materials_from_objects(lod0_objs) if lod0_objs else []
     if not mats:
         return 0

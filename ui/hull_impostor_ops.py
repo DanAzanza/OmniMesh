@@ -187,6 +187,24 @@ def _resolve_impostor_bake_settings(props: Any, *, use_lod: bool) -> tuple[int, 
     return calc_res, raw_mode, effective_mode, grid_size
 
 
+def _export_companion_shaders_suffix(base_name: str, tex_dir: str, grid_size: int, effective_mode: str) -> str:
+    if not export_companion_shaders:
+        return ""
+    try:
+        shader_res = export_companion_shaders(
+            base_name=base_name,
+            output_dir=tex_dir,
+            target_engine="ALL",
+            grid_size=grid_size,
+            alpha_scissor=0.5,
+            mode=effective_mode,
+        )
+        return f" (+{len(shader_res)} Shaders)" if shader_res else ""
+    except (OmniMeshError, OSError, ValueError) as sh_err:
+        logger.debug("Failed exporting companion shaders: %s", sh_err)
+        return ""
+
+
 def _finalize_impostor_outputs(
     res: Any,
     base_name: str,
@@ -218,20 +236,7 @@ def _finalize_impostor_outputs(
 
     if effective_mode in {"OCTAHEDRAL_HEMI", "OCTAHEDRAL_SPHERE"}:
         _attach_octahedral_viewport_billboard(res, base_name, context, bdata)
-        if export_companion_shaders:
-            try:
-                shader_res = export_companion_shaders(
-                    base_name=base_name,
-                    output_dir=tex_dir,
-                    target_engine="ALL",
-                    grid_size=grid_size,
-                    alpha_scissor=0.5,
-                    mode=effective_mode,
-                )
-                if shader_res:
-                    status += f" (+{len(shader_res)} Shaders)"
-            except (OmniMeshError, OSError, ValueError) as sh_err:
-                logger.debug("Failed exporting companion shaders: %s", sh_err)
+        status += _export_companion_shaders_suffix(base_name, tex_dir, grid_size, effective_mode)
     return status
 
 

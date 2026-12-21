@@ -349,6 +349,90 @@ def _configure_selected_bake_scene(
     bk.cage_extrusion, bk.max_ray_distance = max(1.0, max_span * 1.0), max(4.0, max_span * 2.5)
 
 
+def _run_selected_bake_passes(
+    scene: bpy.types.Scene,
+    context: bpy.types.Context | None,
+    bpy_rt: _BpyRuntimeProto,
+    bdata_imgs: bpy.types.BlendDataImages,
+    mesh_objs: list[bpy.types.Object],
+    target_impostor: bpy.types.Object,
+    base_name: str,
+    output_dir: str,
+    atlas_resolution: int,
+    bake_slot: bpy.types.ShaderNodeTexImage,
+    temp_images: list[bpy.types.Image],
+) -> dict[str, str]:
+    images = _prepare_bake_images(bdata_imgs, base_name, atlas_resolution, temp_images)
+    results = _execute_selected_to_active_passes(
+        context, bpy_rt, scene.render.bake, mesh_objs, target_impostor, bake_slot, base_name, output_dir, images
+    )
+    results["ORM"] = _pack_and_save_orm_image(
+        bdata_imgs, base_name, output_dir, atlas_resolution, images[0], images[2], images[3], temp_images
+    )
+    return results
+
+
+def _execute_selected_bake_guarded(
+    scene: bpy.types.Scene,
+    bdata_imgs: bpy.types.BlendDataImages,
+    mesh_objs: list[bpy.types.Object],
+    target_impostor: bpy.types.Object,
+    base_name: str,
+    output_dir: str,
+    atlas_resolution: int,
+    max_span: float,
+    bpy_rt: _BpyRuntimeProto,
+    configure_cycles_fn: Callable[..., tuple[str, list[str]]],
+    set_render_engine_fn: Callable[[bpy.types.Scene, str], None],
+    context: bpy.types.Context | None,
+    blend_data: BlendData,
+) -> dict[str, str]:
+    snapshot = _BakeRenderSnapshot.capture(scene, mesh_objs)
+    vl, orig_active_obj, orig_selected = _capture_view_layer_selection(scene, context)
+    orig_vis: list[tuple[bpy.types.Object, bool]] = []
+    bake_slot: bpy.types.ShaderNodeTexImage | None = None
+    orig_active_node: bpy.types.Node | None = None
+    nodes: bpy.types.Nodes | None = None
+    muted_unbound_nodes: list[tuple[bpy.types.Node, bool]] = []
+    temp_images: list[bpy.types.Image] = []
+    try:
+        _configure_selected_bake_scene(scene, context, bpy_rt, max_span, configure_cycles_fn, set_render_engine_fn)
+        orig_vis = _activate_bake_selection(scene, vl, mesh_objs, target_impostor)
+        nodes, bake_slot, orig_active_node, muted_unbound_nodes = _prepare_target_impostor_bake_node(
+            target_impostor, base_name, blend_data=blend_data
+        )
+        return _run_selected_bake_passes(
+            scene,
+            context,
+            bpy_rt,
+            bdata_imgs,
+            mesh_objs,
+            target_impostor,
+            base_name,
+            output_dir,
+            atlas_resolution,
+            bake_slot,
+            temp_images,
+        )
+    except (RuntimeError, ValueError, OSError) as b_err:
+        raise ImpostorBakeError(f"Selected-to-active impostor bake failed for '{base_name}': {b_err}") from b_err
+    finally:
+        _restore_impostor_bake_state(
+            muted_unbound_nodes=muted_unbound_nodes,
+            nodes=nodes,
+            bake_slot=bake_slot,
+            orig_active_node=orig_active_node,
+            temp_images=temp_images,
+            bdata_imgs=bdata_imgs,
+            orig_vis=orig_vis,
+            vl=vl,
+            scene=scene,
+            orig_selected=orig_selected,
+            orig_active_obj=orig_active_obj,
+            restore_render_fn=lambda: snapshot.restore(scene, set_render_engine_fn),
+        )
+
+
 def bake_selected_to_active_impostor(
     mesh_objs: list[bpy.types.Object],
     target_impostor: bpy.types.Object,
@@ -369,49 +453,21 @@ def bake_selected_to_active_impostor(
     active_bpy = bpy_mod if bpy_mod is not None else bpy
     if active_bpy is None:
         return {}
-    bpy_rt = cast(_BpyRuntimeProto, active_bpy)
-
     scene, bdata_imgs = _resolve_scene_and_images(context, blend_data)
     if not scene or bdata_imgs is None:
         return {}
-
-    snapshot = _BakeRenderSnapshot.capture(scene, mesh_objs)
-    vl, orig_active_obj, orig_selected = _capture_view_layer_selection(scene, context)
-    orig_vis: list[tuple[bpy.types.Object, bool]] = []
-    bake_slot: bpy.types.ShaderNodeTexImage | None = None
-    orig_active_node: bpy.types.Node | None = None
-    nodes: bpy.types.Nodes | None = None
-    muted_unbound_nodes: list[tuple[bpy.types.Node, bool]] = []
-    temp_images: list[bpy.types.Image] = []
-
-    try:
-        _configure_selected_bake_scene(scene, context, bpy_rt, max_span, configure_cycles_fn, set_render_engine_fn)
-        orig_vis = _activate_bake_selection(scene, vl, mesh_objs, target_impostor)
-        images = _prepare_bake_images(bdata_imgs, base_name, atlas_resolution, temp_images)
-        nodes, bake_slot, orig_active_node, muted_unbound_nodes = _prepare_target_impostor_bake_node(
-            target_impostor, base_name, blend_data=blend_data
-        )
-        results = _execute_selected_to_active_passes(
-            context, bpy_rt, scene.render.bake, mesh_objs, target_impostor, bake_slot, base_name, output_dir, images
-        )
-        results["ORM"] = _pack_and_save_orm_image(
-            bdata_imgs, base_name, output_dir, atlas_resolution, images[0], images[2], images[3], temp_images
-        )
-        return results
-    except (RuntimeError, ValueError, OSError) as b_err:
-        raise ImpostorBakeError(f"Selected-to-active impostor bake failed for '{base_name}': {b_err}") from b_err
-    finally:
-        _restore_impostor_bake_state(
-            muted_unbound_nodes=muted_unbound_nodes,
-            nodes=nodes,
-            bake_slot=bake_slot,
-            orig_active_node=orig_active_node,
-            temp_images=temp_images,
-            bdata_imgs=bdata_imgs,
-            orig_vis=orig_vis,
-            vl=vl,
-            scene=scene,
-            orig_selected=orig_selected,
-            orig_active_obj=orig_active_obj,
-            restore_render_fn=lambda: snapshot.restore(scene, set_render_engine_fn),
-        )
+    return _execute_selected_bake_guarded(
+        scene,
+        bdata_imgs,
+        mesh_objs,
+        target_impostor,
+        base_name,
+        output_dir,
+        atlas_resolution,
+        max_span,
+        cast(_BpyRuntimeProto, active_bpy),
+        configure_cycles_fn,
+        set_render_engine_fn,
+        context,
+        blend_data,
+    )

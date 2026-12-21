@@ -256,6 +256,20 @@ def _parse_and_validate_png_chunks(blob: bytes, filepath: str) -> tuple[int, int
     return width, height, bit_depth, color_type, idat_chunks
 
 
+def _decode_png_via_pillow(filepath: str) -> np.ndarray:
+    if Image is None:
+        raise ValueError(f"Pillow is unavailable for decoding PNG '{filepath}'")
+    try:
+        with Image.open(filepath) as pil_img:
+            decoded = pil_img.convert("RGBA") if pil_img.mode == "P" else pil_img
+            arr = np.asarray(decoded)
+            if arr.ndim == 2:
+                arr = arr[:, :, None]
+            return np.ascontiguousarray(arr)
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"Failed decoding PNG '{filepath}': {exc}") from exc
+
+
 def read_png_direct(filepath: str) -> np.ndarray:
     """Reads an 8-bit or 16-bit PNG file into a NumPy array with CRC and size validation."""
     if not filepath or not os.path.isfile(filepath):
@@ -268,15 +282,7 @@ def read_png_direct(filepath: str) -> np.ndarray:
     width, height, bit_depth, color_type, idat_chunks = _parse_and_validate_png_chunks(blob, filepath)
 
     if Image is not None and bit_depth == 8:
-        try:
-            with Image.open(filepath) as pil_img:
-                decoded = pil_img.convert("RGBA") if pil_img.mode == "P" else pil_img
-                arr = np.asarray(decoded)
-                if arr.ndim == 2:
-                    arr = arr[:, :, None]
-                return np.ascontiguousarray(arr)
-        except (OSError, ValueError) as exc:
-            raise ValueError(f"Failed decoding PNG '{filepath}': {exc}") from exc
+        return _decode_png_via_pillow(filepath)
 
     if color_type not in _CHANNELS_MAP or bit_depth not in (8, 16):
         raise ValueError(f"Unsupported PNG color_type={color_type}, bit_depth={bit_depth} in '{filepath}'")

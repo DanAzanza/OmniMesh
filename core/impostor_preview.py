@@ -383,6 +383,61 @@ def _assign_preview_material_to_proxy(
     return mat_name
 
 
+def _setup_preview_camera_and_lighting(
+    context: bpy.types.Context | None,
+    blend_data: BlendData,
+    scene: bpy.types.Scene,
+    rig_coll: bpy.types.Collection,
+    proxy_obj: bpy.types.Object,
+    rig_base_name: str,
+    center: Vector,
+    radius: float,
+    offset_x: float,
+    mode: str,
+    create_turntable: bool,
+    num_frames: int,
+) -> bpy.types.Object | None:
+    cam_obj, target_empty, aim_target, cam_dist = _ensure_preview_camera_and_tracker(
+        blend_data, rig_coll, rig_base_name, center, radius, offset_x, mode
+    )
+    if cam_obj is None:
+        return None
+    setup_impostor_tracking(proxy_obj, target_empty, context=context, blend_data=blend_data)
+    _ensure_preview_sun(blend_data, rig_coll, rig_base_name, center)
+    if create_turntable:
+        setup_preview_turntable(
+            cam_obj=cam_obj,
+            target_center=aim_target,
+            radius=cam_dist,
+            height=radius * 2.2,
+            num_frames=num_frames,
+            context=context,
+            blend_data=blend_data,
+        )
+    scene.camera = cam_obj
+    return cam_obj
+
+
+def _setup_preview_rig_proxy(
+    scene: bpy.types.Scene,
+    blend_data: BlendData,
+    mesh_objs: list[bpy.types.Object],
+    rig_base_name: str,
+    mode: str,
+) -> tuple[bpy.types.Collection, str, bpy.types.Object, str, Vector, float, float] | None:
+    rig_coll_name = f"{rig_base_name}_Preview_Rig"
+    rig_coll = _ensure_preview_collection(scene, blend_data, rig_coll_name)
+    if rig_coll is None:
+        return None
+    center, radius = _compute_preview_bounds(mesh_objs)
+    offset_x = radius * 2.8 if mode == "SIDE_BY_SIDE" else 0.0
+    proxy_name = f"{rig_base_name}_Preview_Impostor"
+    proxy_obj = _ensure_preview_proxy_quad(blend_data, rig_coll, proxy_name, center, radius, offset_x)
+    if proxy_obj is None:
+        return None
+    return rig_coll, rig_coll_name, proxy_obj, proxy_name, center, radius, offset_x
+
+
 def setup_impostor_preview_rig(
     context: bpy.types.Context | None,
     mesh_objs: list[bpy.types.Object],
@@ -407,26 +462,14 @@ def setup_impostor_preview_rig(
     if not bpy:
         return {}
     scene = _resolve_scene(context, blend_data)
-    if not scene:
-        return {}
-
-    resolved_textures = _resolve_preview_texture_paths(texture_dir, base_name, mesh_objs)
-    if resolved_textures is None:
+    resolved_textures = _resolve_preview_texture_paths(texture_dir, base_name, mesh_objs) if scene else None
+    if not scene or resolved_textures is None:
         return {}
     rig_base_name, base_color_file, normal_file, orm_file = resolved_textures
-
-    rig_coll_name = f"{rig_base_name}_Preview_Rig"
-    rig_coll = _ensure_preview_collection(scene, blend_data, rig_coll_name)
-    if rig_coll is None:
+    rig_setup = _setup_preview_rig_proxy(scene, blend_data, mesh_objs, rig_base_name, mode)
+    if rig_setup is None:
         return {}
-
-    center, radius = _compute_preview_bounds(mesh_objs)
-    offset_x = radius * 2.8 if mode == "SIDE_BY_SIDE" else 0.0
-    proxy_name = f"{rig_base_name}_Preview_Impostor"
-    proxy_obj = _ensure_preview_proxy_quad(blend_data, rig_coll, proxy_name, center, radius, offset_x)
-    if proxy_obj is None:
-        return {}
-
+    rig_coll, rig_coll_name, proxy_obj, proxy_name, center, radius, offset_x = rig_setup
     mat_name = _assign_preview_material_to_proxy(
         proxy_obj,
         rig_base_name,
@@ -438,26 +481,22 @@ def setup_impostor_preview_rig(
         impostor_mode,
         blend_data,
     )
-    cam_obj, target_empty, aim_target, cam_dist = _ensure_preview_camera_and_tracker(
-        blend_data, rig_coll, rig_base_name, center, radius, offset_x, mode
+    cam_obj = _setup_preview_camera_and_lighting(
+        context,
+        blend_data,
+        scene,
+        rig_coll,
+        proxy_obj,
+        rig_base_name,
+        center,
+        radius,
+        offset_x,
+        mode,
+        create_turntable,
+        num_frames,
     )
     if cam_obj is None:
         return {}
-
-    setup_impostor_tracking(proxy_obj, target_empty, context=context, blend_data=blend_data)
-    _ensure_preview_sun(blend_data, rig_coll, rig_base_name, center)
-    if create_turntable:
-        setup_preview_turntable(
-            cam_obj=cam_obj,
-            target_center=aim_target,
-            radius=cam_dist,
-            height=radius * 2.2,
-            num_frames=num_frames,
-            context=context,
-            blend_data=blend_data,
-        )
-
-    scene.camera = cam_obj
     return {
         "collection": rig_coll_name,
         "proxy_object": proxy_name,
