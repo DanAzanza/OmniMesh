@@ -6,8 +6,6 @@
 [![OmniMesh CI](https://github.com/DanAzanza/OmniMesh/actions/workflows/ci.yml/badge.svg)](https://github.com/DanAzanza/OmniMesh/actions/workflows/ci.yml)
 [![Engines](https://img.shields.io/badge/Engines-MSFS%202024%20%7C%20UE5.4%2B%20%7C%20Unity%206-purple.svg)]()
 
-> ⚠️ **Work in Progress (WIP):** This project is actively under development and may change significantly over time.
-
 **OmniMesh** is a deterministic, open-source 3D asset optimization and game-engine export pipeline built directly inside **Blender 5.2+**.
 
 Turn high-poly CAD models, photogrammetry scans, sculpts, and kitbash assets into clean, game-ready packages—without destructive modifier stacks or external commercial tools. OmniMesh guides your asset through a 4-tab workflow and exports ready-to-import packages for **Unreal Engine 5 (5.4+)**, **Unity 6 (6000.x LTS)**, and **Microsoft Flight Simulator 2024**.
@@ -129,15 +127,16 @@ Measured with the built-in headless benchmark suite ([scripts/run_benchmarks.py]
 > Reproduce locally via `python scripts/run_benchmarks.py --quick` (or `--full` to include the 500k tier), which writes raw JSON metrics to `benchmark_results.json`.
 
 ### Tech Stack & Quality Assurance
-* **Core Stack**: Python, Blender 5.2+ Python API (`bpy`, `bmesh`), glTF 2.0, FBX, XML, HLSL shader templates.
-* **Code Quality & Testing**: Static type checking with **Pyright**, linting & formatting with **Ruff**, unit tests with **Pytest**, and automated end-to-end integration tests running directly inside **headless Blender** in CI.
+* **Core Stack**: Python 3.12+, Blender 5.2+ Python API (`bpy`, `bmesh`), glTF 2.0, FBX, XML, HLSL shader templates.
+* **Architecture & Automated Quality Gates**: Strict layer separation (`ui/` → `core/` / `exporters/`), AST architecture auditing (`scripts/audit_architecture.py`), **Pyright** static typing, **Ruff** lint/formatting, Blender extension manifest validation, **1,030+ host unit tests**, and **136 headless In-Blender E2E tests** across Blender 5.2 LTS & 5.3 with a unified dual-runtime coverage gate (`>= 81%`).
+* **Documentation**: See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for layering diagrams, ADRs, and verification details, and [CHANGELOG.md](CHANGELOG.md) for release notes.
 
 ---
 
 ## 📥 Installation
 
 ### Method A: Blender 5.2+ Extension (Recommended)
-1. Download a Zip of the code (once stable releases are published, they will appear on [Releases](https://github.com/DanAzanza/OmniMesh/releases)).
+1. Download the latest `omnimesh-v*.zip` from [Releases](https://github.com/DanAzanza/OmniMesh/releases) (currently **v0.9.2** preview).
 2. In Blender, open `Edit` > `Preferences` > `Get Extensions` (or `Add-ons`).
 3. Click the **Repositories** / gear icon (top right) > **Install from Disk...**
 4. Select the Zip file. OmniMesh installs and enables automatically.

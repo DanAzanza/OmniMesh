@@ -11,7 +11,7 @@
 * **Intentional Breadth**:
   * Do **not** propose removing features, shrinking the toolset, or labeling any feature as `experimental` or `beta`.
   * Do **not** elevate a single "core workflow" over the other pipeline stages.
-* **AI-Assisted Development & Maintainability**: OmniMesh is developed AI-assisted; maintainability across its multi-engine breadth is enforced through strict static gates (`audit_architecture.py`, Pyright, Ruff), modular <=750-line files, and dual-runtime automated tests (host + headless Blender) rather than shrinking feature scope.
+* **Maintainability at Scale**: Maintainability across OmniMesh's multi-engine breadth is enforced through strict static gates (`audit_architecture.py`, Pyright, Ruff), modular `<= 750`-line files, decoupled layers, and dual-runtime automated tests (host + headless Blender) rather than shrinking feature scope.
 * **In-Feature Scope Discipline**: Reject speculative additions and scope creep inside individual features beyond their essential scope unless the user explicitly requests them.
 * **v1.0 Packaging & Connectivity Boundary**: OmniMesh v1.0 is strictly a **deterministic, file-based** asset pipeline relying on each engine's native auto-reimport/file-watcher (zero Live-Link, socket, RPC, or remote-execution bridges; Batch Folder Export is explicitly deferred to v2.0). Keep preset UI inline rows (`[Preset] [Gear] [Duplicate] [Delete]`) intact.
 * **Per-Feature Quality Bar**: Every feature must pair (1) a documented scope contract below, (2) automated behavior/quality tests, (3) negative/boundary tests, and (4) manual verification in Blender.
