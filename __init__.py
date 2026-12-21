@@ -2,7 +2,7 @@
 # Copyright (C) 2026 Daniel Azanza Hartmann
 """
 OmniMesh - All-in-One 3D Mesh Optimization, Topology Sanitization, Skeletal Rigging, Real-Time LOD Simulation & Multi-Engine Pipeline.
-Blender 5.0+ and 5.2 LTS Add-on.
+Blender 5.2+ (5.2 LTS / 5.3) Add-on.
 """
 
 from __future__ import annotations
