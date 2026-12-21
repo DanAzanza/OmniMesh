@@ -115,6 +115,9 @@ jobs:
           chmod +x /opt/blender/blender
           /opt/blender/blender --version
 
+      - name: Validate Extension Manifest
+        run: /opt/blender/blender --command extension validate .
+
       - name: Build Extension Package
         run: python scripts/build_extension.py
 

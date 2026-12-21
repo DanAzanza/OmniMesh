@@ -57,6 +57,82 @@ def check_dependency_parity(repo_root: str | None = None) -> bool:
     return True
 
 
+_MAX_MANIFEST_TEXT_LEN = 64
+
+
+def _load_toml(path: Path) -> dict[str, object] | None:
+    if not path.is_file():
+        print(f"[ERROR] [ManifestCheck] {path.name} not found!")
+        return None
+    try:
+        with path.open("rb") as f:
+            return tomllib.load(f)
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        print(f"[ERROR] [ManifestCheck] Failed reading {path.name}: {exc}")
+        return None
+
+
+def _validate_manifest_fields(manifest: dict[str, object]) -> bool:
+    tagline = manifest.get("tagline")
+    if not isinstance(tagline, str) or not tagline.strip():
+        print("[ERROR] [ManifestCheck] blender_manifest.toml missing valid 'tagline' string.")
+        return False
+    if len(tagline) > _MAX_MANIFEST_TEXT_LEN:
+        print(f"[ERROR] [ManifestCheck] tagline exceeds {_MAX_MANIFEST_TEXT_LEN} characters ({len(tagline)}).")
+        return False
+    if tagline.endswith("."):
+        print("[ERROR] [ManifestCheck] tagline must not end with a trailing period.")
+        return False
+
+    permissions = manifest.get("permissions")
+    if permissions is None:
+        return True
+    if not isinstance(permissions, dict):
+        print("[ERROR] [ManifestCheck] [permissions] must be a TOML table.")
+        return False
+    for key, val in permissions.items():
+        if not isinstance(val, str) or not val.strip():
+            print(f"[ERROR] [ManifestCheck] permissions.{key} must be a non-empty string.")
+            return False
+        if len(val) > _MAX_MANIFEST_TEXT_LEN:
+            print(
+                f"[ERROR] [ManifestCheck] permissions.{key} exceeds {_MAX_MANIFEST_TEXT_LEN} characters ({len(val)})."
+            )
+            return False
+    return True
+
+
+def check_extension_manifest(repo_root: str | None = None) -> bool:
+    """Verifies Blender extension manifest limits and version parity with pyproject.toml."""
+    root = Path(repo_root or os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    manifest = _load_toml(root / "blender_manifest.toml")
+    if manifest is None or not _validate_manifest_fields(manifest):
+        return False
+
+    pyproject = _load_toml(root / "pyproject.toml")
+    if pyproject is None:
+        return False
+
+    manifest_version = manifest.get("version")
+    project_table = pyproject.get("project")
+    pyproject_version = project_table.get("version") if isinstance(project_table, dict) else None
+    if not isinstance(manifest_version, str) or not manifest_version.strip():
+        print("[ERROR] [ManifestCheck] blender_manifest.toml missing valid 'version' string.")
+        return False
+    if not isinstance(pyproject_version, str) or not pyproject_version.strip():
+        print("[ERROR] [ManifestCheck] pyproject.toml missing valid 'project.version' string.")
+        return False
+    if manifest_version.strip() != pyproject_version.strip():
+        print(
+            f"[ERROR] [ManifestCheck] Version mismatch: blender_manifest.toml={manifest_version!r} "
+            f"!= pyproject.toml={pyproject_version!r}."
+        )
+        return False
+
+    print(f"[PASS] [ManifestCheck] blender_manifest.toml valid and version-synced ({manifest_version.strip()}).")
+    return True
+
+
 def run_command(cmd: list[str], desc: str, *, cwd: str | None = None) -> bool:
     """Executes a subprocess check and reports deterministic pass/fail status."""
     print(f"\n[INFO] Verifying: {desc}...")
@@ -132,6 +208,8 @@ def _clean_coverage_artifacts(repo_root: str) -> None:
 def _run_static_and_host_gates(repo_root: str) -> bool:
     if not check_dependency_parity(repo_root):
         return False
+    if not check_extension_manifest(repo_root):
+        return False
     checks: list[tuple[list[str], str]] = [
         ([sys.executable, "-m", "ruff", "check", "."], "Ruff Linter"),
         ([sys.executable, "-m", "ruff", "format", "--check", "."], "Ruff Formatter Check"),
@@ -178,6 +256,13 @@ def _run_blender_gate(repo_root: str, *, require_blender: bool, skip_blender: bo
 
     blender_bin = _resolve_blender_binary()
     if blender_bin:
+        manifest_ok = run_command(
+            [blender_bin, "--command", "extension", "validate", "."],
+            "Blender Extension Manifest Validation",
+            cwd=repo_root,
+        )
+        if not manifest_ok:
+            return False, False
         blender_test_script = os.path.join(os.path.dirname(__file__), "run_blender_tests.py")
         ok = run_command(
             [sys.executable, blender_test_script, "--coverage"],

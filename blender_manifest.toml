@@ -3,12 +3,12 @@ schema_version = "1.0.0"
 id = "omnimesh"
 version = "0.9.1"
 name = "OmniMesh"
-tagline = "All-in-One 3D Mesh Optimization, Topology Sanitization, Skeletal Rigging, Real-Time LOD Simulation & Multi-Engine Pipeline"
+tagline = "3D mesh optimization, LODs, rigging & multi-engine export"
 maintainer = "Daniel Azanza Hartmann <https://github.com/DanAzanza>"
 type = "add-on"
 
 website = "https://github.com/DanAzanza/OmniMesh"
-tags = ["Mesh", "Pipeline", "Export", "Game Engine", "Optimization", "Rigging"]
+tags = ["Mesh", "Pipeline", "Import-Export", "Game Engine", "Rigging"]
 
 blender_version_min = "5.0.0"
 license = [
@@ -19,4 +19,4 @@ copyright = [
 ]
 
 [permissions]
-files = "Read and write geometry files, XML metadata, FBX, and glTF packages"
+files = "Read/write 3D meshes, textures, XML, FBX, and glTF packages"

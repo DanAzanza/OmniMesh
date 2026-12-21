@@ -6,6 +6,7 @@ from pathlib import Path
 
 from coverage.data import CoverageData
 
+from scripts.verify_ci import check_extension_manifest
 from scripts.verify_ci import main as verify_ci_main
 from scripts.verify_ci import merge_dual_runtime_coverage
 
@@ -64,3 +65,51 @@ def test_merge_coverage_only_combines_data_and_enforces_threshold(tmp_path: Path
 
     rc_fail = verify_ci_main(["--merge-coverage-only", "--fail-under", "81"], repo_root_override=str(tmp_path))
     assert rc_fail == 1
+
+
+def _write_manifest_pair(
+    root: Path,
+    *,
+    version_manifest: str = "0.9.1",
+    version_pyproject: str = "0.9.1",
+    tagline: str = "3D mesh optimization, LODs, rigging & multi-engine export",
+    perm_files: str = "Read/write 3D meshes, textures, XML, FBX, and glTF packages",
+) -> None:
+    (root / "blender_manifest.toml").write_text(
+        f'schema_version = "1.0.0"\n'
+        f'id = "omnimesh"\n'
+        f'version = "{version_manifest}"\n'
+        f'tagline = "{tagline}"\n'
+        f"[permissions]\n"
+        f'files = "{perm_files}"\n',
+        encoding="utf-8",
+    )
+    (root / "pyproject.toml").write_text(
+        f'[project]\nname = "omnimesh"\nversion = "{version_pyproject}"\n',
+        encoding="utf-8",
+    )
+
+
+def test_check_extension_manifest_passes_valid_pair(tmp_path: Path) -> None:
+    _write_manifest_pair(tmp_path)
+    assert check_extension_manifest(str(tmp_path)) is True
+
+
+def test_check_extension_manifest_rejects_long_tagline(tmp_path: Path) -> None:
+    _write_manifest_pair(tmp_path, tagline="A" * 65)
+    assert check_extension_manifest(str(tmp_path)) is False
+
+
+def test_check_extension_manifest_rejects_trailing_period_tagline(tmp_path: Path) -> None:
+    _write_manifest_pair(tmp_path, tagline="Valid length tagline with period.")
+    assert check_extension_manifest(str(tmp_path)) is False
+
+
+def test_check_extension_manifest_rejects_long_permission_text(tmp_path: Path) -> None:
+    _write_manifest_pair(tmp_path, perm_files="P" * 65)
+    assert check_extension_manifest(str(tmp_path)) is False
+
+
+def test_check_extension_manifest_rejects_version_mismatch(tmp_path: Path) -> None:
+    _write_manifest_pair(tmp_path, version_manifest="0.9.1", version_pyproject="0.9.2")
+    assert check_extension_manifest(str(tmp_path)) is False
