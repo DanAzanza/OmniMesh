@@ -1,6 +1,6 @@
 """OmniMesh Packaging Script.
 
-Builds the official Blender extension ZIP archive for Blender 5.0+ and 5.2 LTS.
+Builds the official Blender extension ZIP archive for Blender 5.2+ (5.2 LTS / 5.3).
 """
 
 from __future__ import annotations

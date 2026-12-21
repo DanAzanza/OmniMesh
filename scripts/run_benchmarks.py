@@ -1,6 +1,6 @@
 """OmniMesh Empirical Performance & Decimation Benchmark Suite.
 
-Blender 5.0+ and 5.2 LTS Compatible. Executes reproducible, headless performance
+Blender 5.2+ (5.2 LTS / 5.3) Compatible. Executes reproducible, headless performance
 profiling on procedural multi-feature test meshes (10k, 100k, and 500k polygons).
 """
 

@@ -1,14 +1,14 @@
 # OmniMesh 🚀
-### All-in-One 3D Mesh Optimization, Physics Collision, LOD & Multi-Engine Export Pipeline for Blender (5.0+)
+### All-in-One 3D Mesh Optimization, Physics Collision, LOD & Multi-Engine Export Pipeline for Blender (5.2+)
 
-[![Blender 5.0+](https://img.shields.io/badge/Blender-5.0%2B-E87D0D?logo=blender&logoColor=white)](https://www.blender.org/)
+[![Blender 5.2+](https://img.shields.io/badge/Blender-5.2%2B-E87D0D?logo=blender&logoColor=white)](https://www.blender.org/)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![OmniMesh CI](https://github.com/DanAzanza/OmniMesh/actions/workflows/ci.yml/badge.svg)](https://github.com/DanAzanza/OmniMesh/actions/workflows/ci.yml)
 [![Engines](https://img.shields.io/badge/Engines-MSFS%202024%20%7C%20UE5.4%2B%20%7C%20Unity%206-purple.svg)]()
 
 > ⚠️ **Work in Progress (WIP):** This project is actively under development and may change significantly over time.
 
-**OmniMesh** is a deterministic, open-source 3D asset optimization and game-engine export pipeline built directly inside **Blender 5.0+**.
+**OmniMesh** is a deterministic, open-source 3D asset optimization and game-engine export pipeline built directly inside **Blender 5.2+**.
 
 Turn high-poly CAD models, photogrammetry scans, sculpts, and kitbash assets into clean, game-ready packages—without destructive modifier stacks or external commercial tools. OmniMesh guides your asset through a 4-tab workflow and exports ready-to-import packages for **Unreal Engine 5 (5.4+)**, **Unity 6 (6000.x LTS)**, and **Microsoft Flight Simulator 2024**.
 
@@ -129,14 +129,14 @@ Measured with the built-in headless benchmark suite ([scripts/run_benchmarks.py]
 > Reproduce locally via `python scripts/run_benchmarks.py --quick` (or `--full` to include the 500k tier), which writes raw JSON metrics to `benchmark_results.json`.
 
 ### Tech Stack & Quality Assurance
-* **Core Stack**: Python, Blender 5.0+ Python API (`bpy`, `bmesh`), glTF 2.0, FBX, XML, HLSL shader templates.
+* **Core Stack**: Python, Blender 5.2+ Python API (`bpy`, `bmesh`), glTF 2.0, FBX, XML, HLSL shader templates.
 * **Code Quality & Testing**: Static type checking with **Pyright**, linting & formatting with **Ruff**, unit tests with **Pytest**, and automated end-to-end integration tests running directly inside **headless Blender** in CI.
 
 ---
 
 ## 📥 Installation
 
-### Method A: Blender 5.0+ Extension (Recommended)
+### Method A: Blender 5.2+ Extension (Recommended)
 1. Download a Zip of the code (once stable releases are published, they will appear on [Releases](https://github.com/DanAzanza/OmniMesh/releases)).
 2. In Blender, open `Edit` > `Preferences` > `Get Extensions` (or `Add-ons`).
 3. Click the **Repositories** / gear icon (top right) > **Install from Disk...**
@@ -144,9 +144,9 @@ Measured with the built-in headless benchmark suite ([scripts/run_benchmarks.py]
 
 ### Method B: Manual Installation
 Clone or copy this repository into your Blender user extensions directory:
-* **Windows**: `%APPDATA%\Blender Foundation\Blender\5.0\extensions\user_default\omnimesh`
-* **Linux**: `~/.config/blender/5.0/extensions/user_default/omnimesh`
-* **macOS**: `~/Library/Application Support/Blender/5.0/extensions/user_default/omnimesh`
+* **Windows**: `%APPDATA%\Blender Foundation\Blender\5.2\extensions\user_default\omnimesh`
+* **Linux**: `~/.config/blender/5.2/extensions/user_default/omnimesh`
+* **macOS**: `~/Library/Application Support/Blender/5.2/extensions/user_default/omnimesh`
 
 ---
 
@@ -167,7 +167,7 @@ Clone or copy this repository into your Blender user extensions directory:
 # Run full CI verification (dependencies, Ruff lint & format, Pyright, pytest with coverage)
 python scripts/verify_ci.py
 
-# Run headless In-Blender integration tests (Blender 5.0+)
+# Run headless In-Blender integration tests (Blender 5.2+)
 python scripts/run_blender_tests.py
 
 # Run reproducible performance benchmarks
