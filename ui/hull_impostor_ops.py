@@ -1,7 +1,5 @@
 # pyright: reportInvalidTypeForm=none
-"""
-Convex Collision Hull Decomposition and Billboard Impostor Operators.
-"""
+"""Convex Collision Hull Decomposition and Billboard Impostor Operators."""
 
 from __future__ import annotations
 
@@ -9,23 +7,6 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 logger = logging.getLogger(__name__)
-
-if TYPE_CHECKING:
-    import bpy
-    from bpy.props import BoolProperty
-    from bpy.types import Operator
-else:
-    try:
-        import bpy
-        from bpy.props import BoolProperty
-        from bpy.types import Operator
-    except ImportError:
-        bpy = None
-        Operator = object
-
-        def BoolProperty(**kwargs: Any) -> Any:
-            return Any
-
 
 try:
     from ..core.collision import CollisionManager
@@ -46,12 +27,14 @@ try:
     from ..core.lod_setup import resolve_impostor_slot_index
     from ..exporters.shaders import export_companion_shaders
     from .impostor_viewport_ops import start_impostor_viewport_timer
+    from .rna_helpers import mock_prop
     from .utils import (
         get_asset_base_meshes,
         get_available_asset_names,
         get_lod0_mesh_objects,
         get_selected_mesh_objects,
         resolve_asset_base_name,
+        resolve_blend_data,
         resolve_effective_asset_name,
         resolve_lod_context,
         safe_report,
@@ -75,16 +58,40 @@ except (ImportError, ValueError):
     from core.lod_setup import resolve_impostor_slot_index
     from exporters.shaders import export_companion_shaders
     from ui.impostor_viewport_ops import start_impostor_viewport_timer
+    from ui.rna_helpers import mock_prop
     from ui.utils import (
         get_asset_base_meshes,
         get_available_asset_names,
         get_lod0_mesh_objects,
         get_selected_mesh_objects,
         resolve_asset_base_name,
+        resolve_blend_data,
         resolve_effective_asset_name,
         resolve_lod_context,
         safe_report,
     )
+
+if TYPE_CHECKING:
+    import bpy
+    from bpy.props import BoolProperty
+    from bpy.types import Operator
+else:
+    try:
+        import bpy
+        from bpy.props import BoolProperty
+        from bpy.types import Operator
+    except ImportError:
+        bpy = None
+        Operator = object
+        BoolProperty = mock_prop
+
+
+def _resolve_hull_props(context: Any) -> Any | None:
+    props, _, _ = resolve_lod_context(context)
+    if props is not None:
+        return props
+    scene = getattr(context, "scene", None)
+    return getattr(scene, "lod_tool", None) if scene is not None else None
 
 
 def _resolve_impostor_tier_index(
@@ -160,6 +167,130 @@ def _cleanup_stale_impostor_collections(base_name: str, target_coll_name: str, b
         _remove_impostor_object_safe(legacy_obj, bdata_objs, bdata_meshes)
 
 
+def _resolve_impostor_bake_settings(props: Any, *, use_lod: bool) -> tuple[int, str, str, int]:
+    """Resolves (atlas_res, raw_mode, effective_mode, grid_size) for LOD or standalone mode."""
+    prefix = "impostor" if use_lod else "standalone_impostor"
+    s_pct = props.lods[-1].screen_size_pct if (use_lod and len(props.lods) > 0) else 5.0
+    auto_res = bool(props.auto_impostor_resolution) if use_lod else False
+    calc_res = compute_impostor_atlas_resolution(
+        auto_resolution=auto_res,
+        configured_resolution=getattr(props, f"{prefix}_resolution", "2048"),
+        final_screen_size_pct=s_pct,
+    )
+    raw_mode = str(getattr(props, f"{prefix}_mode", "ORTHO_3_AXES"))
+    render_underside = bool(getattr(props, f"{prefix}_render_underside", False))
+    raw_grid = getattr(props, f"{prefix}_grid_size", 8)
+    effective_mode = resolve_effective_impostor_mode(raw_mode, render_underside)
+    grid_size = (
+        normalize_impostor_grid_size(raw_grid) if isinstance(raw_grid, int) and not isinstance(raw_grid, bool) else 8
+    )
+    return calc_res, raw_mode, effective_mode, grid_size
+
+
+def _finalize_impostor_outputs(
+    res: Any,
+    base_name: str,
+    target_coll_name: str,
+    tex_dir: str,
+    baked_maps: dict[str, str] | None,
+    *,
+    calc_res: int,
+    raw_mode: str,
+    effective_mode: str,
+    grid_size: int,
+    context: Any,
+    bdata: Any,
+) -> str:
+    """Stores metadata, binds baked maps, attaches viewport tracking, and exports shaders."""
+    _store_impostor_metadata(res, base_name, baked_maps)
+    res_mesh: Any = getattr(res, "data", None)
+    if baked_maps and res_mesh and res_mesh.materials:
+        ImpostorManager.bind_baked_textures_to_material(
+            res_mesh.materials[0],
+            base_color_path=baked_maps.get("BaseColor", ""),
+            normal_path=baked_maps.get("Normal", ""),
+            orm_path=baked_maps.get("ORM", ""),
+            blend_data=bdata,
+        )
+        status = f"Baked {calc_res}px Canonical Impostor ({len(baked_maps)} maps) in '{target_coll_name}'"
+    else:
+        status = f"Generated {raw_mode} in '{target_coll_name}'"
+
+    if effective_mode in {"OCTAHEDRAL_HEMI", "OCTAHEDRAL_SPHERE"}:
+        _attach_octahedral_viewport_billboard(res, base_name, context, bdata)
+        if export_companion_shaders:
+            try:
+                shader_res = export_companion_shaders(
+                    base_name=base_name,
+                    output_dir=tex_dir,
+                    target_engine="ALL",
+                    grid_size=grid_size,
+                    alpha_scissor=0.5,
+                    mode=effective_mode,
+                )
+                if shader_res:
+                    status += f" (+{len(shader_res)} Shaders)"
+            except (OmniMeshError, OSError, ValueError) as sh_err:
+                logger.debug("Failed exporting companion shaders: %s", sh_err)
+    return status
+
+
+def _generate_and_bake_impostor(
+    context: Any,
+    bdata: Any,
+    props: Any,
+    mesh_objs: list[Any],
+    base_name: str,
+    target_coll_name: str,
+    *,
+    use_lod: bool,
+) -> str | None:
+    """Generates impostor geometry, bakes atlas maps, and finalizes outputs."""
+    calc_res, raw_mode, effective_mode, grid_size = _resolve_impostor_bake_settings(props, use_lod=use_lod)
+    res = ImpostorManager.generate_impostor_for_objects(
+        mesh_objs,
+        base_name,
+        mode=effective_mode,
+        target_engine="CANONICAL",
+        target_collection_name=target_coll_name,
+        atlas_resolution=calc_res,
+        scene=context.scene,
+        context=context,
+        grid_size=grid_size,
+        blend_data=bdata,
+    )
+    if not res:
+        return None
+    tex_dir = resolve_impostor_export_dir(props.export_directory, blend_data=bdata)
+    clear_stale_impostor_masters(tex_dir, base_name)
+    baked_maps = ImpostorAtlasBaker.bake_impostor_textures(
+        mesh_objs,
+        base_name,
+        output_dir=tex_dir,
+        mode=effective_mode,
+        atlas_resolution=calc_res,
+        target_engine="CANONICAL",
+        dilation_iterations=4,
+        impostor_obj=res,
+        context=context,
+        grid_size=grid_size,
+        blend_data=bdata,
+    )
+    return _finalize_impostor_outputs(
+        res,
+        base_name,
+        target_coll_name,
+        tex_dir,
+        baked_maps,
+        calc_res=calc_res,
+        raw_mode=raw_mode,
+        effective_mode=effective_mode,
+        grid_size=grid_size,
+        context=context,
+        bdata=bdata,
+    )
+
+
 class LOD_OT_generate_impostor(Operator):
     """Generate camera-facing or octahedral billboard impostor representation for distant LOD."""
 
@@ -180,20 +311,19 @@ class LOD_OT_generate_impostor(Operator):
 
     def execute(self, context: Any) -> set[Any]:
         if not bpy or not context:
-            return {"FINISHED"}
-        props, _, _ = resolve_lod_context(context)
-        if not props:
-            props = context.scene.lod_tool
-
+            return {"CANCELLED"}
+        props = _resolve_hull_props(context)
+        if props is None:
+            return {"CANCELLED"}
         mesh_objs = get_lod0_mesh_objects(context) or get_selected_mesh_objects(context)
         if not mesh_objs:
             safe_report(self, {"WARNING"}, "No valid mesh objects found for impostor generation.")
             return {"CANCELLED"}
+
         base_name = resolve_effective_asset_name(context, props)
         if not base_name or base_name in {"AUTO", "NONE"}:
             base_name = resolve_asset_base_name(context, mesh_objs)
-
-        bdata = getattr(context, "blend_data", None) or (bpy.data if bpy and hasattr(bpy, "data") else None)
+        bdata = resolve_blend_data(context)
         if bdata is None:
             safe_report(self, {"ERROR"}, "Missing BlendData context for impostor generation.")
             return {"CANCELLED"}
@@ -202,117 +332,37 @@ class LOD_OT_generate_impostor(Operator):
         tier_idx = _resolve_impostor_tier_index(base_name, props, bdata, use_lod_settings=use_lod)
         target_coll_name = f"{base_name}_LOD{tier_idx}"
         _cleanup_stale_impostor_collections(base_name, target_coll_name, bdata)
-
         src_coll = bdata.collections.get(f"{base_name}_LOD0") or bdata.collections.get(base_name)
-        target_coll = CollectionCloneDAG.get_or_create_sibling_collection(
-            src_coll, tier_idx, base_name, scene=context.scene, blend_data=bdata
-        )
-        if target_coll is not None and target_coll.hide_viewport:
-            target_coll.hide_viewport = False
-
-        # Resolution & projection settings (decoupled between LOD Generator and standalone Modify menu)
-        prefix = "impostor" if use_lod else "standalone_impostor"
-        s_pct = props.lods[-1].screen_size_pct if (use_lod and props and len(props.lods) > 0) else 5.0
-        auto_res = bool(getattr(props, "auto_impostor_resolution", True)) if use_lod else False
-        calc_res = compute_impostor_atlas_resolution(
-            auto_resolution=auto_res,
-            configured_resolution=getattr(props, f"{prefix}_resolution", "2048"),
-            final_screen_size_pct=s_pct,
-        )
-        raw_mode = str(getattr(props, f"{prefix}_mode", "ORTHO_3_AXES"))
-        render_underside = bool(getattr(props, f"{prefix}_render_underside", False))
-        raw_grid = getattr(props, f"{prefix}_grid_size", 8)
-
-        effective_mode = resolve_effective_impostor_mode(raw_mode, render_underside)
-        grid_size = (
-            normalize_impostor_grid_size(raw_grid)
-            if isinstance(raw_grid, int) and not isinstance(raw_grid, bool)
-            else 8
-        )
-
-        res = ImpostorManager.generate_impostor_for_objects(
-            mesh_objs,
-            base_name,
-            mode=effective_mode,
-            target_engine="CANONICAL",
-            target_collection_name=target_coll_name,
-            atlas_resolution=calc_res,
-            scene=context.scene,
-            context=context,
-            grid_size=grid_size,
-            blend_data=bdata,
-        )
-
-        if not res:
-            safe_report(self, {"ERROR"}, "Failed to generate impostor billboard.")
-            return {"CANCELLED"}
-
-        # Determine output texture directory and clear any stale *_Master backups before fresh Cycles bake
-        tex_dir = resolve_impostor_export_dir(getattr(props, "export_directory", ""), blend_data=bdata)
+        target_coll = None
+        orig_hide_viewport: bool | None = None
+        succeeded = False
         try:
-            clear_stale_impostor_masters(tex_dir, base_name)
-        except OmniMeshError as clean_err:
-            safe_report(self, {"ERROR"}, f"Impostor preparation failed: {clean_err}")
+            target_coll = CollectionCloneDAG.get_or_create_sibling_collection(
+                src_coll, tier_idx, base_name, scene=context.scene, blend_data=bdata
+            )
+            if target_coll is not None:
+                orig_hide_viewport = bool(target_coll.hide_viewport)
+                if orig_hide_viewport:
+                    target_coll.hide_viewport = False
+            status = _generate_and_bake_impostor(
+                context, bdata, props, mesh_objs, base_name, target_coll_name, use_lod=use_lod
+            )
+            if status is None:
+                safe_report(self, {"ERROR"}, "Failed to generate impostor billboard.")
+                return {"CANCELLED"}
+            props.last_impostor_status = status
+            succeeded = True
+        except OmniMeshError as err:
+            safe_report(self, {"ERROR"}, f"Impostor generation failed: {err}")
             return {"CANCELLED"}
-
-        # Execute Cycles GPU selected-to-active canonical Metalness baking pass
-        try:
-            baked_maps = ImpostorAtlasBaker.bake_impostor_textures(
-                mesh_objs,
-                base_name,
-                output_dir=tex_dir,
-                mode=effective_mode,
-                atlas_resolution=calc_res,
-                target_engine="CANONICAL",
-                dilation_iterations=4,
-                impostor_obj=res,
-                context=context,
-                grid_size=grid_size,
-                blend_data=bdata,
-            )
-        except OmniMeshError as bake_err:
-            safe_report(self, {"ERROR"}, f"Impostor baking failed: {bake_err}")
-            return {"CANCELLED"}
-
-        _store_impostor_metadata(res, base_name, baked_maps)
-
-        res_mesh: Any = getattr(res, "data", None)
-        if baked_maps and res_mesh and res_mesh.materials:
-            imp_mat = res_mesh.materials[0]
-            ImpostorManager.bind_baked_textures_to_material(
-                imp_mat,
-                base_color_path=baked_maps.get("BaseColor", ""),
-                normal_path=baked_maps.get("Normal", ""),
-                orm_path=baked_maps.get("ORM", ""),
-                blend_data=bdata,
-            )
-            props.last_impostor_status = (
-                f"Baked {calc_res}px Canonical Impostor ({len(baked_maps)} maps) in '{target_coll_name}'"
-            )
-        else:
-            props.last_impostor_status = f"Generated {raw_mode} in '{target_coll_name}'"
-
-        # Attach live viewport tracking billboard helper and export companion HLSL shaders for Octahedral mode
-        if effective_mode in {"OCTAHEDRAL_HEMI", "OCTAHEDRAL_SPHERE"}:
-            _attach_octahedral_viewport_billboard(res, base_name, context, bdata)
-            if export_companion_shaders:
-                try:
-                    shader_res = export_companion_shaders(
-                        base_name=base_name,
-                        output_dir=tex_dir,
-                        target_engine="ALL",
-                        grid_size=grid_size,
-                        alpha_scissor=0.5,
-                        mode=effective_mode,
-                    )
-                    if shader_res:
-                        props.last_impostor_status += f" (+{len(shader_res)} Shaders)"
-                except Exception as sh_err:
-                    logger.debug("Failed exporting companion shaders: %s", sh_err)
+        finally:
+            if target_coll is not None:
+                if succeeded and use_lod:
+                    target_coll.hide_viewport = True
+                elif not succeeded and orig_hide_viewport is not None:
+                    target_coll.hide_viewport = orig_hide_viewport
 
         safe_report(self, {"INFO"}, props.last_impostor_status)
-        if use_lod and target_coll is not None:
-            target_coll.hide_viewport = True
         return {"FINISHED"}
 
 
@@ -323,15 +373,15 @@ def _store_impostor_metadata(impostor_obj: Any, base_name: str, baked_maps: dict
         if "sphere_radius" in baked_maps:
             try:
                 meta["_impostor_sphere_radius"] = float(baked_maps["sphere_radius"])
-            except (TypeError, ValueError):
-                pass
+            except (TypeError, ValueError) as exc:
+                logger.debug("Skipped non-numeric sphere_radius metadata: %s", exc)
         if "sphere_center" in baked_maps:
             meta["_impostor_sphere_center"] = str(baked_maps["sphere_center"])
     for key, val in meta.items():
         try:
             impostor_obj[key] = val
-        except TypeError:
-            pass
+        except TypeError as exc:
+            logger.debug("Could not assign impostor metadata '%s': %s", key, exc)
 
 
 def _attach_octahedral_viewport_billboard(
@@ -377,27 +427,20 @@ def _attach_octahedral_viewport_billboard(
 
 
 def _resolve_collision_targets(context: Any, props: Any) -> list[tuple[str, list[Any]]]:
-    """
-    Resolves (asset_name, lod0_meshes) pairs strictly following Collection-First & Target Scope.
-    Supports:
-    - ``ALL``: Every discovered asset collection with valid LOD0 meshes (falls back to loose scene meshes).
-    - Concrete asset name: Only that asset's LOD0 collection meshes.
-    - ``AUTO`` / unset: Effective asset resolved from Outliner collection / export_base_name / active object.
-    """
+    """Resolves (asset_name, lod0_meshes) pairs strictly following Collection-First & Target Scope."""
     try:
         active_asset = str(props.active_asset or "")
     except AttributeError:
         active_asset = ""
 
     if active_asset == "ALL":
-        targets: list[tuple[str, list[Any]]] = []
-        for asset_name in get_available_asset_names(context):
-            meshes = get_asset_base_meshes(context, asset_name)
-            if meshes:
-                targets.append((asset_name, meshes))
+        targets = [
+            (asset_name, meshes)
+            for asset_name in get_available_asset_names(context)
+            if (meshes := get_asset_base_meshes(context, asset_name))
+        ]
         if targets:
             return targets
-
         fallback_meshes = get_lod0_mesh_objects(context) or get_selected_mesh_objects(context)
         if not fallback_meshes:
             return []
@@ -442,17 +485,17 @@ class LOD_OT_generate_collision_hulls(Operator):
 
     def execute(self, context: Any) -> set[Any]:
         if not bpy or not context:
-            return {"FINISHED"}
-        props, _, _ = resolve_lod_context(context)
-        if not props:
-            props = context.scene.lod_tool
+            return {"CANCELLED"}
+        props = _resolve_hull_props(context)
+        if props is None:
+            return {"CANCELLED"}
 
         targets = _resolve_collision_targets(context, props)
         if not targets:
             safe_report(self, {"WARNING"}, "No valid LOD0 mesh objects found for collision generation.")
             return {"CANCELLED"}
 
-        bdata = getattr(context, "blend_data", None)
+        bdata = resolve_blend_data(context)
         if bdata is None:
             safe_report(self, {"ERROR"}, "Missing BlendData context for collision generation.")
             return {"CANCELLED"}
@@ -468,7 +511,7 @@ class LOD_OT_generate_collision_hulls(Operator):
                     max_verts_per_hull=props.collision_max_verts_per_hull,
                     concavity_threshold=props.collision_concavity_threshold,
                     target_collection_name=f"{asset_name}_Colliders",
-                    target_engine=getattr(props, "target_engine", "GENERIC"),
+                    target_engine=props.target_engine,
                     scene=context.scene,
                     context=context,
                     blend_data=bdata,
@@ -479,18 +522,12 @@ class LOD_OT_generate_collision_hulls(Operator):
             return {"CANCELLED"}
 
         props.last_generated_collider_count = total_created
-        if len(targets) == 1:
-            safe_report(
-                self,
-                {"INFO"},
-                f"Generated {total_created} collision hulls in '{targets[0][0]}_Colliders'",
-            )
-        else:
-            safe_report(
-                self,
-                {"INFO"},
-                f"Generated {total_created} collision hulls across {len(targets)} assets",
-            )
+        msg = (
+            f"Generated {total_created} collision hulls in '{targets[0][0]}_Colliders'"
+            if len(targets) == 1
+            else f"Generated {total_created} collision hulls across {len(targets)} assets"
+        )
+        safe_report(self, {"INFO"}, msg)
         return {"FINISHED"}
 
 

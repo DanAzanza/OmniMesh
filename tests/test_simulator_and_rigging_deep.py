@@ -307,7 +307,6 @@ def test_simulator_engine_stale_recovery_and_sparse_tier_clamping():
 
 def test_simulator_and_side_by_side_mutual_exclusion_and_teardown(monkeypatch):
     """Verify external cancel/unregister cleanup, initial tick rollback, and mutual exclusion."""
-    import ui.lod_ops as lod_ops_mod
     from ui import simulator_ops
 
     simulator_ops.LOD_OT_toggle_simulator._running = False
@@ -356,20 +355,33 @@ def test_simulator_and_side_by_side_mutual_exclusion_and_teardown(monkeypatch):
     assert simulator_ops.LOD_OT_toggle_simulator._running is False
     assert simulator_ops.LOD_OT_toggle_simulator._active_timer is None
 
-    # Side-by-Side activation calls stop_if_running(context) for mutual exclusion
+    # Side-by-Side activation validates tiers before calling stop_if_running(context) for mutual exclusion
+    import ui.side_by_side_ops as sbs_mod
+
     sbs_bpy = MagicMock()
-    monkeypatch.setattr(lod_ops_mod, "bpy", sbs_bpy)
+    monkeypatch.setattr(sbs_mod, "bpy", sbs_bpy)
     ctx.scene.lod_tool.is_side_by_side_active = False
     ctx.scene.lod_tool.active_asset = "Hero"
-    monkeypatch.setattr(lod_ops_mod, "get_asset_existing_lods", lambda c, name: {})
+    monkeypatch.setattr(sbs_mod, "get_asset_existing_lods", lambda c, name: {})
     with patch.object(simulator_ops.LOD_OT_toggle_simulator, "stop_if_running", return_value=True) as m_stop:
-        assert lod_ops_mod.LOD_OT_toggle_side_by_side().execute(ctx) == {"CANCELLED"}
+        assert sbs_mod.LOD_OT_toggle_side_by_side().execute(ctx) == {"CANCELLED"}
+        m_stop.assert_not_called()
+
+    two_tiers = {
+        0: {"collection_name": "Hero_LOD0", "meshes": []},
+        1: {"collection_name": "Hero_LOD1", "meshes": []},
+    }
+    monkeypatch.setattr(sbs_mod, "get_asset_existing_lods", lambda c, name: two_tiers)
+    with patch.object(simulator_ops.LOD_OT_toggle_simulator, "stop_if_running", return_value=True) as m_stop:
+        assert sbs_mod.LOD_OT_toggle_side_by_side().execute(ctx) == {"FINISHED"}
         m_stop.assert_called_once_with(ctx)
+    sbs_mod._ACTIVE_SBS_ASSETS.clear()
 
 
 def test_side_by_side_pivot_empty_and_multimesh_dedup(monkeypatch):
     """Verify Pivot Empty transform target resolution, non-pivot fallback, and multi-mesh dedup."""
     import ui.lod_ops as lod_ops_mod
+    import ui.side_by_side_ops as sbs_mod
 
     def _make_prop_mock(**kwargs):
         store = {}
@@ -400,8 +412,8 @@ def test_side_by_side_pivot_empty_and_multimesh_dedup(monkeypatch):
     assert lod_ops_mod._resolve_sbs_transform_target(mesh_a, require_stored_orig=True) is mesh_a
 
     mock_bpy = MagicMock()
-    monkeypatch.setattr(lod_ops_mod, "bpy", mock_bpy)
-    monkeypatch.setattr(lod_ops_mod, "is_object_valid", lambda o: True)
+    monkeypatch.setattr(sbs_mod, "bpy", mock_bpy)
+    monkeypatch.setattr(sbs_mod, "is_object_valid", lambda o: True)
     ctx = MagicMock()
     ctx.scene.lod_tool.is_side_by_side_active = False
     ctx.scene.lod_tool.active_asset = "Hero"
@@ -410,7 +422,7 @@ def test_side_by_side_pivot_empty_and_multimesh_dedup(monkeypatch):
         0: {"collection_name": "Hero_LOD0", "meshes": [lod0_mesh]},
         1: {"collection_name": "Hero_LOD1", "meshes": [mesh_a, mesh_b]},
     }
-    monkeypatch.setattr(lod_ops_mod, "get_asset_existing_lods", lambda c, name: existing)
+    monkeypatch.setattr(sbs_mod, "get_asset_existing_lods", lambda c, name: existing)
 
     op = lod_ops_mod.LOD_OT_toggle_side_by_side()
     assert op.execute(ctx) == {"FINISHED"}
@@ -515,7 +527,9 @@ def test_side_by_side_skips_nested_child_and_shared_parent(monkeypatch):
         0: {"collection_name": "Plane_LOD0", "meshes": [lod0_parent, lod0_shared_child]},
         1: {"collection_name": "Plane_LOD1", "meshes": [lod1_parent, lod1_child]},
     }
-    shared_parents = lod_ops_mod._collect_shared_parents(existing)
+    import ui.side_by_side_ops as sbs_mod
+
+    shared_parents = sbs_mod._collect_shared_parents(existing)
     assert shared_pivot in shared_parents
 
     lod1_set = set(existing[1]["meshes"])

@@ -1,7 +1,5 @@
 # pyright: reportInvalidTypeForm=none
-"""
-Topology Repair and Material Cleanup Operators.
-"""
+"""Topology Repair and Material Cleanup Operators."""
 
 from __future__ import annotations
 
@@ -38,6 +36,7 @@ try:
         get_available_asset_names,
         get_lod0_mesh_objects,
         get_selected_mesh_objects,
+        resolve_blend_data,
         resolve_effective_asset_name,
         resolve_lod_context,
         safe_report,
@@ -56,10 +55,152 @@ except (ImportError, ValueError):
         get_available_asset_names,
         get_lod0_mesh_objects,
         get_selected_mesh_objects,
+        resolve_blend_data,
         resolve_effective_asset_name,
         resolve_lod_context,
         safe_report,
     )
+
+
+def _resolve_cleanup_props(context: Any) -> Any | None:
+    props, _, _ = resolve_lod_context(context)
+    if props is not None:
+        return props
+    scene = getattr(context, "scene", None)
+    return getattr(scene, "lod_tool", None) if scene is not None else None
+
+
+def _resolve_target_meshes(context: Any) -> list[Any]:
+    return get_lod0_mesh_objects(context) or get_selected_mesh_objects(context)
+
+
+def _transform_skip_reason(obj: Any) -> str | None:
+    """Returns a human-readable skip reason when transforms cannot be safely applied."""
+    mesh_data = obj.data
+    if mesh_data is None:
+        return "no mesh data"
+    users = mesh_data.users
+    if isinstance(users, int) and users > 1:
+        return "multi-user"
+    if mesh_data.shape_keys:
+        return "shape keys"
+    anim_data = obj.animation_data
+    if anim_data is not None and anim_data.action:
+        return "animated"
+    return None
+
+
+def _object_needs_transform_apply(obj: Any) -> bool:
+    reason = _transform_skip_reason(obj)
+    if reason is not None:
+        if reason != "no mesh data":
+            logger.warning("Skipping transform apply on %s: %s", obj.name, reason)
+        return False
+    s = obj.scale
+    r = obj.rotation_euler
+    needs_scale = False
+    if s is not None:
+        try:
+            needs_scale = abs(float(s.x) - 1.0) > 1e-4 or abs(float(s.y) - 1.0) > 1e-4 or abs(float(s.z) - 1.0) > 1e-4
+        except (TypeError, ValueError, AttributeError) as exc:
+            logger.debug("Failed checking scale threshold on %s: %s", obj.name, exc)
+    needs_rot = False
+    if r is not None:
+        try:
+            needs_rot = abs(float(r.x)) > 1e-4 or abs(float(r.y)) > 1e-4 or abs(float(r.z)) > 1e-4
+        except (TypeError, ValueError, AttributeError) as exc:
+            logger.debug("Failed checking rotation threshold on %s: %s", obj.name, exc)
+    return needs_scale or needs_rot
+
+
+def _apply_object_transform(context: Any, obj: Any) -> bool:
+    """Applies rotation & scale on a single object, restoring previous active object."""
+    vl = getattr(context, "view_layer", None)
+    vl_objs = getattr(vl, "objects", None) if vl is not None else None
+    prev_active = vl_objs.active if vl_objs is not None else None
+    try:
+        if hasattr(context, "temp_override"):
+            with context.temp_override(active_object=obj, object=obj, selected_objects=[obj]):
+                bpy.ops.object.transform_apply(location=False, rotation=True, scale=True)
+            return True
+        if vl_objs is not None:
+            vl_objs.active = obj
+        bpy.ops.object.transform_apply(location=False, rotation=True, scale=True)
+        return True
+    except (RuntimeError, TypeError, AttributeError) as exc:
+        logger.warning("Could not apply transform on %s: %s", obj.name, exc)
+        return False
+    finally:
+        if vl_objs is not None and vl_objs.active != prev_active:
+            try:
+                vl_objs.active = prev_active
+            except (ReferenceError, AttributeError, RuntimeError) as exc:
+                logger.debug("Could not restore active object: %s", exc)
+
+
+def _isolate_single_user_mesh(obj: Any) -> None:
+    """Duplicates shared mesh datablocks (CoW) before destructive topology mutation."""
+    mesh_data = obj.data
+    if mesh_data is None:
+        return
+    users = mesh_data.users
+    if isinstance(users, int) and users > 1 and hasattr(mesh_data, "copy"):
+        obj.data = mesh_data.copy()
+
+
+def _sanitize_single_mesh(
+    obj: Any,
+    props: Any,
+    weld_dist: float,
+    *,
+    cull_interior: bool,
+    ray_density: int,
+    eval_alpha: bool,
+) -> dict[str, int]:
+    """Runs topology sanitization and optional occlusion culling on one mesh object."""
+    _isolate_single_user_mesh(obj)
+    bm = bmesh.new()
+    try:
+        bm.from_mesh(obj.data)
+        res = MeshSanitizer.sanitize_mesh_full(
+            bm,
+            options=SanitizeOptions(
+                epsilon_merge=weld_dist,
+                w_crit=0.0,
+                enable_weld=bool(props.cleanup_enable_weld),
+                enable_split_non_manifold=bool(props.cleanup_enable_split_non_manifold),
+                enable_fill_holes=bool(props.cleanup_enable_fill_holes),
+                hole_max_edges=int(props.cleanup_hole_max_edges),
+                enable_triangulate_ngons=bool(props.cleanup_enable_triangulate_ngons),
+                enable_cull_micro_islands=False,
+                normal_recalc_policy=props.cleanup_normal_policy,
+            ),
+        )
+        occ_faces = 0
+        if cull_interior:
+            occ_res = HardenedOcclusionCuller.cull_interior_faces(
+                obj, bm, ray_density=ray_density, evaluate_alpha=eval_alpha
+            )
+            occ_faces = occ_res.get("culled_faces", 0)
+        bm.to_mesh(obj.data)
+    finally:
+        bm.free()
+    if hasattr(obj.data, "update"):
+        obj.data.update()
+    return {
+        "loose": res.get("loose_verts_deleted", res.get("loose_verts", 0)),
+        "deg": res.get("degenerate_faces_deleted", res.get("zero_faces", 0)),
+        "welded": res.get("welded_verts", 0),
+        "bowties": res.get("split_bowties", 0),
+        "split_nm": res.get("split_non_manifold_edges", 0),
+        "holes": res.get("filled_holes", 0),
+        "ngons": res.get("triangulated_ngons", 0),
+        "interior_faces": occ_faces,
+    }
+
+
+def _collect_target_collections(mesh_objs: list[Any]) -> list[Any]:
+    return [c for obj in mesh_objs for c in (obj.users_collection or ())]
 
 
 class LOD_OT_clean_and_repair_mesh(Operator):
@@ -74,97 +215,42 @@ class LOD_OT_clean_and_repair_mesh(Operator):
 
     @classmethod
     def poll(cls, context: Any) -> bool:
-        return bool(context and (get_lod0_mesh_objects(context) or get_selected_mesh_objects(context)))
-
-    @staticmethod
-    def _object_needs_transform_apply(obj: Any) -> bool:
-        mesh_data = getattr(obj, "data", None)
-        if not mesh_data:
-            return False
-        users = getattr(mesh_data, "users", 1)
-        if isinstance(users, int) and users > 1:
-            logger.warning("Skipping transform apply on %s: multi-user mesh", getattr(obj, "name", ""))
-            return False
-        if getattr(mesh_data, "shape_keys", None):
-            logger.warning("Skipping transform apply on %s: mesh has shape keys", getattr(obj, "name", ""))
-            return False
-        anim_data = getattr(obj, "animation_data", None)
-        if anim_data and getattr(anim_data, "action", None):
-            logger.warning("Skipping transform apply on %s: animated object", getattr(obj, "name", ""))
-            return False
-
-        s = getattr(obj, "scale", None)
-        r = getattr(obj, "rotation_euler", None)
-        needs_scale = False
-        if s and hasattr(s, "x") and hasattr(s, "y") and hasattr(s, "z"):
-            try:
-                needs_scale = abs(s.x - 1.0) > 1e-4 or abs(s.y - 1.0) > 1e-4 or abs(s.z - 1.0) > 1e-4
-            except (TypeError, ValueError) as e:
-                logger.debug("Failed checking scale threshold on %s: %s", getattr(obj, "name", ""), e)
-        needs_rot = False
-        if r and hasattr(r, "x") and hasattr(r, "y") and hasattr(r, "z"):
-            try:
-                needs_rot = abs(r.x) > 1e-4 or abs(r.y) > 1e-4 or abs(r.z) > 1e-4
-            except (TypeError, ValueError) as e:
-                logger.debug("Failed checking rotation threshold on %s: %s", getattr(obj, "name", ""), e)
-
-        return needs_scale or needs_rot
+        return bool(context and _resolve_target_meshes(context))
 
     @classmethod
     def _apply_transforms_if_needed(cls, context: Any, props: Any, mesh_objs: list[Any]) -> int:
-        if not bool(getattr(props, "cleanup_auto_apply_transforms", False)) or not bpy:
+        if not bool(props.cleanup_auto_apply_transforms) or not bpy:
             return 0
-        applied_count = 0
+        applied = 0
         for obj in mesh_objs:
-            if not cls._object_needs_transform_apply(obj):
-                continue
-            try:
-                if hasattr(context, "temp_override"):
-                    with context.temp_override(active_object=obj, object=obj, selected_objects=[obj]):
-                        bpy.ops.object.transform_apply(location=False, rotation=True, scale=True)
-                else:
-                    bpy.ops.object.transform_apply(location=False, rotation=True, scale=True)
-                applied_count += 1
-            except Exception as e:
-                logger.warning("Could not apply transform on %s: %s", getattr(obj, "name", ""), e)
-        return applied_count
+            if _object_needs_transform_apply(obj) and _apply_object_transform(context, obj):
+                applied += 1
+        return applied
 
     @staticmethod
     def _bake_modifiers_if_requested(context: Any, props: Any, mesh_objs: list[Any]) -> int:
-        apply_mods = getattr(props, "cleanup_apply_modifiers", False) or (
-            hasattr(context, "scene")
-            and hasattr(context.scene, "lod_tool")
-            and getattr(context.scene.lod_tool, "cleanup_apply_modifiers", False)
-        )
+        scene_props = getattr(getattr(context, "scene", None), "lod_tool", None)
+        prop_apply = bool(props.cleanup_apply_modifiers)
+        apply_mods = prop_apply or (scene_props is not None and bool(scene_props.cleanup_apply_modifiers))
         if not apply_mods:
             return 0
-
-        sync_vp = getattr(props, "cleanup_sync_viewport_settings", True)
-        if (
-            hasattr(context, "scene")
-            and hasattr(context.scene, "lod_tool")
-            and not getattr(props, "cleanup_apply_modifiers", False)
-        ):
-            sync_vp = getattr(context.scene.lod_tool, "cleanup_sync_viewport_settings", sync_vp)
-
+        sync_vp = bool(
+            scene_props.cleanup_sync_viewport_settings
+            if (not prop_apply and scene_props is not None)
+            else props.cleanup_sync_viewport_settings
+        )
         baked_count = 0
         for obj in mesh_objs:
-            if ModifierManager.has_unapplied_modifiers(obj):
-                if ModifierManager.apply_all_modifiers_in_place(
-                    obj, preserve_armature=True, context=context, sync_viewport_settings=sync_vp
-                ):
-                    baked_count += 1
+            if ModifierManager.has_unapplied_modifiers(obj) and ModifierManager.apply_all_modifiers_in_place(
+                obj, preserve_armature=True, context=context, sync_viewport_settings=sync_vp
+            ):
+                baked_count += 1
         return baked_count
 
     @staticmethod
-    def _resolve_asset_lod0_collection(
-        asset_name: str,
-        group_objs: list[Any],
-        scene: Any,
-        bdata: Any,
-    ) -> Any:
+    def _resolve_asset_lod0_collection(asset_name: str, group_objs: list[Any], scene: Any, bdata: Any) -> Any:
         scene_coll = scene.collection if scene is not None else None
-        bdata_colls = getattr(bdata, "collections", None)
+        bdata_colls = bdata.collections if bdata is not None else None
         if asset_name and bdata_colls is not None:
             for c_name in (f"{asset_name}_LOD0", asset_name):
                 coll = bdata_colls.get(c_name)
@@ -206,106 +292,58 @@ class LOD_OT_clean_and_repair_mesh(Operator):
         props: Any,
         mesh_objs: list[Any],
     ) -> tuple[list[Any], int, int]:
-        if getattr(props, "cleanup_merge_lod0_meshes", False) is not True or len(mesh_objs) < 2 or not bpy:
+        if props.cleanup_merge_lod0_meshes is not True or len(mesh_objs) < 2 or not bpy:
             return mesh_objs, 0, 0
-        bdata = getattr(context, "blend_data", None) or bpy.data
-        if not bdata:
+        bdata = resolve_blend_data(context)
+        if bdata is None:
             return mesh_objs, 0, 0
         scene = context.scene
 
-        if getattr(props, "active_asset", "") == "ALL":
-            result_objs: list[Any] = []
-            seen_ids: set[int] = set()
-            total_merged = 0
-            total_excluded = 0
-            mesh_set = set(mesh_objs)
-            for asset_name in get_available_asset_names(context):
-                group_objs = [o for o in get_asset_base_meshes(context, asset_name) if o in mesh_set]
-                if not group_objs:
-                    continue
-                seen_ids.update(id(o) for o in group_objs)
-                merged_group, m_cnt, ex_cnt = cls._merge_single_asset_group(
-                    context, asset_name, group_objs, scene, bdata
-                )
-                result_objs.extend(merged_group)
-                total_merged += m_cnt
-                total_excluded += ex_cnt
-            for obj in mesh_objs:
-                if id(obj) not in seen_ids:
-                    result_objs.append(obj)
-            return result_objs, total_merged, total_excluded
+        if props.active_asset != "ALL":
+            asset_name = resolve_effective_asset_name(context, props) or mesh_objs[0].name.split("_LOD")[0]
+            return cls._merge_single_asset_group(context, asset_name, mesh_objs, scene, bdata)
 
-        asset_name = resolve_effective_asset_name(context, props) or mesh_objs[0].name.split("_LOD")[0]
-        return cls._merge_single_asset_group(context, asset_name, mesh_objs, scene, bdata)
-
-    def _sanitize_mesh_objects(
-        self,
-        mesh_objs: list[Any],
-        props: Any,
-        weld_dist: float,
-    ) -> dict[str, int] | None:
-        counts = {
-            "loose": 0,
-            "deg": 0,
-            "welded": 0,
-            "bowties": 0,
-            "split_nm": 0,
-            "holes": 0,
-            "ngons": 0,
-            "interior_faces": 0,
-        }
-        cull_interior = bool(getattr(props, "cleanup_cull_interior_faces", False))
-        ray_density = int(getattr(props, "occlusion_ray_density", 16))
-        eval_alpha = bool(getattr(props, "occlusion_evaluate_alpha", True))
-        for obj in mesh_objs:
-            if not getattr(obj, "data", None) or not bmesh:
+        result_objs: list[Any] = []
+        seen_ids: set[int] = set()
+        total_merged = 0
+        total_excluded = 0
+        mesh_set = set(mesh_objs)
+        for asset_name in get_available_asset_names(context):
+            group_objs = [o for o in get_asset_base_meshes(context, asset_name) if o in mesh_set]
+            if not group_objs:
                 continue
-            bm = bmesh.new()
-            try:
-                bm.from_mesh(obj.data)
-                res = MeshSanitizer.sanitize_mesh_full(
-                    bm,
-                    options=SanitizeOptions(
-                        epsilon_merge=weld_dist,
-                        w_crit=0.0,
-                        enable_weld=props.cleanup_enable_weld,
-                        enable_split_non_manifold=props.cleanup_enable_split_non_manifold,
-                        enable_fill_holes=props.cleanup_enable_fill_holes,
-                        hole_max_edges=props.cleanup_hole_max_edges,
-                        enable_triangulate_ngons=props.cleanup_enable_triangulate_ngons,
-                        enable_cull_micro_islands=False,
-                        normal_recalc_policy=props.cleanup_normal_policy,
-                    ),
-                )
-                counts["loose"] += res.get("loose_verts_deleted", res.get("loose_verts", 0))
-                counts["deg"] += res.get("degenerate_faces_deleted", res.get("zero_faces", 0))
-                counts["welded"] += res.get("welded_verts", 0)
-                counts["bowties"] += res.get("split_bowties", 0)
-                counts["split_nm"] += res.get("split_non_manifold_edges", 0)
-                counts["holes"] += res.get("filled_holes", 0)
-                counts["ngons"] += res.get("triangulated_ngons", 0)
-                if cull_interior:
-                    occ_res = HardenedOcclusionCuller.cull_interior_faces(
-                        obj,
-                        bm,
-                        ray_density=ray_density,
-                        evaluate_alpha=eval_alpha,
-                    )
-                    counts["interior_faces"] += occ_res.get("culled_faces", 0)
-                bm.to_mesh(obj.data)
-            except OmniMeshError as err:
-                safe_report(self, {"ERROR"}, f"Topology repair failed on {getattr(obj, 'name', 'mesh')}: {err}")
-                return None
-            finally:
-                bm.free()
-            obj.data.update()
+            seen_ids.update(id(o) for o in group_objs)
+            merged_group, m_cnt, ex_cnt = cls._merge_single_asset_group(context, asset_name, group_objs, scene, bdata)
+            result_objs.extend(merged_group)
+            total_merged += m_cnt
+            total_excluded += ex_cnt
+        result_objs.extend(obj for obj in mesh_objs if id(obj) not in seen_ids)
+        return result_objs, total_merged, total_excluded
 
+    def _sanitize_mesh_objects(self, mesh_objs: list[Any], props: Any, weld_dist: float) -> dict[str, int] | None:
+        counts: dict[str, int] = dict.fromkeys(
+            ("loose", "deg", "welded", "bowties", "split_nm", "holes", "ngons", "interior_faces"), 0
+        )
+        cull_interior = bool(props.cleanup_cull_interior_faces)
+        ray_density = int(props.occlusion_ray_density)
+        eval_alpha = bool(props.occlusion_evaluate_alpha)
+        for obj in mesh_objs:
+            if obj.data is None or bmesh is None:
+                continue
+            try:
+                delta = _sanitize_single_mesh(
+                    obj, props, weld_dist, cull_interior=cull_interior, ray_density=ray_density, eval_alpha=eval_alpha
+                )
+            except OmniMeshError as err:
+                safe_report(self, {"ERROR"}, f"Topology repair failed on {obj.name}: {err}")
+                return None
+            for key, val in delta.items():
+                counts[key] += val
         return counts
 
     @staticmethod
     def _build_cleanup_summary(counts: dict[str, int]) -> str:
-        parts: list[str] = []
-        labels = [
+        labels = (
             ("transforms_applied", "{n} transform(s) applied"),
             ("mods_baked", "{n} obj modifier(s) baked"),
             ("merged_meshes", "{n} static sub-meshes merged"),
@@ -318,34 +356,26 @@ class LOD_OT_clean_and_repair_mesh(Operator):
             ("holes", "{n} holes filled"),
             ("ngons", "{n} n-gons triangulated"),
             ("interior_faces", "{n} interior faces removed"),
-        ]
-        for key, template in labels:
-            n = counts.get(key, 0)
-            if n > 0:
-                parts.append(template.format(n=n))
-        if parts:
-            return f"Cleaned: {', '.join(parts)}."
-        return "Cleaned: 0 issues found (Mesh Already Clean)."
+        )
+        parts = [tpl.format(n=counts.get(key, 0)) for key, tpl in labels if counts.get(key, 0) > 0]
+        return f"Cleaned: {', '.join(parts)}." if parts else "Cleaned: 0 issues found (Mesh Already Clean)."
 
     def execute(self, context: Any) -> set[Any]:
         if not bpy or not context:
-            return {"FINISHED"}
-        props, _, _ = resolve_lod_context(context)
-        if not props:
-            props = context.scene.lod_tool
+            return {"CANCELLED"}
+        props = _resolve_cleanup_props(context)
+        if props is None:
+            safe_report(self, {"ERROR"}, "OmniMesh settings are unavailable on the active scene.")
+            return {"CANCELLED"}
 
-        mesh_objs = get_lod0_mesh_objects(context)
-        if not mesh_objs:
-            mesh_objs = get_selected_mesh_objects(context)
+        mesh_objs = _resolve_target_meshes(context)
         if not mesh_objs:
             safe_report(self, {"WARNING"}, "No valid LOD0 mesh objects found to sanitize.")
             return {"CANCELLED"}
 
-        weld_dist = props.cleanup_weld_distance if getattr(props, "cleanup_enable_weld", False) else 0.0
-
-        target_cols = [c for obj in mesh_objs for c in getattr(obj, "users_collection", [])]
+        weld_dist = float(props.cleanup_weld_distance) if bool(props.cleanup_enable_weld) else 0.0
         try:
-            with LayerCollectionGuard(getattr(context, "view_layer", None), target_cols):
+            with LayerCollectionGuard(getattr(context, "view_layer", None), _collect_target_collections(mesh_objs)):
                 total_transforms_applied = self._apply_transforms_if_needed(context, props, mesh_objs)
                 total_mods_baked = self._bake_modifiers_if_requested(context, props, mesh_objs)
                 mesh_objs, merged_count, rigged_skipped_count = self._merge_static_lod0_if_requested(
@@ -362,10 +392,39 @@ class LOD_OT_clean_and_repair_mesh(Operator):
         counts["mods_baked"] = total_mods_baked
         counts["merged_meshes"] = merged_count
         counts["rigged_skipped_merge"] = rigged_skipped_count
-
-        summary = self._build_cleanup_summary(counts)
-        safe_report(self, {"INFO"}, summary)
+        safe_report(self, {"INFO"}, self._build_cleanup_summary(counts))
         return {"FINISHED"}
+
+
+def _cull_single_mesh_interior(obj: Any, ray_density: int, eval_alpha: bool) -> tuple[int, int]:
+    """Removes enclosed interior faces from one mesh object with CoW isolation."""
+    if obj.data is None or bmesh is None:
+        return 0, 0
+    _isolate_single_user_mesh(obj)
+    bm = bmesh.new()
+    try:
+        bm.from_mesh(obj.data)
+        occ_res = HardenedOcclusionCuller.cull_interior_faces(
+            obj, bm, ray_density=ray_density, evaluate_alpha=eval_alpha
+        )
+        culled_f = int(occ_res.get("culled_faces", 0))
+        culled_i = int(occ_res.get("culled_islands", 0))
+        if culled_f > 0:
+            bm.to_mesh(obj.data)
+    finally:
+        bm.free()
+    if hasattr(obj.data, "update"):
+        obj.data.update()
+    return culled_f, culled_i
+
+
+def _apply_transform_or_record_skip(context: Any, obj: Any, skipped_reasons: list[str]) -> bool:
+    reason = _transform_skip_reason(obj)
+    if reason is not None:
+        if reason != "no mesh data":
+            skipped_reasons.append(f"{obj.name} ({reason})")
+        return False
+    return _apply_object_transform(context, obj)
 
 
 class LOD_OT_cull_interior_faces(Operator):
@@ -378,61 +437,42 @@ class LOD_OT_cull_interior_faces(Operator):
 
     @classmethod
     def poll(cls, context: Any) -> bool:
-        return bool(context and (get_lod0_mesh_objects(context) or get_selected_mesh_objects(context)))
+        return bool(context and _resolve_target_meshes(context))
 
     def execute(self, context: Any) -> set[Any]:
         if not bpy or not context:
-            return {"FINISHED"}
-        props, _, _ = resolve_lod_context(context)
-        if not props:
-            props = context.scene.lod_tool
+            return {"CANCELLED"}
+        props = _resolve_cleanup_props(context)
+        if props is None:
+            safe_report(self, {"ERROR"}, "OmniMesh settings are unavailable on the active scene.")
+            return {"CANCELLED"}
 
-        mesh_objs = get_lod0_mesh_objects(context)
-        if not mesh_objs:
-            mesh_objs = get_selected_mesh_objects(context)
+        mesh_objs = _resolve_target_meshes(context)
         if not mesh_objs:
             safe_report(self, {"WARNING"}, "No valid LOD0 mesh objects found for interior polygon culling.")
             return {"CANCELLED"}
 
-        ray_density = int(getattr(props, "occlusion_ray_density", 16))
-        eval_alpha = bool(getattr(props, "occlusion_evaluate_alpha", True))
+        ray_density = int(props.occlusion_ray_density)
+        eval_alpha = bool(props.occlusion_evaluate_alpha)
         total_culled_faces = 0
         total_culled_islands = 0
-
-        for obj in mesh_objs:
-            if not getattr(obj, "data", None) or not bmesh:
-                continue
-            bm = bmesh.new()
-            try:
-                bm.from_mesh(obj.data)
-                occ_res = HardenedOcclusionCuller.cull_interior_faces(
-                    obj,
-                    bm,
-                    ray_density=ray_density,
-                    evaluate_alpha=eval_alpha,
-                )
-                culled_f = occ_res.get("culled_faces", 0)
-                culled_i = occ_res.get("culled_islands", 0)
-                total_culled_faces += culled_f
-                total_culled_islands += culled_i
-                if culled_f > 0:
-                    bm.to_mesh(obj.data)
-            except Exception as err:
-                logger.warning("Interior culling failed on %s: %s", getattr(obj, "name", "mesh"), err)
-                safe_report(
-                    self, {"ERROR"}, f"Interior polygon removal failed on {getattr(obj, 'name', 'mesh')}: {err}"
-                )
-                return {"CANCELLED"}
-            finally:
-                bm.free()
-            if hasattr(obj.data, "update"):
-                obj.data.update()
+        try:
+            with LayerCollectionGuard(getattr(context, "view_layer", None), _collect_target_collections(mesh_objs)):
+                for obj in mesh_objs:
+                    cf, ci = _cull_single_mesh_interior(obj, ray_density, eval_alpha)
+                    total_culled_faces += cf
+                    total_culled_islands += ci
+        except OmniMeshError as err:
+            safe_report(self, {"ERROR"}, f"Interior polygon removal failed: {err}")
+            return {"CANCELLED"}
 
         props.last_culled_faces_count = total_culled_faces
         props.last_culled_islands_count = total_culled_islands
-        summary = f"Removed {total_culled_faces} interior polygons ({total_culled_islands} islands) across {len(mesh_objs)} LOD0 mesh(es)."
-
-        safe_report(self, {"INFO"}, summary)
+        safe_report(
+            self,
+            {"INFO"},
+            f"Removed {total_culled_faces} interior polygons ({total_culled_islands} islands) across {len(mesh_objs)} LOD0 mesh(es).",
+        )
         return {"FINISHED"}
 
 
@@ -449,23 +489,22 @@ class LOD_OT_clean_and_repair_materials(Operator):
 
     @classmethod
     def poll(cls, context: Any) -> bool:
-        return bool(context and (get_lod0_mesh_objects(context) or get_selected_mesh_objects(context)))
+        return bool(context and _resolve_target_meshes(context))
 
     def execute(self, context: Any) -> set[Any]:
         if not bpy or not context:
-            return {"FINISHED"}
-        props, _, _ = resolve_lod_context(context)
-        if not props:
-            props = context.scene.lod_tool
+            return {"CANCELLED"}
+        props = _resolve_cleanup_props(context)
+        if props is None:
+            safe_report(self, {"ERROR"}, "OmniMesh settings are unavailable on the active scene.")
+            return {"CANCELLED"}
 
-        mesh_objs = get_lod0_mesh_objects(context)
-        if not mesh_objs:
-            mesh_objs = get_selected_mesh_objects(context)
+        mesh_objs = _resolve_target_meshes(context)
         if not mesh_objs:
             safe_report(self, {"WARNING"}, "No valid LOD0 mesh objects found for material cleanup.")
             return {"CANCELLED"}
 
-        bdata = getattr(context, "blend_data", None) or (bpy.data if bpy and hasattr(bpy, "data") else None)
+        bdata = resolve_blend_data(context)
         if bdata is None:
             safe_report(self, {"WARNING"}, "BlendData is not available for material cleanup.")
             return {"CANCELLED"}
@@ -479,23 +518,25 @@ class LOD_OT_clean_and_repair_materials(Operator):
             repair_missing_textures=bool(props.mat_cleanup_repair_missing_textures),
             purge_orphans_blendfile=bool(props.mat_cleanup_purge_orphans_blendfile),
         )
-        res = MaterialOptimizer.clean_materials_full(mesh_objs, options=options, blend_data=bdata)
+        try:
+            res = MaterialOptimizer.clean_materials_full(mesh_objs, options=options, blend_data=bdata)
+        except OmniMeshError as err:
+            safe_report(self, {"ERROR"}, f"Material cleanup failed: {err}")
+            return {"CANCELLED"}
 
         details = [
             f"Purged {res.get('slots_removed', 0)} slots",
             f"merged {res.get('merged_datablocks', 0)} materials",
         ]
-        if res.get("consolidated_slots", 0):
-            details.append(f"consolidated {res['consolidated_slots']} micro-slots")
-        if res.get("repaired_textures", 0):
-            details.append(f"repaired {res['repaired_textures']} missing textures")
-        if res.get("orphan_nodes_removed", 0):
-            details.append(f"removed {res['orphan_nodes_removed']} dead nodes")
-        if res.get("purged_orphans", 0):
-            details.append(f"purged {res['purged_orphans']} .blend orphans")
-
-        summary = f"{details[0]}, {', '.join(details[1:])}."
-        safe_report(self, {"INFO"}, summary)
+        for key, label in (
+            ("consolidated_slots", "consolidated {n} micro-slots"),
+            ("repaired_textures", "repaired {n} missing textures"),
+            ("orphan_nodes_removed", "removed {n} dead nodes"),
+            ("purged_orphans", "purged {n} .blend orphans"),
+        ):
+            if res.get(key, 0):
+                details.append(label.format(n=res[key]))
+        safe_report(self, {"INFO"}, f"{details[0]}, {', '.join(details[1:])}.")
         return {"FINISHED"}
 
 
@@ -509,32 +550,29 @@ class LOD_OT_apply_all_modifiers(Operator):
 
     @classmethod
     def poll(cls, context: Any) -> bool:
-        return bool(context and (get_lod0_mesh_objects(context) or get_selected_mesh_objects(context)))
+        return bool(context and _resolve_target_meshes(context))
 
     def execute(self, context: Any) -> set[Any]:
         if not bpy or not context:
-            return {"FINISHED"}
-
-        mesh_objs = get_lod0_mesh_objects(context)
-        if not mesh_objs:
-            mesh_objs = get_selected_mesh_objects(context)
+            return {"CANCELLED"}
+        mesh_objs = _resolve_target_meshes(context)
         if not mesh_objs:
             safe_report(self, {"WARNING"}, "No valid LOD0 mesh objects found.")
             return {"CANCELLED"}
 
         applied_count = 0
-        target_cols = [c for obj in mesh_objs for c in getattr(obj, "users_collection", [])]
         try:
-            with LayerCollectionGuard(getattr(context, "view_layer", None), target_cols):
-                for obj in mesh_objs:
-                    if ModifierManager.apply_all_modifiers_in_place(obj, preserve_armature=True, context=context):
-                        applied_count += 1
+            with LayerCollectionGuard(getattr(context, "view_layer", None), _collect_target_collections(mesh_objs)):
+                applied_count = sum(
+                    1
+                    for obj in mesh_objs
+                    if ModifierManager.apply_all_modifiers_in_place(obj, preserve_armature=True, context=context)
+                )
         except OmniMeshError as err:
             safe_report(self, {"ERROR"}, str(err))
             return {"CANCELLED"}
 
-        msg = f"Applied modifiers on {applied_count} LOD0 object(s)."
-        safe_report(self, {"INFO"}, msg)
+        safe_report(self, {"INFO"}, f"Applied modifiers on {applied_count} LOD0 object(s).")
         return {"FINISHED"}
 
 
@@ -548,49 +586,26 @@ class LOD_OT_apply_transforms(Operator):
 
     @classmethod
     def poll(cls, context: Any) -> bool:
-        return bool(context and (get_lod0_mesh_objects(context) or get_selected_mesh_objects(context)))
+        return bool(context and _resolve_target_meshes(context))
 
     def execute(self, context: Any) -> set[Any]:
         if not bpy or not context:
-            return {"FINISHED"}
-
-        mesh_objs = get_lod0_mesh_objects(context)
-        if not mesh_objs:
-            mesh_objs = get_selected_mesh_objects(context)
+            return {"CANCELLED"}
+        mesh_objs = _resolve_target_meshes(context)
         if not mesh_objs:
             safe_report(self, {"WARNING"}, "No valid LOD0 mesh objects found.")
             return {"CANCELLED"}
 
         applied_count = 0
         skipped_reasons: list[str] = []
-        target_cols = [c for obj in mesh_objs for c in getattr(obj, "users_collection", [])]
-        with LayerCollectionGuard(getattr(context, "view_layer", None), target_cols):
-            for obj in mesh_objs:
-                mesh_data = getattr(obj, "data", None)
-                if not mesh_data:
-                    continue
-                users = getattr(mesh_data, "users", 1)
-                if isinstance(users, int) and users > 1:
-                    skipped_reasons.append(f"{getattr(obj, 'name', 'obj')} (multi-user)")
-                    continue
-                if getattr(mesh_data, "shape_keys", None):
-                    skipped_reasons.append(f"{getattr(obj, 'name', 'obj')} (shape keys)")
-                    continue
-                anim_data = getattr(obj, "animation_data", None)
-                if anim_data and getattr(anim_data, "action", None):
-                    skipped_reasons.append(f"{getattr(obj, 'name', 'obj')} (animated)")
-                    continue
-
-                try:
-                    if hasattr(context, "temp_override"):
-                        with context.temp_override(active_object=obj, object=obj, selected_objects=[obj]):
-                            bpy.ops.object.transform_apply(location=False, rotation=True, scale=True)
-                    elif hasattr(context, "view_layer") and hasattr(context.view_layer, "objects"):
-                        context.view_layer.objects.active = obj
-                        bpy.ops.object.transform_apply(location=False, rotation=True, scale=True)
-                    applied_count += 1
-                except Exception as exc:
-                    logger.warning("Failed applying transforms on %s: %s", getattr(obj, "name", "obj"), exc)
+        try:
+            with LayerCollectionGuard(getattr(context, "view_layer", None), _collect_target_collections(mesh_objs)):
+                applied_count = sum(
+                    1 for obj in mesh_objs if _apply_transform_or_record_skip(context, obj, skipped_reasons)
+                )
+        except OmniMeshError as err:
+            safe_report(self, {"ERROR"}, str(err))
+            return {"CANCELLED"}
 
         msg = f"Applied rotation & scale on {applied_count} LOD0 object(s)."
         if skipped_reasons:

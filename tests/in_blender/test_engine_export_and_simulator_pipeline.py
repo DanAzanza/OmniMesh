@@ -177,11 +177,7 @@ class TestEngineExportAndSimulatorPipeline(unittest.TestCase):
             res_toggle = ops.toggle_simulator()
             self.assertIn(res_toggle, ({"FINISHED"}, {"CANCELLED"}))
 
-            # 3. Toggle live simulator
-            res_live = ops.toggle_live_simulator()
-            self.assertIn(res_live, ({"FINISHED"}, {"CANCELLED"}))
-
-            # 4. Reset virtual distance
+            # 3. Reset virtual distance
             res_reset = ops.reset_virtual_distance()
             self.assertIn(res_reset, ({"FINISHED"}, {"CANCELLED"}))
 

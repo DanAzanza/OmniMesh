@@ -9,28 +9,24 @@ import logging
 from typing import TYPE_CHECKING, Any, cast
 
 try:
-    from ..core.lod_presets import (
-        DEFAULT_LOD_PRESET_ID,
-        LODPresetManager,
-    )
+    from ..core.exceptions import OmniMeshError
+    from ..core.lod_presets import DEFAULT_LOD_PRESET_ID, LODPresetManager
     from .properties import (
         PresetSyncGuard,
         sync_preset_tiers_from_preset,
         sync_preset_tiers_to_preset,
     )
-    from .rna_helpers import mock_prop
+    from .rna_helpers import assign_enum_property, mock_prop
     from .utils import resolve_lod_context, safe_report
 except (ImportError, ValueError):
-    from core.lod_presets import (
-        DEFAULT_LOD_PRESET_ID,
-        LODPresetManager,
-    )
+    from core.exceptions import OmniMeshError
+    from core.lod_presets import DEFAULT_LOD_PRESET_ID, LODPresetManager
     from ui.properties import (
         PresetSyncGuard,
         sync_preset_tiers_from_preset,
         sync_preset_tiers_to_preset,
     )
-    from ui.rna_helpers import mock_prop
+    from ui.rna_helpers import assign_enum_property, mock_prop
     from ui.utils import resolve_lod_context, safe_report
 
 if TYPE_CHECKING:
@@ -48,8 +44,22 @@ else:
         EnumProperty = mock_prop
         StringProperty = mock_prop
 
-
 logger = logging.getLogger(__name__)
+
+
+def _resolve_props(context: Any) -> Any | None:
+    props, _, _ = resolve_lod_context(context)
+    if props is not None:
+        return props
+    scene = getattr(context, "scene", None)
+    return getattr(scene, "lod_tool", None) if scene is not None else None
+
+
+def _assign_lod_preset_guarded(props: Any, preset_id: str) -> None:
+    if props is None or not hasattr(props, "lod_preset"):
+        return
+    with PresetSyncGuard():
+        assign_enum_property(bpy, props, "lod_preset", preset_id, first_interval=0.01, logger_inst=logger)
 
 
 class LOD_OT_create_lod_preset(Operator):
@@ -80,9 +90,12 @@ class LOD_OT_create_lod_preset(Operator):
     )
 
     def invoke(self, context: Any, event: Any) -> set[Any]:
-        if not bpy:
-            return {"FINISHED"}
-        return context.window_manager.invoke_props_dialog(self, width=320)
+        if not bpy or not context:
+            return {"CANCELLED"}
+        wm = getattr(context, "window_manager", None)
+        if wm is None:
+            return {"CANCELLED"}
+        return wm.invoke_props_dialog(self, width=320)
 
     def draw(self, context: Any) -> None:
         if not bpy or not self.layout:
@@ -93,30 +106,21 @@ class LOD_OT_create_lod_preset(Operator):
         col.prop(self, "template_type", text="Template")
 
     def execute(self, context: Any) -> set[Any]:
-        if not bpy:
-            return {"FINISHED"}
-        props, _, _ = resolve_lod_context(context)
-        if not props and hasattr(context, "scene"):
-            props = getattr(context.scene, "lod_tool", None)
+        if not bpy or not context:
+            return {"CANCELLED"}
+        props = _resolve_props(context)
         try:
-            new_id = LODPresetManager.create_new_preset(
-                name=self.preset_name,
-                template_id=self.template_type,
-            )
-            if props and hasattr(props, "lod_preset"):
-                with PresetSyncGuard():
-                    try:
-                        props.lod_preset = new_id
-                    except (TypeError, ValueError):
-                        pass
+            new_id = LODPresetManager.create_new_preset(name=self.preset_name, template_id=self.template_type)
+            if props is not None:
+                _assign_lod_preset_guarded(props, new_id)
                 sync_preset_tiers_from_preset(props, LODPresetManager.get_preset(new_id))
             LODPresetManager.set_last_active_preset(new_id)
-            safe_report(self, {"INFO"}, f"Created LOD preset '{self.preset_name}'.")
-            return {"FINISHED"}
-        except Exception as exc:
+        except (OmniMeshError, OSError, ValueError) as exc:
             logger.error("Failed creating LOD preset: %s", exc, exc_info=True)
             safe_report(self, {"ERROR"}, f"Could not create preset: {exc}")
             return {"CANCELLED"}
+        safe_report(self, {"INFO"}, f"Created LOD preset '{self.preset_name}'.")
+        return {"FINISHED"}
 
 
 class LOD_OT_rename_lod_preset(Operator):
@@ -134,18 +138,19 @@ class LOD_OT_rename_lod_preset(Operator):
     )
 
     def invoke(self, context: Any, event: Any) -> set[Any]:
-        if not bpy:
-            return {"FINISHED"}
-        props, _, _ = resolve_lod_context(context)
-        if not props and hasattr(context, "scene"):
-            props = getattr(context.scene, "lod_tool", None)
-        preset_id = getattr(props, "lod_preset", "") or DEFAULT_LOD_PRESET_ID
+        if not bpy or not context:
+            return {"CANCELLED"}
+        wm = getattr(context, "window_manager", None)
+        if wm is None:
+            return {"CANCELLED"}
+        props = _resolve_props(context)
+        preset_id = (props.lod_preset if props is not None else "") or DEFAULT_LOD_PRESET_ID
         if LODPresetManager.is_builtin(preset_id):
             safe_report(self, {"ERROR"}, "Built-in factory presets cannot be renamed. Duplicate it first.")
             return {"CANCELLED"}
         preset = LODPresetManager.get_preset(preset_id)
         self.new_name = preset.get("name", preset_id)
-        return context.window_manager.invoke_props_dialog(self, width=300)
+        return wm.invoke_props_dialog(self, width=300)
 
     def draw(self, context: Any) -> None:
         if not bpy or not self.layout:
@@ -153,12 +158,10 @@ class LOD_OT_rename_lod_preset(Operator):
         self.layout.prop(self, "new_name", text="Name")
 
     def execute(self, context: Any) -> set[Any]:
-        if not bpy:
-            return {"FINISHED"}
-        props, _, _ = resolve_lod_context(context)
-        if not props and hasattr(context, "scene"):
-            props = getattr(context.scene, "lod_tool", None)
-        old_id = getattr(props, "lod_preset", "") or DEFAULT_LOD_PRESET_ID
+        if not bpy or not context:
+            return {"CANCELLED"}
+        props = _resolve_props(context)
+        old_id = (props.lod_preset if props is not None else "") or DEFAULT_LOD_PRESET_ID
         if LODPresetManager.is_builtin(old_id):
             safe_report(self, {"ERROR"}, "Cannot rename built-in factory presets.")
             return {"CANCELLED"}
@@ -168,19 +171,14 @@ class LOD_OT_rename_lod_preset(Operator):
             return {"CANCELLED"}
         try:
             new_id = LODPresetManager.rename_custom_preset(old_id, clean_name)
-            if props and hasattr(props, "lod_preset"):
-                with PresetSyncGuard():
-                    try:
-                        props.lod_preset = new_id
-                    except (TypeError, ValueError):
-                        pass
+            _assign_lod_preset_guarded(props, new_id)
             LODPresetManager.set_last_active_preset(new_id)
-            safe_report(self, {"INFO"}, f"Renamed LOD preset to '{clean_name}'.")
-            return {"FINISHED"}
-        except Exception as exc:
+        except (OmniMeshError, OSError, ValueError) as exc:
             logger.error("Failed renaming LOD preset '%s': %s", old_id, exc, exc_info=True)
             safe_report(self, {"ERROR"}, f"Rename failed: {exc}")
             return {"CANCELLED"}
+        safe_report(self, {"INFO"}, f"Renamed LOD preset to '{clean_name}'.")
+        return {"FINISHED"}
 
 
 class LOD_OT_delete_lod_preset(Operator):
@@ -191,29 +189,38 @@ class LOD_OT_delete_lod_preset(Operator):
     bl_description = "Deletes the active custom LOD preset file and resets to factory default"
     bl_options = {"REGISTER", "UNDO"}
 
+    @staticmethod
+    def _collect_targets(context: Any) -> list[Any]:
+        targets: list[Any] = []
+        scene = getattr(context, "scene", None)
+        scene_props = getattr(scene, "lod_tool", None) if scene is not None else None
+        if scene_props is not None:
+            targets.append(scene_props)
+        obj_props, _, _ = resolve_lod_context(context)
+        if obj_props is not None and obj_props not in targets:
+            targets.append(obj_props)
+        return targets
+
     def invoke(self, context: Any, event: Any) -> set[Any]:
-        if not bpy:
-            return {"FINISHED"}
-        props = getattr(context.scene, "lod_tool", None) if context and hasattr(context, "scene") else None
-        if not props:
-            props, _, _ = resolve_lod_context(context)
-        preset_id = getattr(props, "lod_preset", "") or DEFAULT_LOD_PRESET_ID
+        if not bpy or not context:
+            return {"CANCELLED"}
+        wm = getattr(context, "window_manager", None)
+        if wm is None:
+            return {"CANCELLED"}
+        targets = self._collect_targets(context)
+        props = targets[0] if targets else None
+        preset_id = (props.lod_preset if props is not None else "") or DEFAULT_LOD_PRESET_ID
         if not LODPresetManager.is_user_preset(preset_id):
             safe_report(self, {"ERROR"}, "Cannot delete unmodified factory presets.")
             return {"CANCELLED"}
-        return context.window_manager.invoke_confirm(self, event)
+        return wm.invoke_confirm(self, event)
 
     def execute(self, context: Any) -> set[Any]:
-        targets = []
-        if context and hasattr(context, "scene") and hasattr(context.scene, "lod_tool"):
-            targets.append(context.scene.lod_tool)
-        obj_props, _, _ = resolve_lod_context(context)
-        if obj_props and obj_props not in targets:
-            targets.append(obj_props)
-
+        if not bpy or not context:
+            return {"CANCELLED"}
+        targets = self._collect_targets(context)
         props = targets[0] if targets else None
-        preset_id = getattr(props, "lod_preset", "") or DEFAULT_LOD_PRESET_ID
-
+        preset_id = (props.lod_preset if props is not None else "") or DEFAULT_LOD_PRESET_ID
         if not LODPresetManager.is_user_preset(preset_id):
             safe_report(self, {"ERROR"}, "Cannot delete unmodified factory presets.")
             return {"CANCELLED"}
@@ -221,30 +228,33 @@ class LOD_OT_delete_lod_preset(Operator):
         try:
             is_shipped_template = (LODPresetManager.get_builtin_dir() / f"{preset_id}.json").is_file()
             fallback_id = preset_id if is_shipped_template else LODPresetManager.DEFAULT_PRESET_ID
-            for p in targets:
-                if hasattr(p, "lod_preset") and p.lod_preset == preset_id:
-                    p.lod_preset = fallback_id
+            switched = [p for p in targets if hasattr(p, "lod_preset") and p.lod_preset == preset_id]
+            for p in switched:
+                _assign_lod_preset_guarded(p, fallback_id)
 
             success = LODPresetManager.delete_custom_preset(preset_id)
-            if success:
+            if not success:
+                for p in switched:
+                    _assign_lod_preset_guarded(p, preset_id)
+                safe_report(self, {"WARNING"}, f"Could not find or delete LOD preset '{preset_id}'.")
+                return {"CANCELLED"}
+
+            with PresetSyncGuard():
                 for p in targets:
                     active_pid = getattr(p, "lod_preset", fallback_id)
-                    restored = LODPresetManager.get_preset(active_pid)
-                    sync_preset_tiers_from_preset(p, restored)
-
-                msg = (
-                    f"Reset LOD preset '{preset_id}' to factory defaults."
-                    if is_shipped_template
-                    else f"Deleted custom LOD preset '{preset_id}'."
-                )
-                safe_report(self, {"INFO"}, msg)
-                return {"FINISHED"}
-            safe_report(self, {"WARNING"}, f"Could not find or delete LOD preset '{preset_id}'.")
-            return {"CANCELLED"}
-        except Exception as exc:
+                    sync_preset_tiers_from_preset(p, LODPresetManager.get_preset(active_pid))
+        except (OmniMeshError, OSError, ValueError) as exc:
             logger.error("Failed to delete custom LOD preset '%s': %s", preset_id, exc, exc_info=True)
             safe_report(self, {"ERROR"}, f"Delete failed: {exc}")
             return {"CANCELLED"}
+
+        msg = (
+            f"Reset LOD preset '{preset_id}' to factory defaults."
+            if is_shipped_template
+            else f"Deleted custom LOD preset '{preset_id}'."
+        )
+        safe_report(self, {"INFO"}, msg)
+        return {"FINISHED"}
 
 
 class LOD_OT_add_preset_tier(Operator):
@@ -257,18 +267,16 @@ class LOD_OT_add_preset_tier(Operator):
 
     def execute(self, context: Any) -> set[Any]:
         if not bpy or not context:
-            return {"FINISHED"}
-        props, _, _ = resolve_lod_context(context)
-        if not props:
-            props = context.scene.lod_tool
-
+            return {"CANCELLED"}
+        props = _resolve_props(context)
+        if props is None:
+            return {"CANCELLED"}
         if len(props.lod_preset_active_tiers) >= 8:
             safe_report(self, {"WARNING"}, "Maximum 8 LOD tiers supported in a preset.")
             return {"CANCELLED"}
 
         count = len(props.lod_preset_active_tiers)
         prev = props.lod_preset_active_tiers[count - 1] if count > 0 else None
-
         item = props.lod_preset_active_tiers.add()
         item.name = f"LOD{count}"
         item.screen_size_pct = max(0.1, round(prev.screen_size_pct * 0.5, 1)) if prev else 100.0
@@ -277,7 +285,11 @@ class LOD_OT_add_preset_tier(Operator):
 
         props.lod_preset_active_tier_index = count
         props.lod_preset_is_dirty = True
-        sync_preset_tiers_to_preset(props)
+        try:
+            sync_preset_tiers_to_preset(props)
+        except (OmniMeshError, OSError, ValueError) as exc:
+            safe_report(self, {"ERROR"}, f"Could not save updated preset tiers: {exc}")
+            return {"CANCELLED"}
         safe_report(self, {"INFO"}, f"Added preset tier {item.name}.")
         return {"FINISHED"}
 
@@ -292,11 +304,10 @@ class LOD_OT_remove_preset_tier(Operator):
 
     def execute(self, context: Any) -> set[Any]:
         if not bpy or not context:
-            return {"FINISHED"}
-        props, _, _ = resolve_lod_context(context)
-        if not props:
-            props = context.scene.lod_tool
-
+            return {"CANCELLED"}
+        props = _resolve_props(context)
+        if props is None:
+            return {"CANCELLED"}
         count = len(props.lod_preset_active_tiers)
         if count <= 1:
             safe_report(self, {"WARNING"}, "A preset must contain at least one LOD tier.")
@@ -305,12 +316,19 @@ class LOD_OT_remove_preset_tier(Operator):
         idx = props.lod_preset_active_tier_index
         if idx < 0 or idx >= count:
             idx = count - 1
+        if idx == 0:
+            safe_report(self, {"WARNING"}, "Cannot remove base tier (LOD0) from a preset.")
+            return {"CANCELLED"}
 
         deleted_name = props.lod_preset_active_tiers[idx].name
         props.lod_preset_active_tiers.remove(idx)
         props.lod_preset_active_tier_index = max(0, min(idx, len(props.lod_preset_active_tiers) - 1))
         props.lod_preset_is_dirty = True
-        sync_preset_tiers_to_preset(props)
+        try:
+            sync_preset_tiers_to_preset(props)
+        except (OmniMeshError, OSError, ValueError) as exc:
+            safe_report(self, {"ERROR"}, f"Could not save updated preset tiers: {exc}")
+            return {"CANCELLED"}
         safe_report(self, {"INFO"}, f"Removed preset tier {deleted_name}.")
         return {"FINISHED"}
 
@@ -325,19 +343,18 @@ class LOD_OT_save_preset_tiers(Operator):
 
     def execute(self, context: Any) -> set[Any]:
         if not bpy or not context:
-            return {"FINISHED"}
-        props, _, _ = resolve_lod_context(context)
-        if not props:
-            props = context.scene.lod_tool
-
+            return {"CANCELLED"}
+        props = _resolve_props(context)
+        if props is None:
+            return {"CANCELLED"}
         try:
             saved_id = sync_preset_tiers_to_preset(props)
-            safe_report(self, {"INFO"}, f"Saved tiers to preset '{saved_id}'.")
-            return {"FINISHED"}
-        except Exception as exc:
+        except (OmniMeshError, OSError, ValueError) as exc:
             logger.error("Failed saving preset tiers: %s", exc, exc_info=True)
             safe_report(self, {"ERROR"}, f"Save failed: {exc}")
             return {"CANCELLED"}
+        safe_report(self, {"INFO"}, f"Saved tiers to preset '{saved_id}'.")
+        return {"FINISHED"}
 
 
 class LOD_OT_apply_preset_tiers(Operator):
@@ -350,8 +367,16 @@ class LOD_OT_apply_preset_tiers(Operator):
 
     def execute(self, context: Any) -> set[Any]:
         if not bpy or not context:
-            return {"FINISHED"}
-        return cast(Any, bpy.ops).omnimesh.analyze_and_configure()
+            return {"CANCELLED"}
+        op_fn = cast(Any, bpy.ops).omnimesh.analyze_and_configure
+        if hasattr(op_fn, "poll") and callable(op_fn.poll) and not op_fn.poll():
+            safe_report(self, {"WARNING"}, "No mesh objects found to apply preset tiers.")
+            return {"CANCELLED"}
+        try:
+            return op_fn()
+        except RuntimeError as exc:
+            safe_report(self, {"ERROR"}, f"Could not apply preset tiers: {exc}")
+            return {"CANCELLED"}
 
 
 class LOD_OT_capture_scene_tiers(Operator):
@@ -364,25 +389,28 @@ class LOD_OT_capture_scene_tiers(Operator):
 
     def execute(self, context: Any) -> set[Any]:
         if not bpy or not context:
-            return {"FINISHED"}
-        props, _, _ = resolve_lod_context(context)
-        if not props:
-            props = context.scene.lod_tool
-
+            return {"CANCELLED"}
+        props = _resolve_props(context)
+        if props is None:
+            return {"CANCELLED"}
         if not props.lods:
             safe_report(self, {"WARNING"}, "No active scene LOD tiers to capture.")
             return {"CANCELLED"}
 
-        props.lod_preset_active_tiers.clear()
-        for tier in props.lods:
-            item = props.lod_preset_active_tiers.add()
-            item.name = tier.name
-            item.screen_size_pct = tier.screen_size_pct
-            item.target_tris_pct = tier.target_tris_pct
-            item.target_tris = tier.target_tris
-
+        with PresetSyncGuard():
+            props.lod_preset_active_tiers.clear()
+            for tier in props.lods:
+                item = props.lod_preset_active_tiers.add()
+                item.name = tier.name
+                item.screen_size_pct = tier.screen_size_pct
+                item.target_tris_pct = tier.target_tris_pct
+                item.target_tris = tier.target_tris
         props.lod_preset_is_dirty = True
-        sync_preset_tiers_to_preset(props)
+        try:
+            sync_preset_tiers_to_preset(props)
+        except (OmniMeshError, OSError, ValueError) as exc:
+            safe_report(self, {"ERROR"}, f"Could not save captured preset tiers: {exc}")
+            return {"CANCELLED"}
         safe_report(self, {"INFO"}, f"Captured {len(props.lods)} tiers from scene.")
         return {"FINISHED"}
 
@@ -397,19 +425,25 @@ class LOD_OT_reset_lod_preset(Operator):
 
     def execute(self, context: Any) -> set[Any]:
         if not bpy or not context:
-            return {"FINISHED"}
-        props, _, _ = resolve_lod_context(context)
-        if not props:
-            props = context.scene.lod_tool
-
+            return {"CANCELLED"}
+        props = _resolve_props(context)
+        if props is None:
+            return {"CANCELLED"}
         preset_id = props.lod_preset or DEFAULT_LOD_PRESET_ID
-        removed = LODPresetManager.reset_builtin_preset(preset_id)
-        restored = LODPresetManager.get_preset(preset_id)
-        sync_preset_tiers_from_preset(props, restored)
-        if removed:
-            safe_report(self, {"INFO"}, f"Reset LOD preset '{preset_id}' to factory defaults.")
-        else:
-            safe_report(self, {"INFO"}, f"LOD preset '{preset_id}' is already at factory defaults.")
+        try:
+            removed = LODPresetManager.reset_builtin_preset(preset_id)
+            restored = LODPresetManager.get_preset(preset_id)
+            with PresetSyncGuard():
+                sync_preset_tiers_from_preset(props, restored)
+        except (OmniMeshError, OSError, ValueError) as exc:
+            safe_report(self, {"ERROR"}, f"Could not reset preset '{preset_id}': {exc}")
+            return {"CANCELLED"}
+        msg = (
+            f"Reset LOD preset '{preset_id}' to factory defaults."
+            if removed
+            else f"LOD preset '{preset_id}' is already at factory defaults."
+        )
+        safe_report(self, {"INFO"}, msg)
         return {"FINISHED"}
 
 

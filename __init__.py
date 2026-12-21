@@ -143,6 +143,7 @@ _SUBMODULE_NAMES: tuple[str, ...] = (
     "ui.hull_impostor_ops",
     "ui.impostor_viewport_ops",
     "ui.lod_preset_ops",
+    "ui.side_by_side_ops",
     "ui.lod_ops",
     "ui.pbr_map_ops",
     "ui.pbr_preset_ops",

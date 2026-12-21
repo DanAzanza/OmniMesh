@@ -112,18 +112,18 @@ def test_fix_lod0_operators_poll_and_exec_mocked():
     assert LOD_OT_generate_collision_hulls.poll(mock_context) is True
     assert LOD_OT_generate_collision_hulls.poll(None) is False
 
-    # Execute fallback when bpy is None
+    # Execute fallback when bpy/context is unavailable
     op_analyze = LOD_OT_analyze_and_configure()
-    assert op_analyze.execute(None) == {"FINISHED"}
+    assert op_analyze.execute(None) == {"CANCELLED"}
 
     op_clean = LOD_OT_clean_and_repair_mesh()
-    assert op_clean.execute(None) == {"FINISHED"}
+    assert op_clean.execute(None) == {"CANCELLED"}
 
     op_gen = LOD_OT_generate_all()
-    assert op_gen.execute(None) == {"FINISHED"}
+    assert op_gen.execute(None) == {"CANCELLED"}
 
     op_mat = LOD_OT_clean_and_repair_materials()
-    assert op_mat.execute(None) == {"FINISHED"}
+    assert op_mat.execute(None) == {"CANCELLED"}
 
     op_pbr = LOD_OT_import_pbr_set()
     assert op_pbr.execute(None) == {"FINISHED"}
@@ -132,7 +132,7 @@ def test_fix_lod0_operators_poll_and_exec_mocked():
     assert op_auto_pbr.execute(None) == {"FINISHED"}
 
     op_col_gen = LOD_OT_generate_collision_hulls()
-    assert op_col_gen.execute(None) == {"FINISHED"}
+    assert op_col_gen.execute(None) == {"CANCELLED"}
 
 
 def test_registration_lifecycle_safety(monkeypatch):
@@ -553,6 +553,8 @@ def test_cull_interior_faces_and_multi_mesh_modify_ops(monkeypatch):
 
     # 2. Multi-mesh LOD0 interior polygon culling
     m1, m2 = MagicMock(type="MESH", name="PartA_LOD0"), MagicMock(type="MESH", name="PartB_LOD0")
+    m1.data.shape_keys = None
+    m2.data.shape_keys = None
     monkeypatch.setattr(cleanup_ops, "get_lod0_mesh_objects", lambda ctx: [m1, m2])
     mock_occ = MagicMock()
     mock_occ.cull_interior_faces.return_value = {"culled_faces": 5, "culled_islands": 1}

@@ -68,7 +68,12 @@ from .pbr_ops import (
     LOD_OT_reset_pbr_preset,
     LOD_OT_save_export_preset,
 )
-from .impostor_viewport_ops import LOD_OT_impostor_viewport_tracker
+from .impostor_viewport_ops import (
+    LOD_OT_impostor_viewport_tracker,
+    stop_all_impostor_viewport_timers,
+)
+from .lod_preset_ops import LOD_OT_reset_lod_preset
+from .rna_helpers import register_classes, unregister_classes
 from .simulator_ops import LOD_OT_reset_virtual_distance, LOD_OT_toggle_simulator
 from .utils import (
     get_associated_armature,
@@ -91,66 +96,17 @@ OPERATOR_CLASSES = [
     *PRESET_OPERATOR_CLASSES,
     *CHUNK_OPERATOR_CLASSES,
     *EXPORT_OPS_CLASSES,
-    LOD_OT_toggle_simulator,
-    LOD_OT_reset_virtual_distance,
     LOD_OT_impostor_viewport_tracker,
 ]
 
 
 def register_operators() -> None:
-    if not bpy:
-        return
-    registered = set()
-    reg_subclasses = {
-        sub.__name__: sub
-        for sub in getattr(bpy.types.Operator, "__subclasses__", list)()
-        if getattr(sub, "is_registered", False)
-    }
-    for cls in OPERATOR_CLASSES:
-        if cls in registered:
-            continue
-        registered.add(cls)
-        existing = reg_subclasses.get(cls.__name__) or getattr(bpy.types, cls.__name__, None)
-        if existing is not None and getattr(existing, "is_registered", False):
-            try:
-                bpy.utils.unregister_class(existing)
-            except Exception as exc:
-                logger.debug("Safe unregister skipped %s: %s", getattr(cls, "__name__", "cls"), exc)
-        if getattr(cls, "is_registered", False):
-            try:
-                bpy.utils.unregister_class(cls)
-            except Exception as exc:
-                logger.debug("Self unregister skipped %s: %s", getattr(cls, "__name__", "cls"), exc)
-        try:
-            bpy.utils.register_class(cls)
-        except Exception as exc:
-            logger.warning("Could not register operator %s: %s", getattr(cls, "__name__", "cls"), exc)
+    register_classes(bpy, OPERATOR_CLASSES, logger_inst=logger)
 
 
 def unregister_operators() -> None:
-    if not bpy:
-        return
-    unregistered = set()
-    reg_subclasses = {
-        sub.__name__: sub
-        for sub in getattr(bpy.types.Operator, "__subclasses__", list)()
-        if getattr(sub, "is_registered", False)
-    }
-    for cls in reversed(OPERATOR_CLASSES):
-        if cls in unregistered:
-            continue
-        unregistered.add(cls)
-        existing = reg_subclasses.get(cls.__name__) or getattr(bpy.types, cls.__name__, None)
-        if existing is not None and getattr(existing, "is_registered", False):
-            try:
-                bpy.utils.unregister_class(existing)
-            except Exception as exc:
-                logger.debug("Safe unregister skipped %s: %s", getattr(cls, "__name__", "cls"), exc)
-        if getattr(cls, "is_registered", False):
-            try:
-                bpy.utils.unregister_class(cls)
-            except Exception as exc:
-                logger.debug("Self unregister skipped %s: %s", getattr(cls, "__name__", "cls"), exc)
+    stop_all_impostor_viewport_timers()
+    unregister_classes(bpy, OPERATOR_CLASSES, logger_inst=logger)
 
 
 __all__ = [
@@ -186,6 +142,8 @@ __all__ = [
     "LOD_OT_delete_import_preset",
     "LOD_OT_delete_export_preset",
     "LOD_OT_delete_lod_preset",
+    "LOD_OT_reset_lod_preset",
+    "LOD_OT_impostor_viewport_tracker",
     "LOD_OT_sync_selection_settings",
     "LOD_OT_select_master_asset",
     "LOD_OT_spatial_chunk_and_generate",

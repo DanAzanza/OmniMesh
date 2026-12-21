@@ -656,10 +656,10 @@ def test_setup_and_simulator_ops_deep() -> None:
 def test_lod_ot_toggle_side_by_side_lifecycle(monkeypatch):
     """Verify side-by-side arrangement and restoration across LOD tiers."""
     from ui.lod_ops import LOD_OT_toggle_side_by_side
-    import ui.lod_ops as lod_ops_mod
+    import ui.side_by_side_ops as sbs_mod
 
     mock_bpy = MagicMock()
-    monkeypatch.setattr(lod_ops_mod, "bpy", mock_bpy)
+    monkeypatch.setattr(sbs_mod, "bpy", mock_bpy)
 
     ctx = MagicMock()
     mock_props = MagicMock()
@@ -670,15 +670,15 @@ def test_lod_ot_toggle_side_by_side_lifecycle(monkeypatch):
     op = LOD_OT_toggle_side_by_side()
 
     # 1. No assets found
-    monkeypatch.setattr(lod_ops_mod, "get_available_asset_names", lambda c: [])
-    monkeypatch.setattr(lod_ops_mod, "resolve_effective_asset_name", lambda c, p: "")
+    monkeypatch.setattr(sbs_mod, "get_available_asset_names", lambda c: [])
+    monkeypatch.setattr(sbs_mod, "resolve_effective_asset_name", lambda c, p: "")
     mock_props.active_asset = ""
     assert op.execute(ctx) == {"CANCELLED"}
 
     # 2. Fewer than 2 tiers found
     mock_props.active_asset = "HeroProp"
     monkeypatch.setattr(
-        lod_ops_mod,
+        sbs_mod,
         "get_asset_existing_lods",
         lambda c, name: {0: {"collection_name": "HeroProp_LOD0", "meshes": [MagicMock()]}},
     )
@@ -701,14 +701,15 @@ def test_lod_ot_toggle_side_by_side_lifecycle(monkeypatch):
 
     coll0 = MagicMock(hide_viewport=False)
     coll1 = MagicMock(hide_viewport=True)
+    ctx.blend_data.collections.get.side_effect = lambda name: coll0 if "LOD0" in name else coll1
     mock_bpy.data.collections.get.side_effect = lambda name: coll0 if "LOD0" in name else coll1
 
     existing_tiers = {
         0: {"collection_name": "HeroProp_LOD0", "meshes": [obj0]},
         1: {"collection_name": "HeroProp_LOD1", "meshes": [obj1]},
     }
-    monkeypatch.setattr(lod_ops_mod, "get_asset_existing_lods", lambda c, name: existing_tiers)
-    monkeypatch.setattr(lod_ops_mod, "is_object_valid", lambda o: True)
+    monkeypatch.setattr(sbs_mod, "get_asset_existing_lods", lambda c, name: existing_tiers)
+    monkeypatch.setattr(sbs_mod, "is_object_valid", lambda o: True)
 
     assert op.execute(ctx) == {"FINISHED"}
     assert mock_props.is_side_by_side_active is True

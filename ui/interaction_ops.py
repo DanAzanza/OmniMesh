@@ -23,11 +23,15 @@ else:
         Operator = object
 
 try:
+    from ..core.exceptions import OmniMeshError
     from ..core.interaction_volumes import create_interaction_volume
-    from .utils import resolve_asset_base_name, resolve_effective_asset_name, safe_report
+    from .rna_helpers import register_classes, unregister_classes
+    from .utils import resolve_asset_base_name, resolve_blend_data, resolve_effective_asset_name, safe_report
 except (ImportError, ValueError):
+    from core.exceptions import OmniMeshError
     from core.interaction_volumes import create_interaction_volume
-    from ui.utils import resolve_asset_base_name, resolve_effective_asset_name, safe_report
+    from ui.rna_helpers import register_classes, unregister_classes
+    from ui.utils import resolve_asset_base_name, resolve_blend_data, resolve_effective_asset_name, safe_report
 
 
 class OMNIMESH_OT_add_interaction_volume(Operator):
@@ -43,72 +47,71 @@ class OMNIMESH_OT_add_interaction_volume(Operator):
 
     @classmethod
     def poll(cls, context: Any) -> bool:
-        return bool(bpy and context)
+        return bool(bpy and context and getattr(context, "scene", None) is not None)
 
     def execute(self, context: Any) -> set[Any]:
         if not bpy or not context:
-            return {"FINISHED"}
+            return {"CANCELLED"}
 
-        props = getattr(context.scene, "lod_tool", None) if context else None
-        interact_props = getattr(props, "interaction", None) if props else None
-
+        scene = getattr(context, "scene", None)
+        props = getattr(scene, "lod_tool", None) if scene is not None else None
+        interact_props = getattr(props, "interaction", None) if props is not None else None
         active_obj = getattr(context, "active_object", None)
+        active_is_mesh = active_obj is not None and active_obj.type == "MESH"
+
         asset_name = resolve_effective_asset_name(context, props)
         if not asset_name or asset_name in ("AUTO", "NONE"):
-            mesh_objs = [active_obj] if active_obj and getattr(active_obj, "type", "") == "MESH" else []
-            asset_name = resolve_asset_base_name(context, mesh_objs) if mesh_objs else "Asset"
+            asset_name = resolve_asset_base_name(context, [active_obj]) if active_is_mesh else "Asset"
 
-        shape = getattr(interact_props, "shape", "BOX") if interact_props else "BOX"
-        role = getattr(interact_props, "role", "BUTTON") if interact_props else "BUTTON"
-        name = getattr(interact_props, "volume_name", "Clickspot") if interact_props else "Clickspot"
-        sx = getattr(interact_props, "size_x", 0.08) if interact_props else 0.08
-        sy = getattr(interact_props, "size_y", 0.08) if interact_props else 0.08
-        sz = getattr(interact_props, "size_z", 0.08) if interact_props else 0.08
-        parent_to_active = getattr(interact_props, "parent_to_active", True) if interact_props else True
+        if interact_props is not None:
+            shape = interact_props.shape
+            role = interact_props.role
+            name = interact_props.volume_name
+            size = (interact_props.size_x, interact_props.size_y, interact_props.size_z)
+            parent_to_active = bool(interact_props.parent_to_active)
+        else:
+            shape = "BOX"
+            role = "BUTTON"
+            name = "Clickspot"
+            size = (0.08, 0.08, 0.08)
+            parent_to_active = True
 
-        active_obj = getattr(context, "active_object", None)
-        parent_obj = (
-            active_obj if parent_to_active and active_obj and getattr(active_obj, "type", "") == "MESH" else None
-        )
-
-        bdata = getattr(context, "blend_data", None) or (bpy.data if bpy and hasattr(bpy, "data") else None)
+        parent_obj = active_obj if (parent_to_active and active_is_mesh) else None
+        bdata = resolve_blend_data(context)
         if bdata is None:
+            safe_report(self, {"ERROR"}, "BlendData is not available for creating interaction volume.")
             return {"CANCELLED"}
-        vol = create_interaction_volume(
-            context=context,
-            asset_name=asset_name,
-            name=name,
-            shape=shape,
-            role=role,
-            size=(sx, sy, sz),
-            parent_obj=parent_obj,
-            blend_data=bdata,
-        )
+
+        try:
+            vol = create_interaction_volume(
+                context=context,
+                asset_name=asset_name,
+                name=name,
+                shape=shape,
+                role=role,
+                size=size,
+                parent_obj=parent_obj,
+                blend_data=bdata,
+            )
+        except (OmniMeshError, ValueError, RuntimeError) as exc:
+            safe_report(self, {"ERROR"}, f"Failed creating interaction volume: {exc}")
+            return {"CANCELLED"}
 
         if not vol:
             safe_report(self, {"ERROR"}, "Failed creating interaction volume.")
             return {"CANCELLED"}
 
-        msg = f"Created interaction volume '{vol.name}' ({role}, {shape})"
-        if parent_obj:
-            msg += f" parented to '{parent_obj.name}'."
-        else:
-            msg += "."
-
-        safe_report(self, {"INFO"}, msg)
+        suffix = f" parented to '{parent_obj.name}'." if parent_obj is not None else "."
+        safe_report(self, {"INFO"}, f"Created interaction volume '{vol.name}' ({role}, {shape}){suffix}")
         return {"FINISHED"}
 
 
 INTERACTION_OPERATOR_CLASSES = (OMNIMESH_OT_add_interaction_volume,)
 
 
-def register():
-    from .rna_helpers import register_classes
-
+def register() -> None:
     register_classes(bpy, INTERACTION_OPERATOR_CLASSES, logger_inst=logger)
 
 
-def unregister():
-    from .rna_helpers import unregister_classes
-
+def unregister() -> None:
     unregister_classes(bpy, INTERACTION_OPERATOR_CLASSES, logger_inst=logger)

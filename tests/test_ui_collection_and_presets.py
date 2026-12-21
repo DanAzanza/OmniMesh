@@ -53,8 +53,8 @@ def test_collection_first_tier_projection_and_reset():
     mock_props.lods.__len__ = lambda self: len(created_tiers)
 
     op_reset = LOD_OT_reset_to_preset()
-    assert op_reset.execute(None) == {"FINISHED"}
-    assert op_reset.execute(mock_context) == {"FINISHED"}
+    assert op_reset.execute(None) == {"CANCELLED"}
+    assert op_reset.execute(mock_context) == {"CANCELLED"}
 
 
 def test_panel2_modify_collection_first_and_lod0_only(monkeypatch):

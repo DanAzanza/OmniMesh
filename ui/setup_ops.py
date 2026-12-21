@@ -12,6 +12,35 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+try:
+    from ..core.exceptions import OmniMeshError
+    from ..core.scene_setup import (
+        AssetCollectionOptions,
+        assign_objects_to_asset_hierarchy,
+        configure_game_scene_settings,
+        sanitize_asset_name,
+        setup_asset_collections,
+    )
+    from .properties import project_preset_tiers
+    from .rna_helpers import assign_enum_property, mock_prop, register_classes, unregister_classes
+    from .utils import invalidate_asset_cache, resolve_blend_data, safe_report
+except (ImportError, ValueError):
+    from core.exceptions import OmniMeshError
+    from core.scene_setup import (
+        AssetCollectionOptions,
+        assign_objects_to_asset_hierarchy,
+        configure_game_scene_settings,
+        sanitize_asset_name,
+        setup_asset_collections,
+    )
+    from ui.rna_helpers import assign_enum_property, mock_prop, register_classes, unregister_classes
+    from ui.utils import invalidate_asset_cache, resolve_blend_data, safe_report
+
+    try:
+        from ui.properties import project_preset_tiers
+    except (ImportError, ValueError):
+        project_preset_tiers = None
+
 if TYPE_CHECKING:
     import bpy
     from bpy.props import BoolProperty, StringProperty
@@ -24,38 +53,63 @@ else:
     except ImportError:
         bpy = None
         Operator = object
-
-        def StringProperty(**kwargs: Any) -> Any:
-            return Any
-
-        def BoolProperty(**kwargs: Any) -> Any:
-            return Any
-
-
-try:
-    from ..core.scene_setup import (
-        AssetCollectionOptions,
-        assign_objects_to_asset_hierarchy,
-        configure_game_scene_settings,
-        sanitize_asset_name,
-        setup_asset_collections,
-    )
-    from .properties import project_preset_tiers
-except (ImportError, ValueError):
-    from core.scene_setup import (
-        AssetCollectionOptions,
-        assign_objects_to_asset_hierarchy,
-        configure_game_scene_settings,
-        sanitize_asset_name,
-        setup_asset_collections,
-    )
-
-    try:
-        from ui.properties import project_preset_tiers
-    except (ImportError, ValueError):
-        project_preset_tiers = None
+        StringProperty = mock_prop
+        BoolProperty = mock_prop
 
 logger = logging.getLogger(__name__)
+
+
+def _find_layer_collection(layer_col: Any, target: Any) -> Any | None:
+    """Recursively locates the LayerCollection wrapping target."""
+    if layer_col.collection == target:
+        return layer_col
+    for child in layer_col.children:
+        found = _find_layer_collection(child, target)
+        if found is not None:
+            return found
+    return None
+
+
+def _focus_lod0_layer_collection(context: Any, lod0_col: Any) -> None:
+    """Sets active_layer_collection to the newly created LOD0 collection when present."""
+    vl = getattr(context, "view_layer", None)
+    if vl is None or lod0_col is None or not hasattr(vl, "layer_collection"):
+        return
+    active_lc = _find_layer_collection(vl.layer_collection, lod0_col)
+    if active_lc is None:
+        return
+    try:
+        vl.active_layer_collection = active_lc
+    except (AttributeError, RuntimeError, TypeError) as exc:
+        logger.debug("Could not set active_layer_collection: %s", exc)
+
+
+def _sync_initialized_asset_state(context: Any, clean_name: str) -> None:
+    """Invalidates cached asset enum items, updates active asset, and projects preset tiers."""
+    invalidate_asset_cache()
+    scene = getattr(context, "scene", None)
+    props = getattr(scene, "lod_tool", None) if scene is not None else None
+    if props is None:
+        return
+    try:
+        props.export_base_name = clean_name
+    except (AttributeError, TypeError) as exc:
+        logger.debug("Could not set export_base_name: %s", exc)
+
+    assign_enum_property(
+        bpy,
+        props,
+        "active_asset",
+        clean_name,
+        first_interval=0.01,
+        logger_inst=logger,
+    )
+
+    if project_preset_tiers is not None:
+        try:
+            project_preset_tiers(props, context, asset_name=clean_name)
+        except Exception as exc:
+            logger.debug("Could not project preset tiers: %s", exc)
 
 
 class OMNIMESH_OT_initialize_asset(Operator):
@@ -111,24 +165,30 @@ class OMNIMESH_OT_initialize_asset(Operator):
         default=False,
     )
 
+    @classmethod
+    def poll(cls, context: Any) -> bool:
+        return bool(bpy and context and getattr(context, "scene", None) is not None)
+
     def invoke(self, context: Any, event: Any) -> set[Any]:
         if not bpy or not context:
             return {"CANCELLED"}
+        wm = getattr(context, "window_manager", None)
+        if wm is None:
+            return {"CANCELLED"}
 
-        # Determine best default asset name from active or selected objects
         default_name = ""
         active_obj = getattr(context, "active_object", None)
-        if active_obj and getattr(active_obj, "name", ""):
+        if active_obj is not None and active_obj.name:
             default_name = sanitize_asset_name(active_obj.name)
 
         if not default_name or default_name == "Asset":
-            sel_objs = getattr(context, "selected_objects", []) or []
-            mesh_objs = [o for o in sel_objs if getattr(o, "type", "") == "MESH"]
+            sel_objs = getattr(context, "selected_objects", None) or []
+            mesh_objs = [o for o in sel_objs if o.type == "MESH"]
             if mesh_objs:
                 default_name = sanitize_asset_name(mesh_objs[0].name)
 
         self.asset_name = default_name or "NewAsset"
-        return context.window_manager.invoke_props_dialog(self, width=380)
+        return wm.invoke_props_dialog(self, width=380)
 
     def draw(self, context: Any) -> None:
         if not bpy or not context or not self.layout:
@@ -136,12 +196,14 @@ class OMNIMESH_OT_initialize_asset(Operator):
         layout = self.layout
         layout.use_property_split = True
         layout.use_property_decorate = False
-
         layout.prop(self, "asset_name", text="Asset Name")
 
         clean_name = sanitize_asset_name(self.asset_name)
-        existing_col = bpy.data.collections.get(clean_name) if hasattr(bpy.data, "collections") else None
-        if existing_col:
+        bdata = resolve_blend_data(context)
+        existing_col = (
+            bdata.collections.get(clean_name) if (bdata is not None and bdata.collections is not None) else None
+        )
+        if existing_col is not None:
             box_warn = layout.box()
             box_warn.use_property_split = False
             row_w = box_warn.row(align=True)
@@ -161,121 +223,73 @@ class OMNIMESH_OT_initialize_asset(Operator):
         box_colls.prop(self, "create_helpers", text="Helpers (_Helpers)")
         box_colls.prop(self, "create_config", text="Engine Config (_Config)")
 
+    def _route_selected_objects(self, context: Any, colls: dict[str, Any], scene: Any) -> int:
+        if not self.move_selected:
+            return 0
+        selected_objs = list(getattr(context, "selected_objects", None) or [])
+        summary = assign_objects_to_asset_hierarchy(selected_objs, colls, scene=scene)
+        if summary.get("skipped_library"):
+            safe_report(
+                self,
+                {"WARNING"},
+                f"Skipped {len(summary['skipped_library'])} library-linked datablocks.",
+            )
+        return len(summary.get("moved_to_lod0", []))
+
     def execute(self, context: Any) -> set[Any]:
         if not bpy or not context:
             return {"CANCELLED"}
 
-        clean_name = sanitize_asset_name(self.asset_name)
+        raw_name = (self.asset_name or "").strip()
+        if not raw_name:
+            safe_report(self, {"ERROR"}, "Asset name cannot be empty.")
+            return {"CANCELLED"}
+        clean_name = sanitize_asset_name(raw_name)
         if not clean_name:
-            self.report({"ERROR"}, "Asset name cannot be empty or invalid.")
+            safe_report(self, {"ERROR"}, "Asset name cannot be empty or invalid.")
             return {"CANCELLED"}
 
-        # 1. Game Scene Configuration
-        if self.configure_scene and hasattr(context, "scene"):
-            configure_game_scene_settings(context.scene, context=context)
-
-        bdata = getattr(context, "blend_data", None) or (bpy.data if bpy and hasattr(bpy, "data") else None)
+        bdata = resolve_blend_data(context)
         if bdata is None:
+            safe_report(self, {"ERROR"}, "BlendData is not available for asset initialization.")
             return {"CANCELLED"}
 
-        # 2. Setup Standard Collections
-        colls = setup_asset_collections(
-            context,
-            clean_name,
-            options=AssetCollectionOptions(
-                create_lod0=True,
-                create_colliders=self.create_colliders,
-                create_helpers=self.create_helpers,
-                create_config=self.create_config,
-                apply_color_tags=self.apply_color_tags,
-            ),
-            blend_data=bdata,
-        )
+        scene = getattr(context, "scene", None)
+        if self.configure_scene and scene is not None:
+            configure_game_scene_settings(scene, context=context)
 
-        if not colls or "root" not in colls:
-            self.report({"ERROR"}, f"Could not create collection hierarchy for '{clean_name}'.")
-            return {"CANCELLED"}
-
-        # 3. Object Classification & Routing
-        mesh_count = 0
-        if self.move_selected:
-            selected_objs = list(getattr(context, "selected_objects", []))
-            summary = assign_objects_to_asset_hierarchy(
-                selected_objs,
-                colls,
-                scene=getattr(context, "scene", None),
-            )
-            mesh_count = len(summary.get("moved_to_lod0", []))
-
-            if summary.get("skipped_library"):
-                self.report(
-                    {"WARNING"},
-                    f"Skipped {len(summary['skipped_library'])} library-linked datablocks.",
-                )
-
-        # 4. Set Active Layer Collection in ViewLayer to LOD0 for ergonomic Outliner focus
-        vl = getattr(context, "view_layer", None)
-        lod0_col = colls.get("lod0")
-        if vl and lod0_col and hasattr(vl, "layer_collection"):
-
-            def _find_layer_collection(layer_col: Any, target: Any) -> Any | None:
-                if getattr(layer_col, "collection", None) == target:
-                    return layer_col
-                for child in getattr(layer_col, "children", []):
-                    found = _find_layer_collection(child, target)
-                    if found:
-                        return found
-                return None
-
-            active_lc = _find_layer_collection(vl.layer_collection, lod0_col)
-            if active_lc:
-                try:
-                    vl.active_layer_collection = active_lc
-                except Exception as exc:
-                    logger.debug("Could not set active_layer_collection: %s", exc)
-
-        # 5. Invalidate dynamic C-RNA enum cache and register active asset
         try:
-            from . import utils as ui_utils
-
-            ui_utils._CACHED_ASSET_ITEMS = None
-        except (ImportError, AttributeError) as exc:
-            logger.debug("Could not invalidate _CACHED_ASSET_ITEMS: %s", exc)
-
-        props = getattr(getattr(context, "scene", None), "lod_tool", None)
-        if props:
-            try:
-                props.export_base_name = clean_name
-            except Exception as exc:
-                logger.debug("Could not set export_base_name: %s", exc)
-
-            from .rna_helpers import assign_enum_property
-
-            assign_enum_property(
-                bpy,
-                props,
-                "active_asset",
+            colls = setup_asset_collections(
+                context,
                 clean_name,
-                first_interval=0.01,
-                logger_inst=logger,
+                options=AssetCollectionOptions(
+                    create_lod0=True,
+                    create_colliders=self.create_colliders,
+                    create_helpers=self.create_helpers,
+                    create_config=self.create_config,
+                    apply_color_tags=self.apply_color_tags,
+                ),
+                blend_data=bdata,
             )
+            if not colls or "root" not in colls:
+                safe_report(self, {"ERROR"}, f"Could not create collection hierarchy for '{clean_name}'.")
+                return {"CANCELLED"}
+            mesh_count = self._route_selected_objects(context, colls, scene)
+        except OmniMeshError as exc:
+            safe_report(self, {"ERROR"}, f"Asset initialization failed: {exc}")
+            return {"CANCELLED"}
 
-            if project_preset_tiers:
-                try:
-                    project_preset_tiers(props, context, asset_name=clean_name)
-                except Exception as exc:
-                    logger.debug("Could not project preset tiers: %s", exc)
+        _focus_lod0_layer_collection(context, colls.get("lod0"))
+        _sync_initialized_asset_state(context, clean_name)
 
-        if hasattr(context, "view_layer") and hasattr(context.view_layer, "update"):
+        vl = getattr(context, "view_layer", None)
+        if vl is not None and hasattr(vl, "update"):
             try:
-                context.view_layer.update()
-            except Exception as exc:
+                vl.update()
+            except (AttributeError, RuntimeError) as exc:
                 logger.debug("Could not update view layer: %s", exc)
 
-        self.report(
-            {"INFO"},
-            f"Asset '{clean_name}' initialized ({mesh_count} meshes in LOD0).",
-        )
+        safe_report(self, {"INFO"}, f"Asset '{clean_name}' initialized ({mesh_count} meshes in LOD0).")
         return {"FINISHED"}
 
 
@@ -283,12 +297,8 @@ OPERATOR_CLASSES = (OMNIMESH_OT_initialize_asset,)
 
 
 def register() -> None:
-    from .rna_helpers import register_classes
-
     register_classes(bpy, OPERATOR_CLASSES, logger_inst=logger)
 
 
 def unregister() -> None:
-    from .rna_helpers import unregister_classes
-
     unregister_classes(bpy, OPERATOR_CLASSES, logger_inst=logger)
