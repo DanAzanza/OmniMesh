@@ -224,7 +224,7 @@ class OMNIMESH_PT_popover_generate(Panel):
         layout.prop(props, "enable_bone_pruning", text="Leaf Bone Pruning")
         layout.prop(props, "purge_shape_keys", text="Purge Distant Shape Keys")
 
-        if getattr(props, "enable_impostor_lod", False) is True:
+        if bool(props.enable_impostor_lod):
             layout.separator()
             layout.label(text="Billboard Impostor", icon="IMAGE_PLANE")
             box_imp = layout.box()

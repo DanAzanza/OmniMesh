@@ -1,8 +1,10 @@
 # pyright: reportInvalidTypeForm=none
-"""
-OmniMesh LOD Tier and Preset RNA Data Models.
+"""OmniMesh LOD Tier and Preset RNA Data Models.
+
 Maintains data structures for LOD level items and template preset tier definitions.
 """
+
+from __future__ import annotations
 
 import copy
 import logging
@@ -12,88 +14,66 @@ from .guards import PresetSyncGuard, StateRestorationGuard
 
 try:
     from ...core.impostor_math import normalize_impostor_grid_size, resolve_effective_impostor_mode
-    from ...core.lod_presets import (
-        DEFAULT_LOD_PRESET_ID,
-        LODPresetManager,
-    )
+    from ...core.lod_presets import DEFAULT_LOD_PRESET_ID, LODPresetManager
 except (ImportError, ValueError):
     from core.impostor_math import normalize_impostor_grid_size, resolve_effective_impostor_mode
-    from core.lod_presets import (
-        DEFAULT_LOD_PRESET_ID,
-        LODPresetManager,
-    )
+    from core.lod_presets import DEFAULT_LOD_PRESET_ID, LODPresetManager
 
 if TYPE_CHECKING:
     import bpy
-    from bpy.props import (
-        BoolProperty,
-        EnumProperty,
-        FloatProperty,
-        IntProperty,
-        PointerProperty,
-        StringProperty,
-    )
+    from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, PointerProperty, StringProperty
     from bpy.types import PropertyGroup
 else:
     try:
         import bpy
-        from bpy.props import (
-            BoolProperty,
-            EnumProperty,
-            FloatProperty,
-            IntProperty,
-            PointerProperty,
-            StringProperty,
-        )
+        from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, PointerProperty, StringProperty
         from bpy.types import PropertyGroup
     except ImportError:
+        from ..rna_helpers import mock_prop
+
         bpy = None
         PropertyGroup = object
-
-        def BoolProperty(**kwargs: Any) -> Any:
-            return None
-
-        def EnumProperty(**kwargs: Any) -> Any:
-            return None
-
-        def FloatProperty(**kwargs: Any) -> Any:
-            return None
-
-        def IntProperty(**kwargs: Any) -> Any:
-            return None
-
-        def PointerProperty(**kwargs: Any) -> Any:
-            return None
-
-        def StringProperty(**kwargs: Any) -> Any:
-            return None
-
+        BoolProperty = EnumProperty = FloatProperty = IntProperty = PointerProperty = StringProperty = mock_prop
 
 logger = logging.getLogger(__name__)
 
 
+def _resolve_owner_props(self_obj: Any, context: Any, *, allow_self: bool = False) -> Any | None:
+    if allow_self and self_obj is not None and isinstance(getattr(self_obj, "lod_preset_is_dirty", None), bool):
+        return self_obj
+    scene = getattr(context, "scene", None) if context is not None else None
+    scene_props = getattr(scene, "lod_tool", None) if scene is not None else None
+    id_data = getattr(self_obj, "id_data", None)
+    if id_data is not None:
+        id_props = getattr(id_data, "lod_tool", None)
+        if id_props is not None and isinstance(getattr(id_props, "base_triangles", None), (int, float)):
+            return id_props
+    return scene_props
+
+
 def on_tier_target_pct_updated(self: Any, context: Any) -> None:
     """Synchronizes target_tris when target_tris_pct is modified."""
-    if not context or not hasattr(context, "scene"):
+    if PresetSyncGuard.is_locked() or StateRestorationGuard.is_active():
         return
-    props = getattr(context.scene, "lod_tool", None)
-    if props and props.base_triangles > 0:
-        val = max(12, int(props.base_triangles * (self.target_tris_pct / 100.0)))
-        if self.target_tris != val:
-            self["target_tris"] = val
-            self["triangle_target"] = val
+    props = _resolve_owner_props(self, context)
+    if props is None or props.base_triangles <= 0:
+        return
+    val = max(12, int(props.base_triangles * (self.target_tris_pct / 100.0)))
+    if self.target_tris != val:
+        self["target_tris"] = val
+        self["triangle_target"] = val
 
 
 def on_tier_target_tris_updated(self: Any, context: Any) -> None:
     """Synchronizes target_tris_pct when target_tris is modified."""
-    if not context or not hasattr(context, "scene"):
+    if PresetSyncGuard.is_locked() or StateRestorationGuard.is_active():
         return
-    props = getattr(context.scene, "lod_tool", None)
-    if props and props.base_triangles > 0:
-        pct = round((self.target_tris / props.base_triangles) * 100.0, 1)
-        clamped = max(0.01, min(100.0, pct))
-        if abs(self.target_tris_pct - clamped) > 0.05:
-            self["target_tris_pct"] = clamped
+    props = _resolve_owner_props(self, context)
+    if props is None or props.base_triangles <= 0:
+        return
+    clamped = max(0.01, min(100.0, round((self.target_tris / props.base_triangles) * 100.0, 1)))
+    if abs(self.target_tris_pct - clamped) > 0.05:
+        self["target_tris_pct"] = clamped
 
 
 class LODLevelItem(PropertyGroup):
@@ -157,7 +137,6 @@ class LODLevelItem(PropertyGroup):
 
 
 def _auto_save_custom_lod_preset(props: Any) -> None:
-    """Persists LOD preset properties and tiers (custom file or built-in user override)."""
     preset_id = getattr(props, "lod_preset", "") or DEFAULT_LOD_PRESET_ID
     try:
         sync_preset_tiers_to_preset(props, preset_id=preset_id)
@@ -166,25 +145,21 @@ def _auto_save_custom_lod_preset(props: Any) -> None:
 
 
 def on_preset_tier_item_updated(self: Any, context: Any) -> None:
-    """Flags active preset as modified and auto-saves when a tier setting is changed on a custom preset."""
-    if not context or not hasattr(context, "scene"):
-        return
+    """Flags active preset as modified and auto-saves when a tier setting changes."""
     if PresetSyncGuard.is_locked() or StateRestorationGuard.is_active():
         return
-    props = getattr(context.scene, "lod_tool", None)
-    if props:
+    props = _resolve_owner_props(self, context)
+    if props is not None:
         props.lod_preset_is_dirty = True
         _auto_save_custom_lod_preset(props)
 
 
 def on_lod_preset_property_modified(self: Any, context: Any) -> None:
     """Flags active LOD preset as modified and auto-saves when any preset-backed setting changes."""
-    if not context or not hasattr(context, "scene"):
-        return
     if PresetSyncGuard.is_locked() or StateRestorationGuard.is_active():
         return
-    props = getattr(context.scene, "lod_tool", None)
-    if props:
+    props = _resolve_owner_props(self, context, allow_self=True)
+    if props is not None:
         props.lod_preset_is_dirty = True
         _auto_save_custom_lod_preset(props)
 
@@ -228,24 +203,22 @@ class LODPresetTierItem(PropertyGroup):
 
 
 def _set_if_present(target: Any, attr: str, value: Any) -> None:
-    """Assign ``attr`` on ``target`` only when the RNA or mock attribute exists."""
     if hasattr(target, attr):
         setattr(target, attr, value)
 
 
-def _apply_cfg_table(
-    target: Any,
-    cfg: Any,
-    specs: tuple[tuple[str, str, Any, Any], ...],
-) -> None:
-    """Hydrate ``target`` properties from a dict ``cfg`` using ``(attr, key, default, caster)`` tuples."""
+def _apply_cfg_table(target: Any, cfg: Any, specs: tuple[tuple[str, str, Any, Any], ...]) -> None:
     if not isinstance(cfg, dict):
         return
     for attr, key, default, caster in specs:
         _set_if_present(target, attr, caster(cfg.get(key, default)))
 
 
-_CHUNKING_HYDRATE_SPECS: tuple[tuple[str, str, Any, Any], ...] = (
+def _serialize_cfg_table(props: Any, specs: tuple[tuple[str, str, Any, Any], ...]) -> dict[str, Any]:
+    return {key: caster(getattr(props, attr, default)) for attr, key, default, caster in specs}
+
+
+_CHUNKING_SPECS: tuple[tuple[str, str, Any, Any], ...] = (
     ("enable_spatial_chunking", "enabled", False, bool),
     ("chunk_cell_size", "cell_size", 32.0, float),
     ("chunk_split_z", "split_z", False, bool),
@@ -255,89 +228,22 @@ _CHUNKING_HYDRATE_SPECS: tuple[tuple[str, str, Any, Any], ...] = (
     ("enable_hlod", "enable_hlod", True, bool),
     ("hlod_start_tier", "hlod_start_tier", 2, int),
 )
-
-_CULLING_HYDRATE_SPECS: tuple[tuple[str, str, Any, Any], ...] = (
+_CULLING_SPECS: tuple[tuple[str, str, Any, Any], ...] = (
     ("enable_occlusion_culling", "occlusion_enabled", True, bool),
     ("occlusion_lod_start", "occlusion_lod_start", 1, int),
     ("occlusion_ray_density", "occlusion_ray_density", 16, int),
     ("occlusion_evaluate_alpha", "occlusion_evaluate_alpha", True, bool),
     ("enable_slender_culling", "slender_enabled", True, bool),
 )
-
-_PINNING_HYDRATE_SPECS: tuple[tuple[str, str, Any, Any], ...] = (
+_PINNING_SPECS: tuple[tuple[str, str, Any, Any], ...] = (
     ("pin_uv_seams", "pin_uv_seams", True, bool),
     ("pin_material_borders", "pin_material_borders", True, bool),
 )
-
-
-def sync_preset_tiers_from_preset(props: Any, preset: dict[str, Any]) -> None:
-    """Populates ephemeral LOD preset tiers, chunking, impostor, culling, and pinning from preset under sync guard."""
-    if not hasattr(props, "lod_preset_active_tiers"):
-        return
-    preset_id = preset.get("id", "") or preset.get("_id", "") or getattr(props, "lod_preset", "")
-    with PresetSyncGuard():
-        props.lod_preset_active_tiers.clear()
-        props.lod_preset_active_id = str(preset_id)
-        props.lod_preset_budget_mode = str(preset.get("budget_mode", "PERCENTAGE"))
-
-        for t in preset.get("tiers", []):
-            item = props.lod_preset_active_tiers.add()
-            item.name = str(t.get("name", "LOD"))
-            item.screen_size_pct = float(t.get("screen_size_pct", 100.0))
-            item.target_tris_pct = float(t.get("target_tris_pct", 100.0))
-            if "target_tris" in t:
-                item.target_tris = int(t.get("target_tris", 1000))
-            else:
-                base = getattr(props, "base_triangles", 0) or 100000
-                item.target_tris = max(1, int(base * (item.target_tris_pct / 100.0)))
-        props.lod_preset_active_tier_index = 0
-
-        # Hydrate chunking settings
-        _apply_cfg_table(props, preset.get("chunking", {}), _CHUNKING_HYDRATE_SPECS)
-
-        # Hydrate impostor settings
-        imp_cfg = preset.get("impostor", {})
-        if isinstance(imp_cfg, dict):
-            mode_val = str(imp_cfg.get("mode", "ORTHO_3_AXES"))
-            _set_if_present(props, "enable_impostor_lod", bool(imp_cfg.get("enabled", False)))
-            _set_if_present(props, "impostor_mode", "OCTAHEDRAL_HEMI" if "OCTA" in mode_val else "ORTHO_3_AXES")
-            raw_under = imp_cfg.get("render_underside")
-            _set_if_present(
-                props,
-                "impostor_render_underside",
-                bool(raw_under) if raw_under is not None else (mode_val == "OCTAHEDRAL_SPHERE"),
-            )
-            raw_grid = imp_cfg.get("grid_size", 8)
-            try:
-                parsed_grid = 8 if isinstance(raw_grid, bool) else int(raw_grid)
-            except (TypeError, ValueError):
-                parsed_grid = 8
-            _set_if_present(props, "impostor_grid_size", max(4, min(32, parsed_grid)))
-            _set_if_present(props, "impostor_resolution", str(imp_cfg.get("resolution", "2048")))
-            _set_if_present(props, "impostor_replace_last_lod", bool(imp_cfg.get("replace_last_lod", True)))
-
-        # Hydrate culling & seam pinning settings
-        _apply_cfg_table(props, preset.get("culling", {}), _CULLING_HYDRATE_SPECS)
-        _apply_cfg_table(props, preset.get("pinning", {}), _PINNING_HYDRATE_SPECS)
-
-        # Hydrate tau_sse, cull_screen_size_pct, UI mode, ratios, slots, and rigging settings
-        _set_if_present(props, "tau_sse", float(preset.get("tau_sse_pct", preset.get("tau_sse", 0.08))))
-        if "cull_screen_size_pct" in preset:
-            _set_if_present(props, "cull_screen_size_pct", float(preset["cull_screen_size_pct"]))
-        _set_if_present(props, "preserve_slot_indexing", bool(preset.get("preserve_slot_indexing", True)))
-        _set_if_present(props, "lod_ui_mode", str(preset.get("ui_mode", "SIMPLE")))
-        _set_if_present(props, "lod_simple_tris_ratio", float(preset.get("simple_tris_ratio", 0.50)))
-        _set_if_present(props, "lod_simple_screen_ratio", float(preset.get("simple_screen_ratio", 0.50)))
-        rig_cfg = preset.get("rigging", {})
-        if isinstance(rig_cfg, dict):
-            _set_if_present(props, "max_bone_influences", str(rig_cfg.get("max_bone_influences", "4")))
-            _set_if_present(props, "enable_bone_pruning", bool(rig_cfg.get("enable_bone_pruning", True)))
-            _set_if_present(props, "purge_shape_keys", bool(rig_cfg.get("purge_shape_keys", True)))
-
-        # Guarantee pristine dirty state at end of hydration
-        props.lod_preset_is_dirty = False
-
-
+_RIGGING_SPECS: tuple[tuple[str, str, Any, Any], ...] = (
+    ("max_bone_influences", "max_bone_influences", "4", str),
+    ("enable_bone_pruning", "enable_bone_pruning", True, bool),
+    ("purge_shape_keys", "purge_shape_keys", True, bool),
+)
 _PRESET_TOPLEVEL_SERIALIZE_SPECS: tuple[tuple[str, str, Any], ...] = (
     ("preserve_slot_indexing", "preserve_slot_indexing", bool),
     ("lod_ui_mode", "ui_mode", str),
@@ -346,42 +252,74 @@ _PRESET_TOPLEVEL_SERIALIZE_SPECS: tuple[tuple[str, str, Any], ...] = (
 )
 
 
+def _hydrate_impostor_settings(props: Any, imp_cfg: Any) -> None:
+    if not isinstance(imp_cfg, dict):
+        return
+    mode_val = str(imp_cfg.get("mode", "ORTHO_3_AXES"))
+    _set_if_present(props, "enable_impostor_lod", bool(imp_cfg.get("enabled", False)))
+    _set_if_present(props, "impostor_mode", "OCTAHEDRAL_HEMI" if "OCTA" in mode_val else "ORTHO_3_AXES")
+    raw_under = imp_cfg.get("render_underside")
+    _set_if_present(
+        props,
+        "impostor_render_underside",
+        bool(raw_under) if raw_under is not None else (mode_val == "OCTAHEDRAL_SPHERE"),
+    )
+    raw_grid = imp_cfg.get("grid_size", 8)
+    try:
+        parsed_grid = 8 if isinstance(raw_grid, bool) else int(raw_grid)
+    except (TypeError, ValueError):
+        parsed_grid = 8
+    _set_if_present(props, "impostor_grid_size", max(4, min(32, parsed_grid)))
+    _set_if_present(props, "impostor_resolution", str(imp_cfg.get("resolution", "2048")))
+    _set_if_present(props, "impostor_replace_last_lod", bool(imp_cfg.get("replace_last_lod", True)))
+
+
+def sync_preset_tiers_from_preset(props: Any, preset: dict[str, Any]) -> None:
+    """Populates ephemeral LOD preset tiers, chunking, impostor, culling, and pinning from preset."""
+    if not hasattr(props, "lod_preset_active_tiers"):
+        return
+    preset_id = preset.get("id", "") or preset.get("_id", "") or props.lod_preset
+    with PresetSyncGuard():
+        props.lod_preset_active_tiers.clear()
+        props.lod_preset_active_id = str(preset_id)
+        props.lod_preset_budget_mode = str(preset.get("budget_mode", "PERCENTAGE"))
+        base = getattr(props, "base_triangles", 0) or 100000
+        for t in preset.get("tiers", []):
+            item = props.lod_preset_active_tiers.add()
+            item.name = str(t.get("name", "LOD"))
+            item.screen_size_pct = float(t.get("screen_size_pct", 100.0))
+            item.target_tris_pct = float(t.get("target_tris_pct", 100.0))
+            item.target_tris = (
+                int(t.get("target_tris", 1000))
+                if "target_tris" in t
+                else max(1, int(base * (item.target_tris_pct / 100.0)))
+            )
+        props.lod_preset_active_tier_index = 0
+        _apply_cfg_table(props, preset.get("chunking", {}), _CHUNKING_SPECS)
+        _hydrate_impostor_settings(props, preset.get("impostor", {}))
+        _apply_cfg_table(props, preset.get("culling", {}), _CULLING_SPECS)
+        _apply_cfg_table(props, preset.get("pinning", {}), _PINNING_SPECS)
+        _apply_cfg_table(props, preset.get("rigging", {}), _RIGGING_SPECS)
+        _set_if_present(props, "tau_sse", float(preset.get("tau_sse_pct", preset.get("tau_sse", 0.08))))
+        if "cull_screen_size_pct" in preset:
+            _set_if_present(props, "cull_screen_size_pct", float(preset["cull_screen_size_pct"]))
+        _set_if_present(props, "preserve_slot_indexing", bool(preset.get("preserve_slot_indexing", True)))
+        _set_if_present(props, "lod_ui_mode", str(preset.get("ui_mode", "SIMPLE")))
+        _set_if_present(props, "lod_simple_tris_ratio", float(preset.get("simple_tris_ratio", 0.50)))
+        _set_if_present(props, "lod_simple_screen_ratio", float(preset.get("simple_screen_ratio", 0.50)))
+        props.lod_preset_is_dirty = False
+
+
 def _serialize_opt_attrs(props: Any, target: dict[str, Any], specs: tuple[tuple[str, str, Any], ...]) -> None:
-    """Copies present settings from props into target dict using (prop_attr, json_key, caster)."""
     for attr, key, caster in specs:
         val = getattr(props, attr, None)
         if val is not None:
             target[key] = caster(val)
 
 
-def sync_preset_tiers_to_preset(props: Any, preset_id: str | None = None) -> str:
-    """Serializes active LOD preset tiers, chunking, impostor, culling, and pinning to JSON on disk."""
-    target_id: str = str(preset_id or props.lod_preset or DEFAULT_LOD_PRESET_ID)
-
-    preset_data = copy.deepcopy(LODPresetManager.get_preset(target_id))
-    preset_data["budget_mode"] = props.lod_preset_budget_mode
-    preset_data["version"] = 3
-    try:
-        preset_data["tau_sse"] = round(float(props.tau_sse), 3)
-        preset_data["tau_sse_pct"] = round(float(props.tau_sse), 3)
-    except AttributeError:
-        pass
-    try:
-        preset_data["cull_screen_size_pct"] = round(float(props.cull_screen_size_pct), 2)
-    except AttributeError:
-        pass
-    _serialize_opt_attrs(props, preset_data, _PRESET_TOPLEVEL_SERIALIZE_SPECS)
-    try:
-        preset_data["rigging"] = {
-            "max_bone_influences": str(props.max_bone_influences),
-            "enable_bone_pruning": bool(props.enable_bone_pruning),
-            "purge_shape_keys": bool(props.purge_shape_keys),
-        }
-    except AttributeError:
-        pass
-
+def _serialize_preset_tiers(props: Any) -> list[dict[str, Any]]:
     new_tiers: list[dict[str, Any]] = []
-    budget_mode = getattr(props, "lod_preset_budget_mode", "PERCENTAGE")
+    budget_mode = props.lod_preset_budget_mode
     for item in props.lod_preset_active_tiers:
         tier_dict: dict[str, Any] = {
             "name": item.name,
@@ -393,28 +331,17 @@ def sync_preset_tiers_to_preset(props: Any, preset_id: str | None = None) -> str
         if budget_mode == "ABSOLUTE" or hasattr(item, "target_tris"):
             tier_dict["target_tris"] = max(1, int(getattr(item, "target_tris", 1000)))
         new_tiers.append(tier_dict)
-    preset_data["tiers"] = new_tiers
+    return new_tiers
 
-    # Serialize chunking block matching LODPresetManager.validate_preset_schema
-    preset_data["chunking"] = {
-        "enabled": bool(getattr(props, "enable_spatial_chunking", False)),
-        "cell_size": float(getattr(props, "chunk_cell_size", 32.0)),
-        "split_z": bool(getattr(props, "chunk_split_z", False)),
-        "cell_size_z": float(getattr(props, "chunk_cell_size_z", 32.0)),
-        "partitioning_mode": str(getattr(props, "chunk_partitioning_mode", "UNIFORM_GRID")),
-        "adaptive_target_polys": int(getattr(props, "adaptive_cluster_target_polys", 50000)),
-        "enable_hlod": bool(getattr(props, "enable_hlod", True)),
-        "hlod_start_tier": int(getattr(props, "hlod_start_tier", 2)),
-    }
 
-    # Serialize impostor block matching LODPresetManager.validate_preset_schema
+def _serialize_impostor_block(props: Any) -> dict[str, Any]:
     raw_mode = str(getattr(props, "impostor_mode", "ORTHO_3_AXES"))
     render_underside = bool(getattr(props, "impostor_render_underside", False))
     raw_grid = getattr(props, "impostor_grid_size", 8)
     grid_size = (
         normalize_impostor_grid_size(raw_grid) if isinstance(raw_grid, int) and not isinstance(raw_grid, bool) else 8
     )
-    preset_data["impostor"] = {
+    return {
         "enabled": bool(getattr(props, "enable_impostor_lod", False)),
         "mode": resolve_effective_impostor_mode(raw_mode, render_underside),
         "render_underside": render_underside,
@@ -423,22 +350,31 @@ def sync_preset_tiers_to_preset(props: Any, preset_id: str | None = None) -> str
         "replace_last_lod": bool(getattr(props, "impostor_replace_last_lod", True)),
     }
 
-    # Serialize culling block matching LODPresetManager.validate_preset_schema
-    preset_data["culling"] = {
-        "occlusion_enabled": bool(getattr(props, "enable_occlusion_culling", True)),
-        "occlusion_lod_start": int(getattr(props, "occlusion_lod_start", 1)),
-        "occlusion_ray_density": int(getattr(props, "occlusion_ray_density", 16)),
-        "occlusion_evaluate_alpha": bool(getattr(props, "occlusion_evaluate_alpha", True)),
-        "slender_enabled": bool(getattr(props, "enable_slender_culling", True)),
-    }
 
-    # Serialize seam pinning block
-    preset_data["pinning"] = {
-        "pin_uv_seams": bool(getattr(props, "pin_uv_seams", True)),
-        "pin_material_borders": bool(getattr(props, "pin_material_borders", True)),
-    }
+def sync_preset_tiers_to_preset(props: Any, preset_id: str | None = None) -> str:
+    """Serializes active LOD preset tiers, chunking, impostor, culling, and pinning to JSON on disk."""
+    target_id = str(preset_id or props.lod_preset or DEFAULT_LOD_PRESET_ID)
+    preset_data = copy.deepcopy(LODPresetManager.get_preset(target_id))
+    preset_data["budget_mode"] = props.lod_preset_budget_mode
+    preset_data["version"] = 3
+    try:
+        tau = round(float(props.tau_sse), 3)
+        preset_data["tau_sse"] = tau
+        preset_data["tau_sse_pct"] = tau
+    except AttributeError:
+        pass
+    try:
+        preset_data["cull_screen_size_pct"] = round(float(props.cull_screen_size_pct), 2)
+    except AttributeError:
+        pass
+    _serialize_opt_attrs(props, preset_data, _PRESET_TOPLEVEL_SERIALIZE_SPECS)
+    preset_data["rigging"] = _serialize_cfg_table(props, _RIGGING_SPECS)
+    preset_data["tiers"] = _serialize_preset_tiers(props)
+    preset_data["chunking"] = _serialize_cfg_table(props, _CHUNKING_SPECS)
+    preset_data["impostor"] = _serialize_impostor_block(props)
+    preset_data["culling"] = _serialize_cfg_table(props, _CULLING_SPECS)
+    preset_data["pinning"] = _serialize_cfg_table(props, _PINNING_SPECS)
 
-    # Save to user override for built-in factory presets, or standard custom preset file
     if target_id in LODPresetManager.get_builtin_preset_ids():
         LODPresetManager.save_user_override(preset_data, target_id)
     else:

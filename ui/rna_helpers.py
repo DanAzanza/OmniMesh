@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 import logging
-from typing import Any, Callable, Sequence
+from typing import Any
 
 _logger = logging.getLogger(__name__)
 
@@ -14,19 +15,43 @@ def mock_prop(*_args: Any, **_kwargs: Any) -> Any:
 
 
 def _resolve_rna_type_names(cls: Any) -> tuple[str, ...]:
-    """Return candidate Blender RNA type names for a class (class name and operator bl_idname form)."""
+    """Return candidate Blender RNA type names for a class (class name, panel or operator bl_idname form)."""
     names: list[str] = []
     cls_name = getattr(cls, "__name__", "")
     if cls_name:
         names.append(cls_name)
     bl_idname = getattr(cls, "bl_idname", "")
-    if isinstance(bl_idname, str) and "." in bl_idname:
+    if not isinstance(bl_idname, str) or not bl_idname:
+        return tuple(names)
+    if "." in bl_idname:
         prefix, suffix = bl_idname.split(".", 1)
         if prefix and suffix:
             op_rna_name = f"{prefix.upper()}_OT_{suffix}"
             if op_rna_name not in names:
                 names.append(op_rna_name)
+    elif bl_idname not in names and any(tok in bl_idname for tok in ("_PT_", "_UL_", "_MT_")):
+        names.append(bl_idname)
     return tuple(names)
+
+
+def _has_bpy_utils(bpy_mod: Any) -> bool:
+    if not bpy_mod:
+        return False
+    try:
+        return bpy_mod.utils is not None
+    except AttributeError:
+        return False
+
+
+def _unregister_single_rna(bpy_mod: Any, candidate: Any, label: str, log: logging.Logger) -> bool:
+    if candidate is None or not getattr(candidate, "is_registered", False):
+        return False
+    try:
+        bpy_mod.utils.unregister_class(candidate)
+        return True
+    except (RuntimeError, ValueError, TypeError, AttributeError) as exc:
+        log.debug("Safe unregister skipped %s: %s", label, exc)
+        return False
 
 
 def unregister_existing_class(
@@ -36,7 +61,7 @@ def unregister_existing_class(
     logger_inst: logging.Logger | None = None,
 ) -> None:
     """Unregister any previously registered RNA class with the same name before reload/teardown."""
-    if not bpy_mod or not hasattr(bpy_mod, "utils"):
+    if not _has_bpy_utils(bpy_mod):
         return
     log = logger_inst or _logger
     cls_name = getattr(cls, "__name__", "cls")
@@ -50,12 +75,7 @@ def unregister_existing_class(
     if cls not in candidates:
         candidates.append(cls)
     for candidate in candidates:
-        if candidate is None or not getattr(candidate, "is_registered", False):
-            continue
-        try:
-            bpy_mod.utils.unregister_class(candidate)
-        except (RuntimeError, ValueError, TypeError, AttributeError) as exc:
-            log.debug("Safe unregister skipped %s: %s", cls_name, exc)
+        _unregister_single_rna(bpy_mod, candidate, cls_name, log)
 
 
 def register_classes(
@@ -65,7 +85,7 @@ def register_classes(
     logger_inst: logging.Logger | None = None,
 ) -> None:
     """Safely (re)register Blender RNA classes in declaration order, clearing stale reload entries first."""
-    if not bpy_mod or not hasattr(bpy_mod, "utils"):
+    if not _has_bpy_utils(bpy_mod):
         return
     log = logger_inst or _logger
     for cls in classes:
@@ -83,7 +103,7 @@ def unregister_classes(
     logger_inst: logging.Logger | None = None,
 ) -> None:
     """Safely unregister Blender RNA classes in reverse registration order."""
-    if not bpy_mod or not hasattr(bpy_mod, "utils"):
+    if not _has_bpy_utils(bpy_mod):
         return
     log = logger_inst or _logger
     bpy_types = getattr(bpy_mod, "types", None)
@@ -93,12 +113,8 @@ def unregister_classes(
         if bpy_types is not None:
             for rna_name in _resolve_rna_type_names(cls):
                 existing = getattr(bpy_types, rna_name, None)
-                if existing is not None and existing is not cls and getattr(existing, "is_registered", False):
-                    try:
-                        bpy_mod.utils.unregister_class(existing)
-                        unregistered_any = True
-                    except (RuntimeError, ValueError, TypeError, AttributeError) as exc:
-                        log.debug("Safe unregister skipped %s: %s", cls_name, exc)
+                if existing is not None and existing is not cls:
+                    unregistered_any = _unregister_single_rna(bpy_mod, existing, cls_name, log) or unregistered_any
         if not unregistered_any or getattr(cls, "is_registered", False):
             try:
                 bpy_mod.utils.unregister_class(cls)
@@ -123,7 +139,7 @@ def assign_or_defer_enum(
         log.debug("Immediate %s deferred: %s", label, exc)
 
     timers = getattr(getattr(bpy_mod, "app", None), "timers", None) if bpy_mod else None
-    if timers is None or not hasattr(timers, "register"):
+    if timers is None or not callable(getattr(timers, "register", None)):
         return
 
     def _deferred() -> None:
@@ -161,9 +177,29 @@ def resolve_config_target_asset(context: Any, asset_name: str = "") -> str:
     """Resolve the active asset name for config subcollections without mutating state."""
     props = getattr(getattr(context, "scene", None), "lod_tool", None)
     target_asset = asset_name or (getattr(props, "export_base_name", "") if props else "")
-    if not target_asset and props and hasattr(props, "active_asset") and props.active_asset not in ("AUTO", "NONE"):
-        target_asset = props.active_asset
+    if not target_asset and props:
+        active = getattr(props, "active_asset", "")
+        if active not in ("", "AUTO", "NONE"):
+            target_asset = active
     return str(target_asset or "")
+
+
+def _get_bpy_collections(bpy_mod: Any) -> Any | None:
+    if not bpy_mod:
+        return None
+    try:
+        return bpy_mod.data.collections
+    except AttributeError:
+        return None
+
+
+def _safe_link_child(parent_col: Any, child_col: Any, label: str, log: logging.Logger) -> None:
+    if child_col.name in parent_col.children:
+        return
+    try:
+        parent_col.children.link(child_col)
+    except RuntimeError as link_exc:
+        log.debug("%s collection already linked: %s", label, link_exc)
 
 
 def find_config_role_collection(
@@ -175,27 +211,60 @@ def find_config_role_collection(
     asset_name: str = "",
 ) -> Any | None:
     """Locate an existing ``{Asset}_Config/{Asset}_{Suffix}`` subcollection by role or name."""
-    if not bpy_mod or not hasattr(bpy_mod, "data"):
+    collections = _get_bpy_collections(bpy_mod)
+    if collections is None:
         return None
-    collections = bpy_mod.data.collections
     target_asset = resolve_config_target_asset(context, asset_name=asset_name)
     col_name = f"{target_asset}_{suffix}" if target_asset else ""
 
     if target_asset:
         cfg_col = collections.get(f"{target_asset}_Config")
-        if cfg_col and hasattr(cfg_col, "children"):
+        if cfg_col is not None:
             child = cfg_col.children.get(col_name)
-            if child:
+            if child is not None:
                 return child
         if col_name in collections:
             return collections[col_name]
 
     for col in collections:
-        if col.get("_omnimesh_role") == role:
-            if not target_asset or col.name == col_name or col.get("_omnimesh_parent") == target_asset:
-                return col
-
+        if col.get("_omnimesh_role") != role:
+            continue
+        if not target_asset or col.name == col_name or col.get("_omnimesh_parent") == target_asset:
+            return col
     return None
+
+
+def _fallback_create_role_collection(
+    bpy_mod: Any,
+    context: Any,
+    *,
+    target_asset: str,
+    role: str,
+    suffix: str,
+    log: logging.Logger,
+) -> Any | None:
+    collections = _get_bpy_collections(bpy_mod)
+    if collections is None:
+        return None
+    scene = getattr(context, "scene", None)
+    root_col = collections.get(target_asset)
+    if not root_col:
+        root_col = collections.new(target_asset)
+    if scene is not None and scene.collection is not None:
+        _safe_link_child(scene.collection, root_col, target_asset, log)
+
+    cfg_col = collections.get(f"{target_asset}_Config")
+    if not cfg_col:
+        cfg_col = collections.new(f"{target_asset}_Config")
+        cfg_col["_omnimesh_role"] = "CONFIG"
+    _safe_link_child(root_col, cfg_col, f"{target_asset}_Config", log)
+
+    role_col_name = f"{target_asset}_{suffix}"
+    role_col = collections.get(role_col_name) or collections.new(role_col_name)
+    _safe_link_child(cfg_col, role_col, role, log)
+    role_col["_omnimesh_role"] = role
+    role_col["_omnimesh_parent"] = target_asset
+    return role_col
 
 
 def get_or_create_config_role_collection(
@@ -211,14 +280,7 @@ def get_or_create_config_role_collection(
     if not bpy_mod or not context:
         return None
     log = logger_inst or _logger
-
-    existing = find_config_role_collection(
-        bpy_mod,
-        context,
-        role=role,
-        suffix=suffix,
-        asset_name=asset_name,
-    )
+    existing = find_config_role_collection(bpy_mod, context, role=role, suffix=suffix, asset_name=asset_name)
     if existing:
         return existing
 
@@ -229,32 +291,9 @@ def get_or_create_config_role_collection(
         return get_or_create_engine_import_collection(context, target_asset, role)
     except Exception as exc:  # noqa: BLE001 - fallback ensures manual scene authoring still works
         log.error("Failed creating %s collection via hierarchy: %s", role.lower(), exc, exc_info=True)
-        collections = bpy_mod.data.collections
-        root_col = collections.get(target_asset)
-        if not root_col:
-            root_col = collections.new(target_asset)
-            context.scene.collection.children.link(root_col)
-
-        cfg_col = collections.get(f"{target_asset}_Config")
-        if not cfg_col:
-            cfg_col = collections.new(f"{target_asset}_Config")
-            cfg_col["_omnimesh_role"] = "CONFIG"
-            root_col.children.link(cfg_col)
-
-        role_col_name = f"{target_asset}_{suffix}"
-        role_col = collections.get(role_col_name)
-        if not role_col:
-            role_col = collections.new(role_col_name)
-            cfg_col.children.link(role_col)
-        elif role_col.name not in cfg_col.children:
-            try:
-                cfg_col.children.link(role_col)
-            except RuntimeError as link_exc:
-                log.debug("%s collection already linked to cfg_col: %s", role, link_exc)
-
-        role_col["_omnimesh_role"] = role
-        role_col["_omnimesh_parent"] = target_asset
-        return role_col
+        return _fallback_create_role_collection(
+            bpy_mod, context, target_asset=target_asset, role=role, suffix=suffix, log=log
+        )
 
 
 __all__ = [

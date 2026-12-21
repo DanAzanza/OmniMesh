@@ -1,12 +1,13 @@
-"""
-OmniMesh Properties Package.
+"""OmniMesh Properties Package.
+
 Maintains data models for LOD tiers, screen metrics, collision hulls, rigging, PBR textures,
 engine presets, mesh cleanup, material cleanup, impostors, PBR importer, and live simulation.
 """
 
-import logging
+from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import logging
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     import bpy
@@ -21,22 +22,7 @@ else:
 
 logger = logging.getLogger(__name__)
 
-# Relative imports from submodules
-from . import (
-    animation_properties,
-    callbacks,
-    cleanup_settings,
-    config_properties,
-    engine_settings,
-    enums,
-    guards,
-    interaction_properties,
-    lod_properties,
-    material_properties,
-    msfs_cfg_properties,
-    pbr_properties,
-    settings,
-)
+from .animation_properties import OMNIMESH_AnimationSettings
 from .callbacks import (
     ENGINE_TO_FACTORY_PRESET,
     get_lod_preset_items,
@@ -59,16 +45,18 @@ from .callbacks import (
     project_preset_tiers,
     restore_preset_state_on_load,
 )
+from .config_properties import OMNIMESH_ConfigPresetSettings
 from .guards import (
     ExportMapSyncGuard,
     MapSyncGuard,
     PresetSyncGuard,
     StateRestorationGuard,
 )
+from .interaction_properties import OMNIMESH_InteractionSettings
 from .lod_properties import (
     LODLevelItem,
-    LODTierItem,
     LODPresetTierItem,
+    LODTierItem,
     on_lod_preset_property_modified,
     on_preset_tier_item_updated,
     on_tier_target_pct_updated,
@@ -76,6 +64,8 @@ from .lod_properties import (
     sync_preset_tiers_from_preset,
     sync_preset_tiers_to_preset,
 )
+from .material_properties import OMNIMESH_MaterialPresetSettings
+from .msfs_cfg_properties import OMNIMESH_MSFSConfigSettings
 from .pbr_properties import (
     PRINCIPLED_TARGET_ITEMS,
     PBRExportMapItem,
@@ -87,34 +77,7 @@ from .pbr_properties import (
     sync_maps_from_preset,
     sync_maps_to_preset,
 )
-from .config_properties import OMNIMESH_ConfigPresetSettings
-from .material_properties import OMNIMESH_MaterialPresetSettings
-from .interaction_properties import OMNIMESH_InteractionSettings
-from .animation_properties import OMNIMESH_AnimationSettings
-from .msfs_cfg_properties import OMNIMESH_MSFSConfigSettings
 from .settings import LODToolSettings
-
-# Dynamic reload sequence in strict dependency order
-if "_OMNIMESH_PROPERTIES_LOADED" in locals():
-    import importlib
-
-    for mod in (
-        enums,
-        guards,
-        lod_properties,
-        pbr_properties,
-        config_properties,
-        material_properties,
-        interaction_properties,
-        animation_properties,
-        msfs_cfg_properties,
-        cleanup_settings,
-        callbacks,
-        engine_settings,
-        settings,
-    ):
-        importlib.reload(mod)
-_OMNIMESH_PROPERTIES_LOADED = True
 
 CLASSES = (
     OMNIMESH_ConfigPresetSettings,
@@ -130,7 +93,41 @@ CLASSES = (
 )
 
 
+def _get_load_post_handlers() -> list[Any] | None:
+    if not bpy:
+        return None
+    try:
+        handlers: Any = bpy.app.handlers.load_post
+        return handlers if handlers is not None else None
+    except AttributeError:
+        return None
+
+
+def _ensure_startup_maps() -> None:
+    try:
+        restore_preset_state_on_load(None)
+    except Exception as exc:
+        logger.debug("Startup timer map restore: %s", exc)
+
+
+def _register_startup_restore() -> None:
+    load_post = _get_load_post_handlers()
+    if load_post is None:
+        return
+    if restore_preset_state_on_load not in load_post:
+        load_post.append(restore_preset_state_on_load)
+    try:
+        restore_preset_state_on_load(None)
+    except Exception as exc:
+        logger.debug("Immediate preset restore exception: %s", exc)
+    try:
+        bpy.app.timers.register(_ensure_startup_maps, first_interval=0.05)
+    except (AttributeError, RuntimeError, TypeError) as exc:
+        logger.debug("Startup timer register skipped: %s", exc)
+
+
 def register_properties() -> None:
+    """Registers all OmniMesh PropertyGroups, Scene/Object pointers, and startup restore hooks."""
     if not bpy:
         return
     from ..rna_helpers import register_classes
@@ -142,45 +139,27 @@ def register_properties() -> None:
             setattr(bpy.types.Object, "lod_tool", PointerProperty(type=LODToolSettings))  # noqa: B010
     except Exception as exc:
         logger.debug("PointerProperty assignment exception: %s", exc)
-
-    if restore_preset_state_on_load and hasattr(bpy, "app") and hasattr(bpy.app, "handlers"):
-        if hasattr(bpy.app.handlers, "load_post"):
-            if restore_preset_state_on_load not in bpy.app.handlers.load_post:
-                bpy.app.handlers.load_post.append(restore_preset_state_on_load)
-        try:
-            restore_preset_state_on_load(None)
-        except Exception as exc:
-            logger.debug("Immediate preset restore exception: %s", exc)
-
-        if hasattr(bpy.app, "timers") and hasattr(bpy.app.timers, "register"):
-
-            def _ensure_startup_maps() -> None:
-                try:
-                    restore_preset_state_on_load(None)
-                except Exception as exc:
-                    logger.debug("Startup timer map restore: %s", exc)
-
-            try:
-                bpy.app.timers.register(_ensure_startup_maps, first_interval=0.05)
-            except Exception as exc:
-                logger.debug("Startup timer register skipped: %s", exc)
+    _register_startup_restore()
 
 
 def unregister_properties() -> None:
+    """Unregisters OmniMesh startup handlers, Scene/Object pointers, and PropertyGroups."""
     if not bpy:
         return
     from ..rna_helpers import unregister_classes
 
-    if restore_preset_state_on_load and hasattr(bpy, "app") and hasattr(bpy.app, "handlers"):
-        if hasattr(bpy.app.handlers, "load_post") and restore_preset_state_on_load in bpy.app.handlers.load_post:
-            try:
-                bpy.app.handlers.load_post.remove(restore_preset_state_on_load)
-            except (ValueError, KeyError, AttributeError) as exc:
-                logger.debug("Handler removal skipped: %s", exc)
-    if hasattr(bpy.types.Scene, "lod_tool"):
-        delattr(bpy.types.Scene, "lod_tool")
-    if hasattr(bpy.types.Object, "lod_tool"):
-        delattr(bpy.types.Object, "lod_tool")
+    load_post = _get_load_post_handlers()
+    if load_post is not None and restore_preset_state_on_load in load_post:
+        try:
+            load_post.remove(restore_preset_state_on_load)
+        except (ValueError, KeyError, AttributeError) as exc:
+            logger.debug("Handler removal skipped: %s", exc)
+
+    for owner in (bpy.types.Scene, bpy.types.Object):
+        try:
+            delattr(owner, "lod_tool")
+        except AttributeError:
+            continue
     unregister_classes(bpy, CLASSES, logger_inst=logger)
 
 

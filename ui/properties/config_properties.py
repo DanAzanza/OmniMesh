@@ -1,8 +1,10 @@
 # pyright: reportInvalidTypeForm=none
+"""OmniMesh Config Preset Properties.
+
+Kept in a dedicated submodule to enforce file size limits on settings.py.
 """
-OmniMesh Config Preset Properties.
-Kept in a dedicated submodule to strictly enforce AGENTS.md < 800 LOC limit on settings.py.
-"""
+
+from __future__ import annotations
 
 import logging
 from typing import TYPE_CHECKING, Any
@@ -35,22 +37,18 @@ except (ImportError, ValueError):
 
 def get_config_preset_items(self: Any, context: Any) -> list[tuple[str, str, str]]:
     """Dynamic EnumProperty callback listing available config presets."""
+    _ = (self, context)
     presets = ConfigPresetManager.load_presets()
-    items = []
-    for pid, pdata in sorted(presets.items()):
-        name = str(pdata.get("name", pid))
-        items.append((pid, name, name))
-
-    if not items:
-        items.append((DEFAULT_CONFIG_PRESET_ID, "General Aviation", "General Aviation"))
-    return items
+    items = [(pid, str(pdata.get("name", pid)), str(pdata.get("name", pid))) for pid, pdata in sorted(presets.items())]
+    return items if items else [(DEFAULT_CONFIG_PRESET_ID, "General Aviation", "General Aviation")]
 
 
 def on_config_preset_updated(self: Any, context: Any) -> None:
     """Invoked when user switches active config preset; hydrates category toggles."""
+    _ = context
     if StateRestorationGuard.is_active() or PresetSyncGuard.is_locked():
         return
-    preset_id = getattr(self, "config_preset", "") or DEFAULT_CONFIG_PRESET_ID
+    preset_id = self.config_preset or DEFAULT_CONFIG_PRESET_ID
     preset = ConfigPresetManager.get_preset(preset_id)
     with PresetSyncGuard():
         self.include_spatial = bool(preset.get("include_spatial", True))
@@ -63,21 +61,20 @@ def on_config_preset_updated(self: Any, context: Any) -> None:
 
 def on_config_category_updated(self: Any, context: Any) -> None:
     """Auto-saves category toggles to active custom config preset when modified."""
+    _ = context
     if StateRestorationGuard.is_active() or PresetSyncGuard.is_locked():
         return
-    preset_id = getattr(self, "config_preset", "") or DEFAULT_CONFIG_PRESET_ID
+    preset_id = self.config_preset or DEFAULT_CONFIG_PRESET_ID
     if ConfigPresetManager.is_builtin(preset_id):
         return
     try:
-        import copy
-
-        pdata = copy.deepcopy(ConfigPresetManager.get_preset(preset_id))
-        pdata["include_spatial"] = bool(getattr(self, "include_spatial", True))
-        pdata["include_lights"] = bool(getattr(self, "include_lights", True))
-        pdata["include_cameras"] = bool(getattr(self, "include_cameras", True))
-        pdata["include_exits"] = bool(getattr(self, "include_exits", True))
-        pdata["include_engines"] = bool(getattr(self, "include_engines", True))
-        pdata["include_interactions"] = bool(getattr(self, "include_interactions", True))
+        pdata = dict(ConfigPresetManager.get_preset(preset_id))
+        pdata["include_spatial"] = bool(self.include_spatial)
+        pdata["include_lights"] = bool(self.include_lights)
+        pdata["include_cameras"] = bool(self.include_cameras)
+        pdata["include_exits"] = bool(self.include_exits)
+        pdata["include_engines"] = bool(self.include_engines)
+        pdata["include_interactions"] = bool(self.include_interactions)
         ConfigPresetManager.save_custom_preset(pdata, custom_id=preset_id)
     except Exception as exc:
         logger.debug("Auto-save custom config preset skipped: %s", exc)
@@ -128,10 +125,7 @@ class OMNIMESH_ConfigPresetSettings(PropertyGroup):
         description="Include interaction triggers and clickspot volumes",
         update=on_config_category_updated,
     )
-    last_spawn_summary: StringProperty(
-        name="Last Spawn Summary",
-        default="",
-    )
+    last_spawn_summary: StringProperty(name="Last Spawn Summary", default="")
     show_helpers: BoolProperty(
         name="Vehicle & MSFS Helpers",
         default=False,
@@ -139,13 +133,13 @@ class OMNIMESH_ConfigPresetSettings(PropertyGroup):
     )
 
 
-def register():
+def register() -> None:
     from ..rna_helpers import register_classes
 
     register_classes(bpy, (OMNIMESH_ConfigPresetSettings,), logger_inst=logger)
 
 
-def unregister():
+def unregister() -> None:
     from ..rna_helpers import unregister_classes
 
     unregister_classes(bpy, (OMNIMESH_ConfigPresetSettings,), logger_inst=logger)

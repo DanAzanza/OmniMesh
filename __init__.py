@@ -21,6 +21,8 @@ _SUBMODULE_NAMES: tuple[str, ...] = (
     # 1. Core foundation & pure domain utilities
     "core.exceptions",
     "core.io_utils",
+    "core.units",
+    "core.action_compat",
     "core.lod_protocols",
     "core.compat",
     "core.metrics",
@@ -52,6 +54,8 @@ _SUBMODULE_NAMES: tuple[str, ...] = (
     "core.texture_relinker",
     "core.textures",
     "core.shader_tracer",
+    "core.shader_baker",
+    "core.material_hasher",
     "core.material_analyzer",
     "core.materials",
     "core.material_presets",
@@ -70,6 +74,7 @@ _SUBMODULE_NAMES: tuple[str, ...] = (
     "core.impostor",
     # 5. Core MSFS subsystem
     "core.msfs.models",
+    "core.msfs._cst_common",
     "core.msfs.transforms",
     "core.msfs.spatial_parsers",
     "core.msfs.camera_cst",
@@ -92,14 +97,18 @@ _SUBMODULE_NAMES: tuple[str, ...] = (
     "core.lod_presets",
     "core.lod_setup",
     "core.lod_generator",
+    "core.simulator_math",
     "core.simulator",
     "core",
     # 7. Exporters
+    "exporters.shaders._common",
     "exporters.shaders.unity_octahedral",
     "exporters.shaders.unreal_octahedral",
     "exporters.shaders",
     "exporters.base",
     "exporters.engine_export",
+    "exporters._msfs_cfg_helpers",
+    "exporters.msfs_cfg_export",
     "exporters.msfs_export",
     "exporters.ue5_export",
     "exporters.unity_export",
@@ -176,85 +185,28 @@ if _OMNIMESH_RELOAD:
     _LOADED_SUBMODULES = [importlib.reload(mod) for mod in _LOADED_SUBMODULES]
 
 if __package__:
+    from . import ui as _ui_pkg
     from .core import textures as textures
     from .exporters import engine_export as engine_export
-    from .ui import (
-        config_preset_ops,
-        engine_import_ops,
-        interaction_ops,
-        lists,
-        operators,
-        panel,
-        properties,
-        setup_ops,
-        simulator_ops,
-        vehicle_attachment_ops,
-        vehicle_camera_ops,
-        vehicle_ground_ops,
-        vehicle_lighting_ops,
-        vehicle_spatial_ops,
-    )
 else:
+    import ui as _ui_pkg
     from core import textures as textures
     from exporters import engine_export as engine_export
-    from ui import (
-        config_preset_ops,
-        engine_import_ops,
-        interaction_ops,
-        lists,
-        operators,
-        panel,
-        properties,
-        setup_ops,
-        simulator_ops,
-        vehicle_attachment_ops,
-        vehicle_camera_ops,
-        vehicle_ground_ops,
-        vehicle_lighting_ops,
-        vehicle_spatial_ops,
-    )
 
 
-def register():
-    properties.register_properties()
-    lists.register_lists()
-    operators.register_operators()
-    config_preset_ops.register()
-    interaction_ops.register()
-    engine_import_ops.register()
-    vehicle_spatial_ops.register()
-    vehicle_ground_ops.register()
-    vehicle_lighting_ops.register()
-    vehicle_camera_ops.register()
-    vehicle_attachment_ops.register()
-    setup_ops.register()
-    panel.register_panel()
-    simulator_ops.register_simulator_ops()
+def register() -> None:
+    """Registers all OmniMesh UI classes, operators, properties, and exporters."""
+    _ui_pkg.register_ui()
     engine_export.register_exporters()
 
 
-def unregister():
-    for fn in (
-        engine_export.unregister_exporters,
-        simulator_ops.unregister_simulator_ops,
-        panel.unregister_panel,
-        setup_ops.unregister,
-        vehicle_attachment_ops.unregister,
-        vehicle_camera_ops.unregister,
-        vehicle_lighting_ops.unregister,
-        vehicle_ground_ops.unregister,
-        vehicle_spatial_ops.unregister,
-        engine_import_ops.unregister,
-        interaction_ops.unregister,
-        config_preset_ops.unregister,
-        operators.unregister_operators,
-        lists.unregister_lists,
-        properties.unregister_properties,
-    ):
+def unregister() -> None:
+    """Safely unregisters exporters, UI components, and shuts down background pools."""
+    for fn in (engine_export.unregister_exporters, _ui_pkg.unregister_ui):
         try:
             fn()
         except Exception as exc:
-            logger.debug("Failed unregistering %s: %s", getattr(fn, "__name__", "fn"), exc)
+            logger.debug("Failed unregistering %s: %s", fn.__name__, exc)
 
     try:
         textures.TexturePoolManager.shutdown()

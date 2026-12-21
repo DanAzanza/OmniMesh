@@ -58,9 +58,40 @@ _VEHICLE_HELPER_SECTIONS: tuple[tuple[str, str, tuple[tuple[tuple[str, str, str]
 )
 
 
+def draw_preset_selector_row(
+    parent_layout: Any,
+    owner: Any,
+    prop_name: str,
+    popover_id: str,
+    dup_op_id: str,
+    delete_op_id: str,
+    *,
+    is_builtin: bool,
+    preset_type: str | None = None,
+    reset_op_id: str | None = None,
+    has_override: bool = False,
+) -> None:
+    """Draws a unified preset dropdown row with settings popover, duplicate, and delete/reset buttons."""
+    row = parent_layout.row(align=True)
+    row.use_property_split = False
+    row.prop(owner, prop_name, text="Preset")
+    row.popover(panel=popover_id, icon="PREFERENCES", text="")
+    op_dup = row.operator(dup_op_id, text="", icon="DUPLICATE")
+    if preset_type is not None and op_dup is not None:
+        op_dup.preset_type = preset_type
+    if reset_op_id is not None and is_builtin:
+        sub_reset = row.row(align=True)
+        sub_reset.enabled = has_override
+        sub_reset.operator(reset_op_id, text="", icon="LOOP_BACK")
+        return
+    sub_del = row.row(align=True)
+    sub_del.enabled = not is_builtin
+    sub_del.operator(delete_op_id, text="", icon="X")
+
+
 def draw_vehicle_helpers(box_cfg: Any, cfg_props: Any) -> None:
     """Draw collapsible Vehicle & Asset helper tools inside the configurator box."""
-    show_helpers = bool(getattr(cfg_props, "show_helpers", False))
+    show_helpers = bool(cfg_props.show_helpers)
     arrow_hlp = "TRIA_DOWN" if show_helpers else "TRIA_RIGHT"
     row_hlp_hdr = box_cfg.row(align=True)
     row_hlp_hdr.prop(cfg_props, "show_helpers", text="Vehicle & Asset Helpers", icon=arrow_hlp, emboss=False)

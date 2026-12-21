@@ -1,6 +1,4 @@
-"""
-UIList components for OmniMesh LOD tiers with responsive column layout.
-"""
+"""UIList components for OmniMesh LOD tiers with responsive column layout."""
 
 from __future__ import annotations
 
@@ -26,6 +24,25 @@ except (ImportError, ValueError):
     from ui.rna_helpers import register_classes, unregister_classes
 
 
+def _resolve_map_icon(item: Any) -> str:
+    if item.is_normal_map:
+        return "SNAP_NORMAL"
+    if item.is_packed:
+        return "IMAGE_RGB_ALPHA"
+    if item.color_space == "sRGB":
+        return "COLOR"
+    return "IMAGE_DATA"
+
+
+def _format_suffixes_badge(suffixes_str: str) -> str:
+    s_list = [s.strip() for s in suffixes_str.split(",") if s.strip()]
+    if not s_list:
+        return ""
+    if len(s_list) <= 2:
+        return f"({', '.join(s_list)})"
+    return f"({s_list[0]}, {s_list[1]} (+{len(s_list) - 2}))"
+
+
 class OMNIMESH_UL_preset_maps(UIList):
     """Interactive list displaying PBR map definitions in the active preset."""
 
@@ -41,36 +58,13 @@ class OMNIMESH_UL_preset_maps(UIList):
         index: Any = 0,
         flt_flag: Any = 0,
     ) -> None:
-        if not item:
+        _ = (context, data, icon, active_data, active_property, index, flt_flag)
+        if not item or self.layout_type not in {"DEFAULT", "COMPACT"}:
             return
-        if self.layout_type in {"DEFAULT", "COMPACT"}:
-            row = layout.row(align=True)
-            is_normal = getattr(item, "is_normal_map", False)
-            color_space = getattr(item, "color_space", "Non-Color")
-            is_packed = getattr(item, "is_packed", False)
-
-            if is_normal:
-                icon = "SNAP_NORMAL"
-            elif is_packed:
-                icon = "IMAGE_RGB_ALPHA"
-            elif color_space == "sRGB":
-                icon = "COLOR"
-            else:
-                icon = "IMAGE_DATA"
-
-            col_name = row.split(factor=0.55, align=True)
-            col_name.label(text=getattr(item, "name", "Map"), icon=icon)
-
-            suffixes = getattr(item, "suffixes_str", "").strip()
-            if suffixes:
-                s_list = [s.strip() for s in suffixes.split(",") if s.strip()]
-                if len(s_list) <= 2:
-                    abbr = ", ".join(s_list)
-                else:
-                    abbr = f"{s_list[0]}, {s_list[1]} (+{len(s_list) - 2})"
-                col_name.label(text=f"({abbr})")
-            else:
-                col_name.label(text="")
+        row = layout.row(align=True)
+        split = row.split(factor=0.55, align=True)
+        split.label(text=item.name or "Map", icon=_resolve_map_icon(item))
+        split.label(text=_format_suffixes_badge(item.suffixes_str.strip()))
 
 
 class OMNIMESH_UL_export_preset_maps(UIList):
@@ -88,35 +82,16 @@ class OMNIMESH_UL_export_preset_maps(UIList):
         index: Any = 0,
         flt_flag: Any = 0,
     ) -> None:
-        if not item:
+        _ = (context, data, icon, active_data, active_property, index, flt_flag)
+        if not item or self.layout_type not in {"DEFAULT", "COMPACT"}:
             return
-        if self.layout_type in {"DEFAULT", "COMPACT"}:
-            row = layout.row(align=True)
-
-            # Column 1: Export toggle checkbox (~12% width)
-            col_toggle = row.split(factor=0.12, align=True)
-            col_toggle.prop(item, "export", text="")
-
-            is_normal = getattr(item, "is_normal_map", False)
-            color_space = getattr(item, "color_space", "Non-Color")
-            is_packed = getattr(item, "is_packed", False)
-
-            if is_normal:
-                icon = "SNAP_NORMAL"
-            elif is_packed:
-                icon = "IMAGE_RGB_ALPHA"
-            elif color_space == "sRGB":
-                icon = "COLOR"
-            else:
-                icon = "IMAGE_DATA"
-
-            # Column 2: Map Name + Icon (~65% of remainder)
-            col_name = row.split(factor=0.65, align=True)
-            col_name.label(text=getattr(item, "name", "Map"), icon=icon)
-
-            # Column 3: Suffix badge (remainder)
-            suffix = getattr(item, "export_suffix", "").strip()
-            row.label(text=f"({suffix})" if suffix else "")
+        row = layout.row(align=True)
+        split_toggle = row.split(factor=0.12, align=True)
+        split_toggle.prop(item, "export", text="")
+        split_name = split_toggle.split(factor=0.65, align=True)
+        split_name.label(text=item.name or "Map", icon=_resolve_map_icon(item))
+        suffix = item.export_suffix.strip()
+        split_name.label(text=f"({suffix})" if suffix else "")
 
 
 class OMNIMESH_UL_preset_tiers(UIList):
@@ -134,23 +109,15 @@ class OMNIMESH_UL_preset_tiers(UIList):
         index: Any = 0,
         flt_flag: Any = 0,
     ) -> None:
-        if not item:
+        _ = (context, data, icon, active_data, active_property, flt_flag)
+        if not item or self.layout_type not in {"DEFAULT", "COMPACT"}:
             return
-        if self.layout_type in {"DEFAULT", "COMPACT"}:
-            row = layout.row(align=True)
-
-            tier_name = getattr(item, "name", f"LOD{index}")
-
-            # Column 1: Tier Name (~28% width)
-            col_name = row.split(factor=0.28, align=True)
-            col_name.label(text=tier_name, icon="MESH_DATA")
-
-            # Column 2: Screen Size % (~50% of remainder -> ~36% total)
-            col_screen = row.split(factor=0.50, align=True)
-            col_screen.prop(item, "screen_size_pct", text="", slider=True)
-
-            # Column 3: Budget (% slider, remaining ~36% total)
-            row.prop(item, "target_tris_pct", text="", slider=True)
+        row = layout.row(align=True)
+        split_name = row.split(factor=0.28, align=True)
+        split_name.label(text=item.name or f"LOD{index}", icon="MESH_DATA")
+        split_screen = split_name.split(factor=0.50, align=True)
+        split_screen.prop(item, "screen_size_pct", text="", slider=True)
+        split_screen.prop(item, "target_tris_pct", text="", slider=True)
 
 
 classes = (

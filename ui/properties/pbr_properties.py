@@ -1,61 +1,38 @@
 # pyright: reportInvalidTypeForm=none
-"""
-OmniMesh PBR Texture Map and Channel Packing RNA Data Models.
+"""OmniMesh PBR Texture Map and Channel Packing RNA Data Models.
+
 Maintains interactive property groups and synchronization handlers for import and export presets.
 """
+
+from __future__ import annotations
 
 import copy
 import logging
 from typing import TYPE_CHECKING, Any
 
+from ..rna_helpers import assign_enum_property
 from .guards import ExportMapSyncGuard, MapSyncGuard, PresetSyncGuard, StateRestorationGuard
 
 try:
-    from ...core.pbr_presets import (
-        PBRExportPresetManager,
-        PBRImportPresetManager,
-    )
+    from ...core.pbr_presets import PBRExportPresetManager, PBRImportPresetManager
 except (ImportError, ValueError):
-    from core.pbr_presets import (
-        PBRExportPresetManager,
-        PBRImportPresetManager,
-    )
+    from core.pbr_presets import PBRExportPresetManager, PBRImportPresetManager
 
 if TYPE_CHECKING:
     import bpy
-    from bpy.props import (
-        BoolProperty,
-        EnumProperty,
-        IntProperty,
-        StringProperty,
-    )
+    from bpy.props import BoolProperty, EnumProperty, IntProperty, StringProperty
     from bpy.types import PropertyGroup
 else:
     try:
         import bpy
-        from bpy.props import (
-            BoolProperty,
-            EnumProperty,
-            IntProperty,
-            StringProperty,
-        )
+        from bpy.props import BoolProperty, EnumProperty, IntProperty, StringProperty
         from bpy.types import PropertyGroup
     except ImportError:
+        from ..rna_helpers import mock_prop
+
         bpy = None
         PropertyGroup = object
-
-        def BoolProperty(**kwargs: Any) -> Any:
-            return None
-
-        def EnumProperty(**kwargs: Any) -> Any:
-            return None
-
-        def IntProperty(**kwargs: Any) -> Any:
-            return None
-
-        def StringProperty(**kwargs: Any) -> Any:
-            return None
-
+        BoolProperty = EnumProperty = IntProperty = StringProperty = mock_prop
 
 logger = logging.getLogger(__name__)
 
@@ -73,21 +50,77 @@ PRINCIPLED_TARGET_ITEMS: list[tuple[str, str, str]] = [
 ]
 
 
+def _set_enum_safe(item: Any, attr: str, value: Any, fallback: str) -> None:
+    try:
+        setattr(item, attr, value)
+    except (TypeError, ValueError):
+        setattr(item, attr, fallback)
+
+
+def _populate_map_channels(item: Any, map_cfg: dict[str, Any]) -> None:
+    _set_enum_safe(item, "color_space", str(map_cfg.get("color_space", "Non-Color")), "Non-Color")
+    n_fmt = str(map_cfg.get("normal_format", "")).upper()
+    channels = map_cfg.get("channels", {})
+    ch_dict = channels if isinstance(channels, dict) else {}
+    is_normal_target = any(isinstance(v, dict) and v.get("target") == "Normal" for v in ch_dict.values())
+    item.is_normal_map = is_normal_target or any(t in item.map_id.lower() for t in ("normal", "norm", "bump"))
+    item.normal_format = n_fmt if n_fmt in {"OPENGL", "DIRECTX"} else "OPENGL"
+
+    if "rgb" in ch_dict:
+        item.is_packed = False
+        rgb_info = ch_dict.get("rgb", {})
+        rgb_target = rgb_info.get("target", "Base Color") if isinstance(rgb_info, dict) else "Base Color"
+        _set_enum_safe(item, "target_rgb", rgb_target, "Base Color")
+        item.invert_rgb = bool(rgb_info.get("invert", False)) if isinstance(rgb_info, dict) else False
+        a_info = ch_dict.get("a", {})
+        a_target = a_info.get("target", "NONE") if isinstance(a_info, dict) else "NONE"
+        _set_enum_safe(item, "target_a", a_target, "NONE")
+        item.invert_a = bool(a_info.get("invert", False)) if isinstance(a_info, dict) else False
+        return
+
+    item.is_packed = True
+    for ch in ("r", "g", "b", "a"):
+        ch_data = ch_dict.get(ch, {})
+        target_val = ch_data.get("target", "NONE") if isinstance(ch_data, dict) else "NONE"
+        _set_enum_safe(item, f"target_{ch}", target_val, "NONE")
+        setattr(item, f"invert_{ch}", bool(ch_data.get("invert", False)) if isinstance(ch_data, dict) else False)
+
+
+def _serialize_map_channels(item: Any) -> dict[str, Any]:
+    channels: dict[str, Any] = {}
+    if not item.is_packed:
+        if item.target_rgb != "NONE":
+            channels["rgb"] = {"target": item.target_rgb, "invert": bool(item.invert_rgb)}
+        if item.target_a != "NONE":
+            channels["a"] = {"target": item.target_a, "invert": bool(item.invert_a)}
+    else:
+        for ch in ("r", "g", "b", "a"):
+            target = getattr(item, f"target_{ch}")
+            if target != "NONE":
+                channels[ch] = {
+                    "target": target,
+                    "invert": bool(getattr(item, f"invert_{ch}")),
+                    "default": 1.0 if "occlusion" in target.lower() else 0.0,
+                }
+    return channels if channels else {"rgb": {"target": "Base Color", "invert": False}}
+
+
 def on_map_item_updated(self: Any, context: Any) -> None:
     """Invoked when a user modifies a map attribute in the interactive editor."""
+    _ = self
     if MapSyncGuard.is_active() or StateRestorationGuard.is_active():
         return
-    props = getattr(context.scene, "lod_tool", None) if context and hasattr(context, "scene") else None
-    if not props:
-        return
-    sync_maps_to_preset(props)
+    scene = getattr(context, "scene", None) if context is not None else None
+    props = getattr(scene, "lod_tool", None) if scene is not None else None
+    if props is not None:
+        sync_maps_to_preset(props)
 
 
 def sync_maps_from_preset(props: Any, preset: dict[str, Any]) -> None:
     """Populates ephemeral RNA collection from preset dictionary under sync guard."""
     if not hasattr(props, "pbr_active_maps"):
         return
-    preset_id = preset.get("id", "") or preset.get("_id", "") or getattr(props, "pbr_import_preset", "")
+    preset_id = preset.get("id", "") or preset.get("_id", "") or props.pbr_import_preset
     with MapSyncGuard():
         props.pbr_active_maps.clear()
         if hasattr(props, "pbr_active_maps_preset_id"):
@@ -99,42 +132,7 @@ def sync_maps_from_preset(props: Any, preset: dict[str, Any]) -> None:
             item.priority = int(m.get("priority", 10))
             suffixes = m.get("suffixes", [])
             item.suffixes_str = ", ".join(suffixes) if isinstance(suffixes, list) else str(suffixes)
-            item.color_space = str(m.get("color_space", "Non-Color"))
-            n_fmt = str(m.get("normal_format", "")).upper()
-
-            channels = m.get("channels", {})
-            is_normal_target = False
-            if isinstance(channels, dict):
-                for ch_val in channels.values():
-                    if isinstance(ch_val, dict) and ch_val.get("target") == "Normal":
-                        is_normal_target = True
-                        break
-
-            item.is_normal_map = is_normal_target or any(t in item.map_id.lower() for t in ("normal", "norm", "bump"))
-            item.normal_format = n_fmt if n_fmt in {"OPENGL", "DIRECTX"} else "OPENGL"
-            if "rgb" in channels:
-                item.is_packed = False
-                rgb_info = channels.get("rgb", {})
-                item.target_rgb = rgb_info.get("target", "Base Color") if isinstance(rgb_info, dict) else "Base Color"
-                item.invert_rgb = bool(rgb_info.get("invert", False)) if isinstance(rgb_info, dict) else False
-                if "a" in channels:
-                    a_info = channels.get("a", {})
-                    item.target_a = a_info.get("target", "NONE") if isinstance(a_info, dict) else "NONE"
-                    item.invert_a = bool(a_info.get("invert", False)) if isinstance(a_info, dict) else False
-                else:
-                    item.target_a = "NONE"
-                    item.invert_a = False
-            else:
-                item.is_packed = True
-                for ch in ("r", "g", "b", "a"):
-                    ch_data = channels.get(ch, {})
-                    if isinstance(ch_data, dict):
-                        setattr(item, f"target_{ch}", ch_data.get("target", "NONE"))
-                        setattr(item, f"invert_{ch}", bool(ch_data.get("invert", False)))
-                    else:
-                        setattr(item, f"target_{ch}", "NONE")
-                        setattr(item, f"invert_{ch}", False)
-
+            _populate_map_channels(item, m)
         if len(props.pbr_active_maps) > 0 and props.pbr_active_map_index >= len(props.pbr_active_maps):
             props.pbr_active_map_index = 0
 
@@ -143,75 +141,49 @@ def sync_maps_to_preset(props: Any) -> None:
     """Rebuilds JSON structure from RNA and persists to custom preset with safe CoW."""
     if MapSyncGuard.is_active() or StateRestorationGuard.is_active():
         return
-
-    preset_id = getattr(props, "pbr_import_preset", "") or PBRImportPresetManager.DEFAULT_PRESET_ID
-
-    # Handle Copy-on-Write for built-ins
+    preset_id = props.pbr_import_preset or PBRImportPresetManager.DEFAULT_PRESET_ID
     if PBRImportPresetManager.is_builtin(preset_id):
         with MapSyncGuard(), PresetSyncGuard():
             new_id = PBRImportPresetManager.duplicate_preset(preset_id)
-            props.pbr_import_preset = new_id
+            assign_enum_property(bpy, props, "pbr_import_preset", new_id, logger_inst=logger)
             preset_id = new_id
+            PBRImportPresetManager.set_last_active_preset(new_id)
 
     preset_data = copy.deepcopy(PBRImportPresetManager.get_preset(preset_id))
-    new_maps = []
-
+    new_maps: list[dict[str, Any]] = []
     for item in props.pbr_active_maps:
-        raw_suffixes = [s.strip() for s in item.suffixes_str.split(",") if s.strip()]
-        if not raw_suffixes:
-            raw_suffixes = [f"_{item.map_id}"]
-
-        channels: dict[str, Any] = {}
-        if not item.is_packed:
-            if item.target_rgb != "NONE":
-                channels["rgb"] = {"target": item.target_rgb, "invert": bool(getattr(item, "invert_rgb", False))}
-            if item.target_a != "NONE":
-                channels["a"] = {"target": item.target_a, "invert": item.invert_a}
-        else:
-            for ch in ("r", "g", "b", "a"):
-                target = getattr(item, f"target_{ch}")
-                if target != "NONE":
-                    channels[ch] = {
-                        "target": target,
-                        "invert": getattr(item, f"invert_{ch}"),
-                        "default": 1.0 if "occlusion" in target.lower() else 0.0,
-                    }
-
-        if not channels:
-            channels["rgb"] = {"target": "Base Color", "invert": False}
-
-        map_dict = {
+        raw_suffixes = [s.strip() for s in item.suffixes_str.split(",") if s.strip()] or [f"_{item.map_id}"]
+        map_dict: dict[str, Any] = {
             "id": item.map_id,
             "name": item.name,
             "priority": int(item.priority),
             "suffixes": raw_suffixes,
             "color_space": item.color_space,
-            "channels": channels,
+            "channels": _serialize_map_channels(item),
         }
         if item.is_normal_map:
             map_dict["normal_format"] = item.normal_format
-
         new_maps.append(map_dict)
-
     preset_data["maps"] = new_maps
     PBRImportPresetManager.save_custom_preset(preset_data, custom_id=preset_id)
 
 
 def on_export_map_item_updated(self: Any, context: Any) -> None:
     """Invoked when a user modifies an export map attribute in the interactive editor."""
+    _ = self
     if ExportMapSyncGuard.is_active() or StateRestorationGuard.is_active():
         return
-    props = getattr(context.scene, "lod_tool", None) if context and hasattr(context, "scene") else None
-    if not props:
-        return
-    sync_export_maps_to_preset(props)
+    scene = getattr(context, "scene", None) if context is not None else None
+    props = getattr(scene, "lod_tool", None) if scene is not None else None
+    if props is not None:
+        sync_export_maps_to_preset(props)
 
 
 def sync_export_maps_from_preset(props: Any, preset: dict[str, Any]) -> None:
     """Populates ephemeral export RNA collection from preset dictionary under sync guard."""
     if not hasattr(props, "pbr_export_active_maps"):
         return
-    preset_id = preset.get("id", "") or preset.get("_id", "") or getattr(props, "pbr_export_preset", "")
+    preset_id = preset.get("id", "") or preset.get("_id", "") or props.pbr_export_preset
     with ExportMapSyncGuard():
         props.pbr_export_active_maps.clear()
         if hasattr(props, "pbr_export_active_maps_preset_id"):
@@ -222,50 +194,7 @@ def sync_export_maps_from_preset(props: Any, preset: dict[str, Any]) -> None:
             item.name = str(m.get("name", item.map_id))
             item.export = bool(m.get("export", True))
             item.export_suffix = str(m.get("export_suffix", f"_{item.map_id}"))
-            item.color_space = str(m.get("color_space", "Non-Color"))
-            n_fmt = str(m.get("normal_format", "")).upper()
-
-            channels = m.get("channels", {})
-            is_normal_target = False
-            if isinstance(channels, dict):
-                for ch_val in channels.values():
-                    if isinstance(ch_val, dict) and ch_val.get("target") == "Normal":
-                        is_normal_target = True
-                        break
-
-            item.is_normal_map = is_normal_target or any(t in item.map_id.lower() for t in ("normal", "norm", "bump"))
-            item.normal_format = n_fmt if n_fmt in {"OPENGL", "DIRECTX"} else "OPENGL"
-            if "rgb" in channels:
-                item.is_packed = False
-                rgb_info = channels.get("rgb", {})
-                item.target_rgb = rgb_info.get("target", "Base Color") if isinstance(rgb_info, dict) else "Base Color"
-                item.invert_rgb = bool(rgb_info.get("invert", False)) if isinstance(rgb_info, dict) else False
-                if "a" in channels:
-                    a_info = channels.get("a", {})
-                    a_target = a_info.get("target", "NONE") if isinstance(a_info, dict) else "NONE"
-                    try:
-                        item.target_a = a_target
-                    except (TypeError, ValueError):
-                        item.target_a = "NONE"
-                    item.invert_a = bool(a_info.get("invert", False)) if isinstance(a_info, dict) else False
-                else:
-                    item.target_a = "NONE"
-                    item.invert_a = False
-            else:
-                item.is_packed = True
-                for ch in ("r", "g", "b", "a"):
-                    ch_data = channels.get(ch, {})
-                    if isinstance(ch_data, dict):
-                        target_val = ch_data.get("target", "NONE")
-                        try:
-                            setattr(item, f"target_{ch}", target_val)
-                        except (TypeError, ValueError):
-                            setattr(item, f"target_{ch}", "NONE")
-                        setattr(item, f"invert_{ch}", bool(ch_data.get("invert", False)))
-                    else:
-                        setattr(item, f"target_{ch}", "NONE")
-                        setattr(item, f"invert_{ch}", False)
-
+            _populate_map_channels(item, m)
         if len(props.pbr_export_active_maps) > 0 and props.pbr_export_active_map_index >= len(
             props.pbr_export_active_maps
         ):
@@ -276,57 +205,29 @@ def sync_export_maps_to_preset(props: Any) -> None:
     """Rebuilds JSON structure from export RNA and persists to custom preset with safe CoW."""
     if ExportMapSyncGuard.is_active() or StateRestorationGuard.is_active():
         return
-
-    preset_id = getattr(props, "pbr_export_preset", "") or PBRExportPresetManager.DEFAULT_PRESET_ID
-
-    # Handle Copy-on-Write for built-ins
+    preset_id = props.pbr_export_preset or PBRExportPresetManager.DEFAULT_PRESET_ID
     if PBRExportPresetManager.is_builtin(preset_id):
         with ExportMapSyncGuard(), PresetSyncGuard():
             new_id = PBRExportPresetManager.duplicate_preset(preset_id)
-            props.pbr_export_preset = new_id
+            assign_enum_property(bpy, props, "pbr_export_preset", new_id, logger_inst=logger)
             preset_id = new_id
             PBRExportPresetManager.set_last_active_preset(new_id)
 
     preset_data = copy.deepcopy(PBRExportPresetManager.get_preset(preset_id))
-    new_maps = []
-
+    new_maps: list[dict[str, Any]] = []
     for item in props.pbr_export_active_maps:
-        export_suffix = item.export_suffix.strip()
-        if not export_suffix:
-            export_suffix = f"_{item.map_id}"
-
-        channels: dict[str, Any] = {}
-        if not item.is_packed:
-            if item.target_rgb != "NONE":
-                channels["rgb"] = {"target": item.target_rgb, "invert": bool(getattr(item, "invert_rgb", False))}
-            if item.target_a != "NONE":
-                channels["a"] = {"target": item.target_a, "invert": item.invert_a}
-        else:
-            for ch in ("r", "g", "b", "a"):
-                target = getattr(item, f"target_{ch}")
-                if target != "NONE":
-                    channels[ch] = {
-                        "target": target,
-                        "invert": getattr(item, f"invert_{ch}"),
-                        "default": 1.0 if "occlusion" in target.lower() else 0.0,
-                    }
-
-        if not channels:
-            channels["rgb"] = {"target": "Base Color", "invert": False}
-
-        map_dict = {
+        export_suffix = item.export_suffix.strip() or f"_{item.map_id}"
+        map_dict: dict[str, Any] = {
             "id": item.map_id,
             "name": item.name,
             "export": bool(item.export),
             "export_suffix": export_suffix,
             "color_space": item.color_space,
-            "channels": channels,
+            "channels": _serialize_map_channels(item),
         }
         if item.is_normal_map:
             map_dict["normal_format"] = item.normal_format
-
         new_maps.append(map_dict)
-
     preset_data["maps"] = new_maps
     PBRExportPresetManager.save_custom_preset(preset_data, custom_id=preset_id)
 
@@ -388,8 +289,6 @@ class PBRMapItem(PropertyGroup):
         description="Split R, G, and B channels into separate Principled BSDF sockets instead of a single RGB input",
         update=on_map_item_updated,
     )
-
-    # Single RGB Routing
     target_rgb: EnumProperty(
         name="RGB Target",
         items=PRINCIPLED_TARGET_ITEMS,
@@ -416,8 +315,6 @@ class PBRMapItem(PropertyGroup):
         description="Invert the texture's Alpha channel before connecting it to Alpha Target",
         update=on_map_item_updated,
     )
-
-    # Packed R, G, B, A Routing
     target_r: EnumProperty(
         name="R Target",
         items=PRINCIPLED_TARGET_ITEMS,
@@ -511,8 +408,6 @@ class PBRExportMapItem(PropertyGroup):
         description="Pack separate material inputs into the exported texture's R, G, and B channels",
         update=on_export_map_item_updated,
     )
-
-    # Single RGB Routing
     target_rgb: EnumProperty(
         name="RGB Target",
         items=PRINCIPLED_TARGET_ITEMS,
@@ -539,8 +434,6 @@ class PBRExportMapItem(PropertyGroup):
         description="Invert the sampled Alpha values before writing the exported texture",
         update=on_export_map_item_updated,
     )
-
-    # Packed R, G, B, A Routing
     target_r: EnumProperty(
         name="R Target",
         items=PRINCIPLED_TARGET_ITEMS,

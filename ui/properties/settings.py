@@ -62,24 +62,12 @@ else:
 class LODToolSettings(LODToolCleanupSettingsMixin, LODToolEngineSettingsMixin, PropertyGroup):
     """Central PropertyGroup holding OmniMesh configuration and state."""
 
-    # Source Scope Architecture (Selection vs Collection Mode)
-    lod_generation_source: EnumProperty(
-        name="Source Scope",
-        items=enums.LOD_GENERATION_SOURCE_ITEMS,
-        default="SELECTION",
-        description="Whether to generate LODs from active selection or an entire collection hierarchy",
-    )
-    source_collection_name: StringProperty(
-        name="Source Collection",
-        default="",
-        description="Name of the root LOD0 collection to process in Collection Mode",
-    )
     active_asset: EnumProperty(
         name="Asset Collection",
         items=get_asset_enum_items,
         default=0,
         description="Target root asset collection for LOD configuration and generation",
-        update=lambda self, context: callbacks.on_active_asset_updated(self, context),
+        update=callbacks.on_active_asset_updated,
     )
     ui_active_tab: EnumProperty(
         name="Workflow Tab",
@@ -231,6 +219,10 @@ class LODToolSettings(LODToolCleanupSettingsMixin, LODToolEngineSettingsMixin, P
         description="Preserve existing non-PBR shader nodes in material when importing texture sets",
         update=callbacks.on_import_preserve_updated,
     )
+    last_pbr_import_summary: StringProperty(
+        name="Last PBR Import Summary",
+        default="",
+    )
 
     # Billboard Impostor Generator Settings
     enable_impostor_lod: BoolProperty(
@@ -271,7 +263,6 @@ class LODToolSettings(LODToolCleanupSettingsMixin, LODToolEngineSettingsMixin, P
         name="Auto-Calculate Resolution",
         default=True,
         description="Automatically calculate a power-of-2 atlas resolution (256-4096 px) from the final LOD tier's screen size",
-        update=on_lod_preset_property_modified,
     )
     impostor_replace_last_lod: BoolProperty(
         name="Use as Final LOD Tier",
@@ -427,7 +418,6 @@ class LODToolSettings(LODToolCleanupSettingsMixin, LODToolEngineSettingsMixin, P
         name="Hierarchical HLOD (Quadtree)",
         default=True,
         description="Build recursive 2x2 / 2x2x2 quadtree or octree HLOD clusters across distant tiers",
-        update=on_lod_preset_property_modified,
     )
     hlod_start_tier: IntProperty(
         name="HLOD Start Tier",
@@ -441,7 +431,6 @@ class LODToolSettings(LODToolCleanupSettingsMixin, LODToolEngineSettingsMixin, P
         name="Terminal HLOD Voxel Wrap",
         default=False,
         description="Wrap the terminal HLOD tier in a watertight voxel shell to reduce overdraw and gaps",
-        update=on_lod_preset_property_modified,
     )
     hlod_proxy_voxel_size: FloatProperty(
         name="Voxel Shell Size (m)",
@@ -451,7 +440,6 @@ class LODToolSettings(LODToolCleanupSettingsMixin, LODToolEngineSettingsMixin, P
         precision=2,
         unit="LENGTH",
         description="Voxel size in meters used when building the terminal HLOD watertight shell wrap",
-        update=on_lod_preset_property_modified,
     )
     enable_scan_pre_remesh: BoolProperty(
         name="Pre-Process: Voxel Remesh", default=False, description="Voxel remesh cleanup for photogrammetry scans"
@@ -495,19 +483,6 @@ class LODToolSettings(LODToolCleanupSettingsMixin, LODToolEngineSettingsMixin, P
         name="Prune Micro-Weights (< 0.01)",
         default=True,
         description="Removes negligible bone influences to reduce GPU shader register bloat",
-    )
-    enable_leaf_bone_pruning: BoolProperty(
-        name="Screen-Space Leaf-Bone Pruning",
-        default=True,
-        description="Reassigns sub-pixel leaf bone weights to parent bones on distant LODs",
-    )
-    leaf_bone_lod_start: IntProperty(
-        name="Prune Bones From LOD", default=2, min=1, max=6, description="LOD tier from which bone pruning begins"
-    )
-    purge_distant_shape_keys: BoolProperty(
-        name="Purge Shape Keys on Distant LODs",
-        default=True,
-        description="Removes shape keys on lower LODs to prevent decimation tearing",
     )
 
     # PBR Texture Channel Packing & Animation Baking Settings
@@ -560,17 +535,6 @@ class LODToolSettings(LODToolCleanupSettingsMixin, LODToolEngineSettingsMixin, P
     is_simulator_active: BoolProperty(
         name="Live Distance Simulator", default=False, description="Real-time automatic LOD switching based on distance"
     )
-    simulator_mode: EnumProperty(
-        name="Simulator Mode",
-        items=enums.SIMULATOR_MODE_ITEMS,
-        default="LIVE_ORBIT",
-    )
-    virtual_preview_dist_m: FloatProperty(
-        name="Virtual Distance (m)", default=10.0, min=0.1, max=5000.0, precision=1, subtype="DISTANCE"
-    )
-    virtual_screen_size_pct: FloatProperty(
-        name="Virtual Screen Size (%)", default=100.0, min=0.01, max=100.0, precision=1, subtype="PERCENTAGE"
-    )
     simulator_camera_mode: EnumProperty(
         name="Camera Source",
         items=enums.SIMULATOR_CAMERA_MODE_ITEMS,
@@ -584,7 +548,7 @@ class LODToolSettings(LODToolCleanupSettingsMixin, LODToolEngineSettingsMixin, P
         max=5000.0,
         precision=2,
         description="Simulated camera distance in meters for manual LOD inspection and tier scrubbing",
-        update=lambda self, context: callbacks.on_virtual_distance_updated(self, context),
+        update=callbacks.on_virtual_distance_updated,
     )
     last_scrub_status: StringProperty(name="Scrub Status", default="")
 
@@ -594,10 +558,6 @@ class LODToolSettings(LODToolCleanupSettingsMixin, LODToolEngineSettingsMixin, P
     last_generated_reduction_pct: FloatProperty(name="Reduction %", default=0.0, precision=1)
     last_generated_tier_count: IntProperty(name="Tier Count", default=0)
 
-    is_preview_active: BoolProperty(name="Live Viewport Preview", default=False)
-    preview_screen_pct: FloatProperty(
-        name="Preview Screen %", default=100.0, min=0.01, max=100.0, subtype="PERCENTAGE", precision=1
-    )
     lod_preset: EnumProperty(
         name="LOD Preset",
         items=callbacks.get_lod_preset_items,
