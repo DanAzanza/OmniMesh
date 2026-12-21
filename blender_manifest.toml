@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "omnimesh"
-version = "0.9.1"
+version = "0.9.2"
 name = "OmniMesh"
 tagline = "3D mesh optimization, LODs, rigging & multi-engine export"
 maintainer = "Daniel Azanza Hartmann <https://github.com/DanAzanza>"
