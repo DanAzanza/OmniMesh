@@ -588,3 +588,36 @@ def test_audit_catches_ui_hasattr_and_getattr_ratchet_regressions(
     assert "UI hasattr references (2) exceed ratchet baseline (1)" in str(violations["hasattr_ratchet_in_ui"][0][2])
     assert len(violations["getattr_ratchet_in_ui"]) == 1
     assert "UI getattr references (2) exceed ratchet baseline (1)" in str(violations["getattr_ratchet_in_ui"][0][2])
+
+
+def test_audit_main_strict_exit_codes_and_cast_unwrap(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    import scripts.audit_architecture as audit_mod
+
+    clean_v: dict[str, list[tuple[object, ...]]] = {k: [] for k in audit_mod._VIOLATION_KEYS}
+    with patch.object(audit_mod, "scan_repository", return_value=clean_v):
+        assert audit_mod.main(["--strict"]) == 0
+
+    warn_v = {k: [] for k in audit_mod._VIOLATION_KEYS}
+    warn_v["file_length_over_750"].append(("core/big.py", 800))
+    with patch.object(audit_mod, "scan_repository", return_value=warn_v):
+        assert audit_mod.main([]) == 0
+        assert audit_mod.main(["--strict"]) == 1
+
+    crit_v = {k: [] for k in audit_mod._VIOLATION_KEYS}
+    crit_v["context_leak_in_core_exporters"].append(("core/leak.py", 1, "bpy.context"))
+    with patch.object(audit_mod, "scan_repository", return_value=crit_v):
+        assert audit_mod.main([]) == 1
+
+    ui_dir = tmp_path / "ui"
+    ui_dir.mkdir(parents=True)
+    (ui_dir / "legacy_cast.py").write_text(
+        "from typing import Any, cast\n"
+        "def run(bpy):\n"
+        "    cast(Any, bpy.ops).lod_tool.old_op()\n"
+        '    getattr(cast(Any, bpy.ops), "lod_tool")\n',
+        encoding="utf-8",
+    )
+    violations = scan_repository(tmp_path)
+    assert len(violations["legacy_lod_tool_operator_idname"]) == 2

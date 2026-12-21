@@ -1,5 +1,5 @@
-"""
-OmniMesh Central Local CI & Dependency Parity Verification Script.
+"""OmniMesh Central Local CI & Dependency Parity Verification Script.
+
 Validates clean dependency declarations against pyproject.toml, runs static type checkers,
 linters, formatters, and full dual-runtime test suite (Pytest + Headless Blender Coverage).
 """
@@ -9,48 +9,46 @@ from __future__ import annotations
 import argparse
 import glob
 import os
+from pathlib import Path
 import re
+import sqlite3
 import subprocess
 import sys
+import tomllib
 
-if sys.version_info >= (3, 11):
-    import tomllib
-else:
-    try:
-        import tomli as tomllib
-    except ModuleNotFoundError:  # pragma: no cover
-        tomllib = None  # type: ignore[assignment]
+_PEP508_NAME_RE = re.compile(r"^\s*([A-Za-z0-9_.-]+)")
+_REQUIRED_PACKAGES: tuple[str, ...] = ("numpy", "pillow", "pytest", "pytest-cov", "ruff", "pyright")
 
 
-def check_dependency_parity() -> bool:
-    """Verifies that all third-party imports are explicitly declared in pyproject.toml."""
-    pyproject_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "pyproject.toml")
-    if not os.path.exists(pyproject_path):
+def _normalize_dep_name(dep: str) -> str | None:
+    match = _PEP508_NAME_RE.match(dep)
+    if not match:
+        return None
+    return match.group(1).lower().replace("_", "-")
+
+
+def check_dependency_parity(repo_root: str | None = None) -> bool:
+    """Verifies that all required runtime and dev packages are declared in pyproject.toml."""
+    root = repo_root or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    pyproject_path = Path(root) / "pyproject.toml"
+    if not pyproject_path.is_file():
         print("[ERROR] [DepCheck] pyproject.toml not found!")
         return False
 
-    if tomllib is not None:
-        with open(pyproject_path, "rb") as f:
+    try:
+        with pyproject_path.open("rb") as f:
             data = tomllib.load(f)
-        project_deps = data.get("project", {}).get("dependencies", [])
-        dev_deps = data.get("project", {}).get("optional-dependencies", {}).get("dev", [])
-    else:
-        with open(pyproject_path, "r", encoding="utf-8") as f:
-            content = f.read()
-        project_deps = re.findall(r'"([^"]+)"', content)
-        dev_deps = []
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        print(f"[ERROR] [DepCheck] Failed reading pyproject.toml: {exc}")
+        return False
 
-    all_declared = set()
-    for dep in project_deps + dev_deps:
-        pkg_name = dep.split(">=")[0].split("==")[0].split("<")[0].split(";")[0].strip().lower()
-        all_declared.add(pkg_name)
+    project_deps = data.get("project", {}).get("dependencies", [])
+    dev_deps = data.get("project", {}).get("optional-dependencies", {}).get("dev", [])
+    all_declared = {
+        norm for dep in [*project_deps, *dev_deps] if isinstance(dep, str) and (norm := _normalize_dep_name(dep))
+    }
 
-    required_packages = ["numpy", "pillow", "pytest", "pytest-cov", "ruff", "pyright"]
-    missing = []
-    for pkg in required_packages:
-        if pkg not in all_declared:
-            missing.append(pkg)
-
+    missing = [pkg for pkg in _REQUIRED_PACKAGES if pkg not in all_declared]
     if missing:
         print(f"[ERROR] [DepCheck] Undeclared dependencies in pyproject.toml: {missing}")
         return False
@@ -60,8 +58,9 @@ def check_dependency_parity() -> bool:
 
 
 def run_command(cmd: list[str], desc: str, *, cwd: str | None = None) -> bool:
+    """Executes a subprocess check and reports deterministic pass/fail status."""
     print(f"\n[INFO] Verifying: {desc}...")
-    res = subprocess.run(cmd, text=True, cwd=cwd)
+    res = subprocess.run(cmd, text=True, cwd=cwd, check=False)
     if res.returncode != 0:
         print(f"[FAIL] {desc} exited with code {res.returncode}")
         return False
@@ -83,25 +82,29 @@ def merge_dual_runtime_coverage(repo_root: str) -> bool:
 
     try:
         from coverage.data import CoverageData
+        from coverage.exceptions import CoverageException
+    except ImportError as exc:
+        print(f"[ERROR] Failed to import coverage library: {exc}")
+        return False
 
+    try:
         primary = CoverageData(primary_cov)
         primary.read()
         secondary = CoverageData(blender_cov)
         secondary.read()
         primary.update(secondary)
         primary.write()
-
-        # Clean up intermediate in-blender artifact
-        try:
-            os.remove(blender_cov)
-        except OSError:
-            pass
-
-        print(f"[PASS] Merged in-Blender coverage into unified report database: {primary_cov}")
-        return True
-    except Exception as exc:
+    except (CoverageException, OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
         print(f"[ERROR] Failed to merge in-Blender coverage: {exc}")
         return False
+
+    try:
+        Path(blender_cov).unlink(missing_ok=True)
+    except OSError as exc:
+        print(f"[WARN] Could not remove intermediate coverage artifact {blender_cov}: {exc}")
+
+    print(f"[PASS] Merged in-Blender coverage into unified report database: {primary_cov}")
+    return True
 
 
 def _run_merge_coverage_gate(repo_root: str, *, fail_under: int = 81) -> int:
@@ -118,18 +121,82 @@ def _run_merge_coverage_gate(repo_root: str, *, fail_under: int = 81) -> int:
     return 0
 
 
+def _clean_coverage_artifacts(repo_root: str) -> None:
+    for cov_file in glob.glob(os.path.join(repo_root, ".coverage*")):
+        try:
+            Path(cov_file).unlink(missing_ok=True)
+        except OSError as exc:
+            print(f"[WARN] Could not remove stale coverage artifact {cov_file}: {exc}")
+
+
+def _run_static_and_host_gates(repo_root: str) -> bool:
+    if not check_dependency_parity(repo_root):
+        return False
+    checks: list[tuple[list[str], str]] = [
+        ([sys.executable, "-m", "ruff", "check", "."], "Ruff Linter"),
+        ([sys.executable, "-m", "ruff", "format", "--check", "."], "Ruff Formatter Check"),
+        ([sys.executable, "-m", "pyright", "."], "Pyright Static Type Checker"),
+    ]
+    audit_script = os.path.join(os.path.dirname(__file__), "audit_architecture.py")
+    if os.path.exists(audit_script):
+        checks.append(([sys.executable, audit_script, "--strict"], "Architecture & Invariant Compliance Audit"))
+    checks.append(
+        (
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                "--cov=core",
+                "--cov=exporters",
+                "--cov=ui",
+                "--cov-report=term-missing",
+                "-v",
+            ],
+            "Pytest Test Suite with Coverage",
+        )
+    )
+    return all(run_command(cmd, desc, cwd=repo_root) for cmd, desc in checks)
+
+
+def _resolve_blender_binary() -> str | None:
+    try:
+        try:
+            from run_blender_tests import find_blender_binary
+        except ImportError:
+            from scripts.run_blender_tests import find_blender_binary
+        return find_blender_binary()
+    except (ImportError, OSError) as exc:
+        print(f"[WARN] Could not probe Blender binary: {exc}")
+        return None
+
+
+def _run_blender_gate(repo_root: str, *, require_blender: bool, skip_blender: bool) -> tuple[bool, bool]:
+    """Returns (ok, blender_tested)."""
+    if skip_blender:
+        print("\n[SKIP] In-Blender integration tests skipped (--skip-blender).")
+        return True, False
+
+    blender_bin = _resolve_blender_binary()
+    if blender_bin:
+        blender_test_script = os.path.join(os.path.dirname(__file__), "run_blender_tests.py")
+        ok = run_command(
+            [sys.executable, blender_test_script, "--coverage"],
+            "In-Blender Integration Test Suite",
+            cwd=repo_root,
+        )
+        return ok, ok
+
+    if require_blender:
+        print("[FAIL] [BlenderGate] Blender binary required but not found!")
+        return False, False
+    print("\n[SKIP] Blender executable not detected. Skipping in-Blender integration tests.")
+    return True, False
+
+
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="OmniMesh CI & Pre-Commit Parity Gate")
-    parser.add_argument(
-        "--require-blender",
-        action="store_true",
-        help="Fail if the local Blender executable cannot be located.",
-    )
-    parser.add_argument(
-        "--skip-blender",
-        action="store_true",
-        help="Skip the in-Blender integration test suite.",
-    )
+    parser.add_argument("--require-blender", action="store_true", help="Fail if Blender cannot be located.")
+    parser.add_argument("--skip-blender", action="store_true", help="Skip the in-Blender integration test suite.")
     parser.add_argument(
         "--merge-coverage-only",
         action="store_true",
@@ -145,6 +212,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None, *, repo_root_override: str | None = None) -> int:
+    """Runs local CI parity checks or dual-runtime coverage merge gate."""
     args = _parse_args(argv)
     repo_root = repo_root_override or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -162,84 +230,19 @@ def main(argv: list[str] | None = None, *, repo_root_override: str | None = None
     print("=" * 60)
     print("OmniMesh Pre-Commit Quality & CI Parity Gate")
     print("=" * 60)
+    _clean_coverage_artifacts(repo_root)
 
-    # 1. Clean stale coverage artifacts (only for full runs, never before --merge-coverage-only)
-    for f in glob.glob(os.path.join(repo_root, ".coverage*")):
-        try:
-            os.remove(f)
-        except OSError:
-            pass
-
-    if not check_dependency_parity():
+    if not _run_static_and_host_gates(repo_root):
         return 1
 
-    if not run_command([sys.executable, "-m", "ruff", "check", "."], "Ruff Linter", cwd=repo_root):
+    blender_ok, blender_tested = _run_blender_gate(
+        repo_root, require_blender=args.require_blender, skip_blender=args.skip_blender
+    )
+    if not blender_ok:
         return 1
 
-    if not run_command([sys.executable, "-m", "ruff", "format", "--check", "."], "Ruff Formatter Check", cwd=repo_root):
+    if blender_tested and _run_merge_coverage_gate(repo_root, fail_under=args.fail_under) != 0:
         return 1
-
-    if not run_command([sys.executable, "-m", "pyright", "."], "Pyright Static Type Checker", cwd=repo_root):
-        return 1
-
-    audit_script = os.path.join(os.path.dirname(__file__), "audit_architecture.py")
-    if os.path.exists(audit_script):
-        if not run_command(
-            [sys.executable, audit_script, "--strict"],
-            "Architecture & Invariant Compliance Audit",
-            cwd=repo_root,
-        ):
-            return 1
-
-    pytest_cmd = [
-        sys.executable,
-        "-m",
-        "pytest",
-        "--cov=core",
-        "--cov=exporters",
-        "--cov=ui",
-        "--cov-report=term-missing",
-        "-v",
-    ]
-    if not run_command(pytest_cmd, "Pytest Test Suite with Coverage", cwd=repo_root):
-        return 1
-
-    # In-Blender integration test suite check
-    require_blender = args.require_blender
-    skip_blender = args.skip_blender
-
-    try:
-        try:
-            from run_blender_tests import find_blender_binary
-        except ImportError:
-            from scripts.run_blender_tests import find_blender_binary
-
-        blender_bin = find_blender_binary()
-    except Exception:
-        blender_bin = None
-
-    blender_tested = False
-    if skip_blender:
-        print("\n[SKIP] In-Blender integration tests skipped (--skip-blender).")
-    elif blender_bin:
-        blender_test_script = os.path.join(os.path.dirname(__file__), "run_blender_tests.py")
-        if not run_command(
-            [sys.executable, blender_test_script, "--coverage"],
-            "In-Blender Integration Test Suite",
-            cwd=repo_root,
-        ):
-            return 1
-        blender_tested = True
-    elif require_blender:
-        print("[FAIL] [BlenderGate] Blender binary required but not found!")
-        return 1
-    else:
-        print("\n[SKIP] Blender executable not detected. Skipping in-Blender integration tests.")
-
-    # 3. Dual-runtime coverage evaluation & ratcheting (fail-closed when Blender suite ran)
-    if blender_tested:
-        if _run_merge_coverage_gate(repo_root, fail_under=args.fail_under) != 0:
-            return 1
 
     print("\n" + "=" * 60)
     print("ALL GATES PASSED DETERMINISTICALLY! Ready for Commit & Push.")
