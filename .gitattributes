@@ -1,7 +1,27 @@
+# Auto-detect text files and perform LF normalization in Git index
 * text=auto
+
+# Explicitly declare source & configuration files as text (LF working tree)
 *.py text eol=lf
 *.md text eol=lf
 *.toml text eol=lf
 *.json text eol=lf
 *.yml text eol=lf
 *.yaml text eol=lf
+*.xml text eol=lf
+*.cfg text eol=lf
+*.flt text eol=lf
+*.cs text eol=lf
+*.hlsl text eol=lf
+*.ush text eol=lf
+*.usf text eol=lf
+
+# Binary assets
+*.blend binary
+*.fbx binary
+*.glb binary
+*.bin binary
+*.png binary
+*.jpg binary
+*.dds binary
+*.zip binary
