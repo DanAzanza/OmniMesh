@@ -220,23 +220,10 @@ def test_relink_images_end_to_end():
         shutil.rmtree(temp_dir, ignore_errors=True)
 
 
-def test_operator_relink_project_textures():
-    from ui.pbr_ops import LOD_OT_relink_project_textures
+def test_operator_relink_project_textures_removed():
+    import ui.pbr_ops as pbr_ops
 
-    op = LOD_OT_relink_project_textures()
-    op.report = MagicMock()
-
-    mock_bpy = MagicMock()
-    mock_bpy.data.images = []
-    mock_bpy.data.filepath = "C:/TestProject/Art/scene.blend"
-    mock_bpy.ops.omnimesh.import_pbr_set.return_value = {"FINISHED"}
-
-    context = MagicMock()
-    context.scene.lod_tool.pbr_import_directory = "C:/TestProject/Textures"
-
-    with patch("ui.pbr_ops.bpy", mock_bpy):
-        res = op.execute(context)
-        assert res == {"FINISHED"}
+    assert not hasattr(pbr_ops, "LOD_OT_relink_project_textures")
 
 
 def test_resolve_absolute_image_path_with_blend_data():

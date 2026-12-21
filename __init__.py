@@ -60,6 +60,7 @@ _SUBMODULE_NAMES: tuple[str, ...] = (
     "core.materials",
     "core.material_presets",
     "core.pbr_presets",
+    "core.pbr_map_templates",
     "core.pbr_importer",
     # 4. Core impostors
     "core.impostor_math",
@@ -151,6 +152,7 @@ _SUBMODULE_NAMES: tuple[str, ...] = (
     "ui.preset_ops",
     "ui.export_ops",
     "ui.engine_import_helpers",
+    "ui.engine_import_preset_ops",
     "ui.engine_import_ops",
     "ui.vehicle_spatial_ops",
     "ui.vehicle_ground_ops",

@@ -126,10 +126,10 @@ def test_fix_lod0_operators_poll_and_exec_mocked():
     assert op_mat.execute(None) == {"CANCELLED"}
 
     op_pbr = LOD_OT_import_pbr_set()
-    assert op_pbr.execute(None) == {"FINISHED"}
+    assert op_pbr.execute(None) == {"CANCELLED"}
 
     op_auto_pbr = LOD_OT_auto_match_pbr_folder()
-    assert op_auto_pbr.execute(None) == {"FINISHED"}
+    assert op_auto_pbr.execute(None) == {"CANCELLED"}
 
     op_col_gen = LOD_OT_generate_collision_hulls()
     assert op_col_gen.execute(None) == {"CANCELLED"}

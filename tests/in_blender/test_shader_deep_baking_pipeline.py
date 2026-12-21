@@ -163,7 +163,7 @@ class TestShaderDeepBakingPipeline(unittest.TestCase):
                     self.assertEqual(res_del_map, {"FINISHED"})
 
                 # 6. Duplicate Export Preset
-                res_dup = ops_lod.duplicate_export_preset(new_name=dup_name)
+                res_dup = ops_lod.duplicate_preset(preset_type="EXPORT", new_name=dup_name)
                 self.assertEqual(res_dup, {"FINISHED"})
                 dup_id = getattr(props, "pbr_export_preset", "")
                 self.assertNotEqual(new_id, dup_id)

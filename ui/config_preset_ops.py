@@ -12,68 +12,16 @@ from typing import TYPE_CHECKING, Any
 
 logger = logging.getLogger(__name__)
 
-if TYPE_CHECKING:
-    import bpy
-    from bpy.props import EnumProperty, StringProperty
-    from bpy.types import Operator
-    from mathutils import Euler, Vector
-else:
-    try:
-        import bpy
-        from bpy.props import EnumProperty, StringProperty
-        from bpy.types import Operator
-        from mathutils import Euler, Vector
-    except ImportError:
-        bpy = None
-        Operator = object
-        Euler = None
-        Vector = None
-
-        def EnumProperty(**kwargs: Any) -> Any:
-            return Any
-
-        def StringProperty(**kwargs: Any) -> Any:
-            return Any
-
-
-if not TYPE_CHECKING and Vector is None:
-
-    class Vector(tuple):  # type: ignore[no-redef]
-        def __new__(cls, coords):
-            return super().__new__(cls, (float(c) for c in coords))
-
-        @property
-        def x(self) -> float:
-            return self[0]
-
-        @property
-        def y(self) -> float:
-            return self[1]
-
-        @property
-        def z(self) -> float:
-            return self[2]
-
-        def __add__(self, other):
-            return Vector((self[0] + other[0], self[1] + other[1], self[2] + other[2]))
-
-        def __sub__(self, other):
-            return Vector((self[0] - other[0], self[1] - other[1], self[2] - other[2]))
-
-        def __mul__(self, scalar):
-            return Vector((self[0] * scalar, self[1] * scalar, self[2] * scalar))
-
-        def __rmul__(self, scalar):
-            return Vector((self[0] * scalar, self[1] * scalar, self[2] * scalar))
-
-
 try:
     from ..core.config_presets import DEFAULT_CONFIG_PRESET_ID, ConfigPresetManager
     from ..core.exceptions import OmniMeshError
     from ..core.preset_spawner import ConfigPresetSpawner
+    from .properties import PresetSyncGuard
+    from .rna_helpers import assign_enum_property, mock_prop, register_classes, unregister_classes
     from .utils import (
         get_asset_base_meshes,
         get_or_create_engine_import_collection,
+        resolve_blend_data,
         resolve_effective_asset_name,
         safe_report,
     )
@@ -81,12 +29,44 @@ except (ImportError, ValueError):
     from core.config_presets import DEFAULT_CONFIG_PRESET_ID, ConfigPresetManager
     from core.exceptions import OmniMeshError
     from core.preset_spawner import ConfigPresetSpawner
+    from ui.properties import PresetSyncGuard
+    from ui.rna_helpers import assign_enum_property, mock_prop, register_classes, unregister_classes
     from ui.utils import (
         get_asset_base_meshes,
         get_or_create_engine_import_collection,
+        resolve_blend_data,
         resolve_effective_asset_name,
         safe_report,
     )
+
+if TYPE_CHECKING:
+    import bpy
+    from bpy.props import EnumProperty, StringProperty
+    from bpy.types import Operator
+else:
+    try:
+        import bpy
+        from bpy.props import EnumProperty, StringProperty
+        from bpy.types import Operator
+    except ImportError:
+        bpy = None
+        Operator = object
+        EnumProperty = mock_prop
+        StringProperty = mock_prop
+
+
+def _resolve_cfg_props(context: Any) -> tuple[Any | None, Any | None]:
+    scene = getattr(context, "scene", None) if context else None
+    props = getattr(scene, "lod_tool", None) if scene is not None else None
+    cfg_props = getattr(props, "config_presets", None) if props is not None else None
+    return props, cfg_props
+
+
+def _assign_config_preset(cfg_props: Any, preset_id: str) -> None:
+    if cfg_props is None or not hasattr(cfg_props, "config_preset"):
+        return
+    with PresetSyncGuard():
+        assign_enum_property(bpy, cfg_props, "config_preset", preset_id, first_interval=0.005, logger_inst=logger)
 
 
 class OMNIMESH_OT_add_config_preset(Operator):
@@ -102,30 +82,25 @@ class OMNIMESH_OT_add_config_preset(Operator):
 
     @classmethod
     def poll(cls, context: Any) -> bool:
-        return bool(bpy and context)
+        return bool(bpy and context and getattr(context, "scene", None) is not None)
 
     def execute(self, context: Any) -> set[Any]:
         if not bpy or not context:
-            return {"FINISHED"}
-
-        scene = getattr(context, "scene", None)
-        props = getattr(scene, "lod_tool", None) if scene else None
-        cfg_props = getattr(props, "config_presets", None) if props else None
-
+            return {"CANCELLED"}
+        props, cfg_props = _resolve_cfg_props(context)
         asset_name = resolve_effective_asset_name(context, props)
         if not asset_name or asset_name in ("AUTO", "NONE"):
             asset_name = "Asset"
 
-        preset_id = (
-            getattr(cfg_props, "config_preset", DEFAULT_CONFIG_PRESET_ID) if cfg_props else DEFAULT_CONFIG_PRESET_ID
-        )
+        preset_id = (cfg_props.config_preset if cfg_props is not None else "") or DEFAULT_CONFIG_PRESET_ID
         preset_data = ConfigPresetManager.get_preset(preset_id)
         if not preset_data:
             safe_report(self, {"ERROR"}, f"Could not load config preset '{preset_id}'.")
             return {"CANCELLED"}
 
-        bdata = getattr(context, "blend_data", None) or (bpy.data if bpy and hasattr(bpy, "data") else None)
+        bdata = resolve_blend_data(context)
         if bdata is None:
+            safe_report(self, {"ERROR"}, "BlendData is not available for config preset spawning.")
             return {"CANCELLED"}
 
         try:
@@ -145,7 +120,7 @@ class OMNIMESH_OT_add_config_preset(Operator):
             return {"CANCELLED"}
 
         msg = f"Added {added_count} missing config object(s) from preset '{preset_data.get('name', preset_id)}'."
-        if cfg_props:
+        if cfg_props is not None:
             cfg_props.last_spawn_summary = msg
         safe_report(self, {"INFO"}, msg)
         return {"FINISHED"}
@@ -186,29 +161,23 @@ class OMNIMESH_OT_create_config_preset(Operator):
         return self.execute(context)
 
     def draw(self, context: Any) -> None:
-        if not bpy or not self.layout:
-            return
-        col = self.layout.column(align=True)
-        col.prop(self, "preset_name", text="Name")
-        col.separator()
-        col.prop(self, "template_type", text="Template")
+        if bpy and self.layout:
+            col = self.layout.column(align=True)
+            col.prop(self, "preset_name", text="Name")
+            col.separator()
+            col.prop(self, "template_type", text="Template")
 
     def execute(self, context: Any) -> set[Any]:
-        props = getattr(context.scene, "lod_tool", None) if context else None
-        cfg_props = getattr(props, "config_presets", None) if props else None
+        _, cfg_props = _resolve_cfg_props(context)
         try:
-            new_id = ConfigPresetManager.create_new_preset(
-                name=self.preset_name,
-                template_id=self.template_type,
-            )
-            if cfg_props and hasattr(cfg_props, "config_preset"):
-                cfg_props.config_preset = new_id
-            safe_report(self, {"INFO"}, f"Created config preset '{self.preset_name}'.")
-            return {"FINISHED"}
-        except Exception as exc:
+            new_id = ConfigPresetManager.create_new_preset(name=self.preset_name, template_id=self.template_type)
+            _assign_config_preset(cfg_props, new_id)
+        except (OmniMeshError, OSError, ValueError) as exc:
             logger.error("Failed creating config preset: %s", exc, exc_info=True)
             safe_report(self, {"ERROR"}, f"Could not create preset: {exc}")
             return {"CANCELLED"}
+        safe_report(self, {"INFO"}, f"Created config preset '{self.preset_name}'.")
+        return {"FINISHED"}
 
 
 class OMNIMESH_OT_rename_config_preset(Operator):
@@ -226,11 +195,8 @@ class OMNIMESH_OT_rename_config_preset(Operator):
     )
 
     def invoke(self, context: Any, event: Any) -> set[Any]:
-        props = getattr(context.scene, "lod_tool", None) if context else None
-        cfg_props = getattr(props, "config_presets", None) if props else None
-        curr_id = (
-            getattr(cfg_props, "config_preset", DEFAULT_CONFIG_PRESET_ID) if cfg_props else DEFAULT_CONFIG_PRESET_ID
-        )
+        _, cfg_props = _resolve_cfg_props(context)
+        curr_id = (cfg_props.config_preset if cfg_props is not None else "") or DEFAULT_CONFIG_PRESET_ID
         if ConfigPresetManager.is_builtin(curr_id):
             safe_report(self, {"ERROR"}, "Built-in factory presets cannot be renamed. Duplicate it first.")
             return {"CANCELLED"}
@@ -242,16 +208,12 @@ class OMNIMESH_OT_rename_config_preset(Operator):
         return self.execute(context)
 
     def draw(self, context: Any) -> None:
-        if not bpy or not self.layout:
-            return
-        self.layout.prop(self, "new_name", text="Name")
+        if bpy and self.layout:
+            self.layout.prop(self, "new_name", text="Name")
 
     def execute(self, context: Any) -> set[Any]:
-        props = getattr(context.scene, "lod_tool", None) if context else None
-        cfg_props = getattr(props, "config_presets", None) if props else None
-        old_id = (
-            getattr(cfg_props, "config_preset", DEFAULT_CONFIG_PRESET_ID) if cfg_props else DEFAULT_CONFIG_PRESET_ID
-        )
+        _, cfg_props = _resolve_cfg_props(context)
+        old_id = (cfg_props.config_preset if cfg_props is not None else "") or DEFAULT_CONFIG_PRESET_ID
         if ConfigPresetManager.is_builtin(old_id):
             safe_report(self, {"ERROR"}, "Cannot rename built-in factory presets.")
             return {"CANCELLED"}
@@ -261,14 +223,13 @@ class OMNIMESH_OT_rename_config_preset(Operator):
             return {"CANCELLED"}
         try:
             new_id = ConfigPresetManager.rename_custom_preset(old_id, clean_name)
-            if cfg_props and hasattr(cfg_props, "config_preset"):
-                cfg_props.config_preset = new_id
-            safe_report(self, {"INFO"}, f"Renamed config preset to '{clean_name}'.")
-            return {"FINISHED"}
-        except Exception as exc:
+            _assign_config_preset(cfg_props, new_id)
+        except (OmniMeshError, OSError, ValueError) as exc:
             logger.error("Failed renaming config preset '%s': %s", old_id, exc, exc_info=True)
             safe_report(self, {"ERROR"}, f"Rename failed: {exc}")
             return {"CANCELLED"}
+        safe_report(self, {"INFO"}, f"Renamed config preset to '{clean_name}'.")
+        return {"FINISHED"}
 
 
 class OMNIMESH_OT_duplicate_config_preset(Operator):
@@ -286,27 +247,24 @@ class OMNIMESH_OT_duplicate_config_preset(Operator):
     )
 
     def execute(self, context: Any) -> set[Any]:
-        props = getattr(context.scene, "lod_tool", None) if context else None
-        cfg_props = getattr(props, "config_presets", None) if props else None
-        curr_id = (
-            getattr(cfg_props, "config_preset", DEFAULT_CONFIG_PRESET_ID) if cfg_props else DEFAULT_CONFIG_PRESET_ID
-        )
-
-        new_id = ConfigPresetManager.duplicate_preset(curr_id, self.new_name)
-        if new_id and cfg_props:
-            cfg_props.config_preset = new_id
+        _, cfg_props = _resolve_cfg_props(context)
+        curr_id = (cfg_props.config_preset if cfg_props is not None else "") or DEFAULT_CONFIG_PRESET_ID
+        try:
+            new_id = ConfigPresetManager.duplicate_preset(curr_id, self.new_name)
+        except (OmniMeshError, OSError, ValueError) as exc:
+            logger.error("Failed duplicating config preset '%s': %s", curr_id, exc, exc_info=True)
+            safe_report(self, {"ERROR"}, f"Duplicate failed: {exc}")
+            return {"CANCELLED"}
+        if new_id and cfg_props is not None:
+            _assign_config_preset(cfg_props, new_id)
             safe_report(self, {"INFO"}, f"Created custom preset '{new_id}'.")
             return {"FINISHED"}
-
         safe_report(self, {"WARNING"}, "Failed duplicating config preset.")
         return {"CANCELLED"}
 
     def invoke(self, context: Any, event: Any) -> set[Any]:
-        props = getattr(context.scene, "lod_tool", None) if context else None
-        cfg_props = getattr(props, "config_presets", None) if props else None
-        curr_id = (
-            getattr(cfg_props, "config_preset", DEFAULT_CONFIG_PRESET_ID) if cfg_props else DEFAULT_CONFIG_PRESET_ID
-        )
+        _, cfg_props = _resolve_cfg_props(context)
+        curr_id = (cfg_props.config_preset if cfg_props is not None else "") or DEFAULT_CONFIG_PRESET_ID
         preset = ConfigPresetManager.get_preset(curr_id)
         self.new_name = f"{preset.get('name', curr_id)} (Copy)"
         wm = getattr(context, "window_manager", None)
@@ -315,9 +273,8 @@ class OMNIMESH_OT_duplicate_config_preset(Operator):
         return self.execute(context)
 
     def draw(self, context: Any) -> None:
-        if not bpy or not self.layout:
-            return
-        self.layout.prop(self, "new_name", text="Name")
+        if bpy and self.layout:
+            self.layout.prop(self, "new_name", text="Name")
 
 
 class OMNIMESH_OT_delete_config_preset(Operator):
@@ -330,9 +287,8 @@ class OMNIMESH_OT_delete_config_preset(Operator):
 
     @classmethod
     def poll(cls, context: Any) -> bool:
-        props = getattr(context.scene, "lod_tool", None) if context else None
-        cfg_props = getattr(props, "config_presets", None) if props else None
-        curr_id = getattr(cfg_props, "config_preset", "") if cfg_props else ""
+        _, cfg_props = _resolve_cfg_props(context)
+        curr_id = cfg_props.config_preset if cfg_props is not None else ""
         return bool(curr_id and not ConfigPresetManager.is_builtin(curr_id))
 
     def invoke(self, context: Any, event: Any) -> set[Any]:
@@ -342,19 +298,26 @@ class OMNIMESH_OT_delete_config_preset(Operator):
         return self.execute(context)
 
     def execute(self, context: Any) -> set[Any]:
-        props = getattr(context.scene, "lod_tool", None) if context else None
-        cfg_props = getattr(props, "config_presets", None) if props else None
-        curr_id = getattr(cfg_props, "config_preset", "") if cfg_props else ""
+        _, cfg_props = _resolve_cfg_props(context)
+        curr_id = cfg_props.config_preset if cfg_props is not None else ""
+        if not curr_id or ConfigPresetManager.is_builtin(curr_id):
+            safe_report(self, {"ERROR"}, "Cannot delete built-in factory presets.")
+            return {"CANCELLED"}
 
-        # Safe fallback reassignment before deletion (BLENDER_KNOWLEDGE.md §3)
-        if cfg_props:
-            cfg_props.config_preset = DEFAULT_CONFIG_PRESET_ID
-
-        ok = ConfigPresetManager.delete_preset(curr_id)
+        if cfg_props is not None:
+            _assign_config_preset(cfg_props, DEFAULT_CONFIG_PRESET_ID)
+        try:
+            ok = ConfigPresetManager.delete_preset(curr_id)
+        except (OmniMeshError, OSError, ValueError) as exc:
+            if cfg_props is not None:
+                _assign_config_preset(cfg_props, curr_id)
+            safe_report(self, {"ERROR"}, f"Delete failed: {exc}")
+            return {"CANCELLED"}
         if ok:
             safe_report(self, {"INFO"}, f"Deleted preset '{curr_id}'.")
             return {"FINISHED"}
-
+        if cfg_props is not None:
+            _assign_config_preset(cfg_props, curr_id)
         safe_report(self, {"WARNING"}, f"Could not delete preset '{curr_id}'.")
         return {"CANCELLED"}
 
@@ -368,13 +331,9 @@ CONFIG_PRESET_OPERATOR_CLASSES = (
 )
 
 
-def register():
-    from .rna_helpers import register_classes
-
+def register() -> None:
     register_classes(bpy, CONFIG_PRESET_OPERATOR_CLASSES, logger_inst=logger)
 
 
-def unregister():
-    from .rna_helpers import unregister_classes
-
+def unregister() -> None:
     unregister_classes(bpy, CONFIG_PRESET_OPERATOR_CLASSES, logger_inst=logger)

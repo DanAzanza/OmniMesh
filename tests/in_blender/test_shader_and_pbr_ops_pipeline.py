@@ -243,7 +243,7 @@ class TestShaderAndPBROpsPipeline(unittest.TestCase):
             res_bad_match = ops.auto_match_pbr_folder(directory="/non_existent/folder_xyz/")
             self.assertEqual(res_bad_match, {"CANCELLED"})
 
-            res_bad_relink = ops.relink_project_textures(directory="/non_existent/relink_dir/")
+            res_bad_relink = ops.import_pbr_set(directory="/non_existent/relink_dir/")
             self.assertEqual(res_bad_relink, {"CANCELLED"})
 
             # Positive test with temporary mock folder
@@ -256,7 +256,7 @@ class TestShaderAndPBROpsPipeline(unittest.TestCase):
                 res_match = ops.auto_match_pbr_folder(directory=temp_dir)
                 self.assertIn(res_match, ({"FINISHED"}, {"CANCELLED"}))
 
-                res_relink = ops.relink_project_textures(directory=temp_dir)
+                res_relink = ops.import_pbr_set(directory=temp_dir)
                 self.assertIn(res_relink, ({"FINISHED"}, {"CANCELLED"}))
 
 

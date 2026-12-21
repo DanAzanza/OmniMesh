@@ -281,10 +281,12 @@ def test_operator_import_pbr_set_error_toast_on_unresolved():
     from ui.pbr_ops import LOD_OT_import_pbr_set
 
     op = LOD_OT_import_pbr_set()
+    op.directory = ""
     op.report = MagicMock()
 
     mock_bpy = MagicMock()
     mock_bpy.data.filepath = "C:/Project/scene.blend"
+    mock_bpy.path.abspath.side_effect = lambda p: p
 
     # Material with missing texture
     node_missing = MockNode("Missing_Tex", "TEX_IMAGE", label="Roughness")
@@ -302,6 +304,7 @@ def test_operator_import_pbr_set_error_toast_on_unresolved():
 
     with (
         patch("ui.pbr_ops.bpy", mock_bpy),
+        patch("ui.utils.bpy", mock_bpy),
         patch("ui.pbr_ops.get_lod0_mesh_objects", return_value=[obj]),
         patch("os.path.isdir", return_value=True),
         patch.object(
@@ -330,10 +333,12 @@ def test_operator_import_pbr_set_reports_populated_slots_when_relinked_is_zero()
     from ui.pbr_ops import LOD_OT_import_pbr_set
 
     op = LOD_OT_import_pbr_set()
+    op.directory = ""
     op.report = MagicMock()
 
     mock_bpy = MagicMock()
     mock_bpy.data.filepath = "C:/Project/scene.blend"
+    mock_bpy.path.abspath.side_effect = lambda p: p
 
     mat = MockMaterial("MatID_1", MockNodeTree([]))
     obj = MagicMock()
@@ -349,6 +354,7 @@ def test_operator_import_pbr_set_reports_populated_slots_when_relinked_is_zero()
 
     with (
         patch("ui.pbr_ops.bpy", mock_bpy),
+        patch("ui.utils.bpy", mock_bpy),
         patch("ui.pbr_ops.get_lod0_mesh_objects", return_value=[obj]),
         patch("os.path.isdir", return_value=True),
         patch.object(
@@ -386,11 +392,12 @@ def test_operator_import_pbr_set_invoke_opens_fileselect():
 
     with (
         patch("ui.pbr_ops.bpy", mock_bpy),
+        patch("ui.utils.bpy", mock_bpy),
         patch("os.path.isdir", return_value=True),
     ):
         res = op.invoke(mock_ctx, MagicMock())
         assert res == {"RUNNING_MODAL"}
-        assert op.directory == "C:/Textures"
+        assert op.directory.replace("\\", "/") == "C:/Textures"
         mock_ctx.window_manager.fileselect_add.assert_called_once_with(op)
 
 

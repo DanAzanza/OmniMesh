@@ -343,7 +343,6 @@ def test_add_config_preset_non_destructive(monkeypatch: pytest.MonkeyPatch):
     mock_bpy.data.objects.remove.side_effect = _mock_remove
 
     monkeypatch.setattr("ui.config_preset_ops.bpy", mock_bpy)
-    monkeypatch.setattr("ui.config_preset_ops.Euler", None)
 
     op = OMNIMESH_OT_add_config_preset()
 

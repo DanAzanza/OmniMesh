@@ -315,35 +315,38 @@ def test_engine_import_project_and_preset_operators(tmp_path: Path) -> None:
         assert op_imp.execute(ctx) == {"FINISHED"}
 
         # Preset CRUD operators
-        op_c = OMNIMESH_OT_create_engine_import_preset()
-        op_c.preset_name = "Custom Aircraft"
-        op_c.report = MagicMock()
-        with patch.object(eng_ops_mod.EngineImportPresetManager, "create_new_preset", return_value="custom_ac"):
-            assert op_c.execute(ctx) == {"FINISHED"}
+        import ui.engine_import_preset_ops as eng_preset_mod
 
-        op_r = OMNIMESH_OT_rename_engine_import_preset()
-        op_r.new_name = "Renamed Aircraft"
-        op_r.report = MagicMock()
-        with (
-            patch.object(eng_ops_mod.EngineImportPresetManager, "is_builtin", return_value=False),
-            patch.object(eng_ops_mod.EngineImportPresetManager, "rename_custom_preset", return_value="ren_ac"),
-        ):
-            assert op_r.execute(ctx) == {"FINISHED"}
+        with patch.object(eng_preset_mod, "bpy", fake_bpy):
+            op_c = OMNIMESH_OT_create_engine_import_preset()
+            op_c.preset_name = "Custom Aircraft"
+            op_c.report = MagicMock()
+            with patch.object(eng_preset_mod.EngineImportPresetManager, "create_new_preset", return_value="custom_ac"):
+                assert op_c.execute(ctx) == {"FINISHED"}
 
-        op_d = OMNIMESH_OT_duplicate_engine_import_preset()
-        op_d.new_name = "Dup Aircraft"
-        op_d.report = MagicMock()
-        with patch.object(eng_ops_mod, "duplicate_engine_import_preset", return_value="dup_ac"):
-            assert op_d.execute(ctx) == {"FINISHED"}
+            op_r = OMNIMESH_OT_rename_engine_import_preset()
+            op_r.new_name = "Renamed Aircraft"
+            op_r.report = MagicMock()
+            with (
+                patch.object(eng_preset_mod.EngineImportPresetManager, "is_builtin", return_value=False),
+                patch.object(eng_preset_mod.EngineImportPresetManager, "rename_custom_preset", return_value="ren_ac"),
+            ):
+                assert op_r.execute(ctx) == {"FINISHED"}
 
-        op_del = OMNIMESH_OT_delete_engine_import_preset()
-        op_del.report = MagicMock()
-        with (
-            patch.object(eng_ops_mod.EngineImportPresetManager, "is_builtin", return_value=False),
-            patch.object(eng_ops_mod, "delete_engine_import_preset", return_value=True),
-        ):
-            assert OMNIMESH_OT_delete_engine_import_preset.poll(ctx) is True
-            assert op_del.execute(ctx) == {"FINISHED"}
+            op_d = OMNIMESH_OT_duplicate_engine_import_preset()
+            op_d.new_name = "Dup Aircraft"
+            op_d.report = MagicMock()
+            with patch.object(eng_preset_mod, "duplicate_engine_import_preset", return_value="dup_ac"):
+                assert op_d.execute(ctx) == {"FINISHED"}
+
+            op_del = OMNIMESH_OT_delete_engine_import_preset()
+            op_del.report = MagicMock()
+            with (
+                patch.object(eng_preset_mod.EngineImportPresetManager, "is_builtin", return_value=False),
+                patch.object(eng_preset_mod, "delete_engine_import_preset", return_value=True),
+            ):
+                assert OMNIMESH_OT_delete_engine_import_preset.poll(ctx) is True
+                assert op_del.execute(ctx) == {"FINISHED"}
 
 
 def test_engine_import_replaces_existing_geometry_on_reimport(tmp_path: Path) -> None:

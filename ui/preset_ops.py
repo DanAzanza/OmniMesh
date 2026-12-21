@@ -14,6 +14,7 @@ from .lod_preset_ops import (
     LOD_OT_delete_lod_preset,
     LOD_OT_remove_preset_tier,
     LOD_OT_rename_lod_preset,
+    LOD_OT_reset_lod_preset,
     LOD_OT_save_preset_tiers,
 )
 from .pbr_preset_ops import (
@@ -28,7 +29,6 @@ from .pbr_preset_ops import (
     LOD_OT_delete_export_preset_map,
     LOD_OT_delete_import_preset,
     LOD_OT_delete_preset_map,
-    LOD_OT_duplicate_export_preset,
     LOD_OT_duplicate_preset,
     LOD_OT_init_preset_maps,
     LOD_OT_move_export_preset_map,
@@ -58,7 +58,6 @@ __all__ = [
     "LOD_OT_create_export_preset",
     "LOD_OT_rename_export_preset",
     "LOD_OT_duplicate_preset",
-    "LOD_OT_duplicate_export_preset",
     "LOD_OT_save_import_preset",
     "LOD_OT_save_export_preset",
     "LOD_OT_delete_import_preset",
@@ -76,6 +75,7 @@ __all__ = [
     "LOD_OT_create_lod_preset",
     "LOD_OT_rename_lod_preset",
     "LOD_OT_delete_lod_preset",
+    "LOD_OT_reset_lod_preset",
     "LOD_OT_add_preset_tier",
     "LOD_OT_remove_preset_tier",
     "LOD_OT_save_preset_tiers",

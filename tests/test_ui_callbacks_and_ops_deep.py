@@ -461,8 +461,8 @@ def test_engine_import_helpers_deep(tmp_path) -> None:
     col_mock = MagicMock()
     col_mock.objects = FakeObjCollection()
 
+    ctx.blend_data = mock_bpy.data
     with (
-        patch.object(engine_import_helpers, "bpy", mock_bpy),
         patch.object(engine_import_helpers, "get_or_create_engine_import_collection", return_value=col_mock),
         patch.object(engine_import_helpers.MSFSCSTParser, "parse_file", side_effect=[parsed_fm, parsed_lights]),
         patch.object(engine_import_helpers.MSFSCSTParser, "parse_cameras_file", return_value=parsed_cams),

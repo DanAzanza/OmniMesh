@@ -17,8 +17,10 @@ else:
 
 try:
     from ..core.compat import count_mesh_triangles
+    from ..core.io_utils import resolve_blender_path
 except (ImportError, ValueError):
     from core.compat import count_mesh_triangles
+    from core.io_utils import resolve_blender_path
 
 _EXCLUDED_COLLECTION_SUFFIXES: tuple[str, ...] = (
     "_Config",
@@ -57,6 +59,28 @@ def resolve_blend_data(context: Any) -> Any | None:
     if bdata is not None:
         return bdata
     return bpy.data if bpy is not None else None
+
+
+def resolve_ui_path(
+    raw_path: str,
+    context: Any = None,
+    *,
+    fallback_raw_on_unsaved: bool = False,
+) -> str:
+    """Resolves a Blender relative (``//``) or absolute UI path without Windows UNC stalls."""
+    if not raw_path:
+        return ""
+    bdata = resolve_blend_data(context)
+    blend_fp = getattr(bdata, "filepath", None) if bdata is not None else None
+    blend_filepath = blend_fp if isinstance(blend_fp, str) and blend_fp else None
+    bpy_path = getattr(bpy, "path", None) if bpy is not None else None
+    abspath_fn = bpy_path.abspath if (bpy_path is not None and callable(getattr(bpy_path, "abspath", None))) else None
+    return resolve_blender_path(
+        raw_path,
+        blend_filepath,
+        abspath_fn=abspath_fn,
+        fallback_raw_on_unsaved=fallback_raw_on_unsaved,
+    )
 
 
 def invalidate_asset_cache() -> None:
