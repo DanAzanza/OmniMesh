@@ -154,6 +154,7 @@ _SUBMODULE_NAMES: tuple[str, ...] = (
     "ui.engine_import_helpers",
     "ui.engine_import_preset_ops",
     "ui.engine_import_ops",
+    "ui.vehicle_helpers",
     "ui.vehicle_spatial_ops",
     "ui.vehicle_ground_ops",
     "ui.vehicle_lighting_ops",

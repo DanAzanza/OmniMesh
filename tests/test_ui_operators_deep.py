@@ -457,6 +457,7 @@ def test_msfs_spatial_camera_attachment_and_lighting_ops() -> None:
     """Verify MSFS spatial mirror/snap, camera look-through/restore/align, and attachment spawn operators."""
     fake_bpy = MagicMock()
     ctx = MagicMock()
+    ctx.blend_data = fake_bpy.data
 
     # 1. Spatial marker mirroring (centerline guard + counterpart spawn)
     with patch.object(spat_ops_mod, "bpy", fake_bpy):

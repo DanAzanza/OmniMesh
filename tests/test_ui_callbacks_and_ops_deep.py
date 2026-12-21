@@ -559,7 +559,9 @@ def test_vehicle_ground_ops_deep(tmp_path) -> None:
     from ui import vehicle_ground_ops
 
     mock_bpy = MagicMock()
+    mock_bpy.data.objects.get.return_value = None
     ctx = MagicMock()
+    ctx.blend_data = mock_bpy.data
     props = ctx.scene.lod_tool
     props.msfs_scrape_margin_m = 0.05
     cfg_file = tmp_path / "flight_model.cfg"

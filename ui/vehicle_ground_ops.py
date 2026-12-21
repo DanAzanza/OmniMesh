@@ -13,23 +13,24 @@ from typing import TYPE_CHECKING, Any, Optional
 
 if TYPE_CHECKING:
     import bpy
-    from bpy.types import Collection, Object, Operator
+    from bpy.types import Object, Operator
     from mathutils import Vector
 else:
     try:
         import bpy
-        from bpy.types import Collection, Object, Operator
+        from bpy.types import Object, Operator
         from mathutils import Vector
     except ImportError:
         bpy = None
-        Collection = object
         Object = object
         Operator = object
         Vector = None
 
 try:
+    from ..core.exceptions import OmniMeshError
     from ..core.msfs.cst_parser import MSFSCSTParser
     from ..core.msfs.transforms import METERS_TO_FEET
+    from ..core.units import get_scene_unit_scale, vec_bu_to_meters, vec_meters_to_bu
     from ..core.vehicle_geometry import (
         collect_airframe_vertices,
         compute_static_cg_height_ft,
@@ -38,15 +39,25 @@ try:
         find_wheel_contact_z,
         format_class_2_scrape_tokens,
     )
+    from .rna_helpers import register_classes, unregister_classes
+    from .utils import resolve_blend_data, safe_report
+    from .vehicle_helpers import (
+        acquire_updated_depsgraph,
+        apply_object_parent,
+        find_scene_datum,
+        get_lod_tool_props,
+        resolve_cfg_filepath,
+    )
     from .vehicle_spatial_ops import (
         COLLECTION_NAME,
-        DATUM_POINT_ID,
         find_spatial_collection,
         get_or_create_spatial_collection,
     )
 except (ImportError, ValueError):
+    from core.exceptions import OmniMeshError
     from core.msfs.cst_parser import MSFSCSTParser
     from core.msfs.transforms import METERS_TO_FEET
+    from core.units import get_scene_unit_scale, vec_bu_to_meters, vec_meters_to_bu
     from core.vehicle_geometry import (
         collect_airframe_vertices,
         compute_static_cg_height_ft,
@@ -55,15 +66,98 @@ except (ImportError, ValueError):
         find_wheel_contact_z,
         format_class_2_scrape_tokens,
     )
-
-    from .vehicle_spatial_ops import (
+    from ui.rna_helpers import register_classes, unregister_classes
+    from ui.utils import resolve_blend_data, safe_report
+    from ui.vehicle_helpers import (
+        acquire_updated_depsgraph,
+        apply_object_parent,
+        find_scene_datum,
+        get_lod_tool_props,
+        resolve_cfg_filepath,
+    )
+    from ui.vehicle_spatial_ops import (
         COLLECTION_NAME,
-        DATUM_POINT_ID,
         find_spatial_collection,
         get_or_create_spatial_collection,
     )
 
 logger = logging.getLogger(__name__)
+
+
+def _safe_unit_scale(scene: Any) -> float:
+    scale = get_scene_unit_scale(scene)
+    return scale if scale > 0.0 else 1.0
+
+
+def _world_bu_to_datum_local(world_pos_bu: tuple[float, float, float], datum_empty: Any) -> tuple[float, float, float]:
+    """Converts a world-space BU point into datum_empty's local frame (supports rotation/scale)."""
+    if datum_empty is None:
+        return world_pos_bu
+    mw = datum_empty.matrix_world
+    if mw is None:
+        return world_pos_bu
+    if Vector is not None:
+        try:
+            local = mw.inverted() @ Vector(world_pos_bu)
+            return (float(local.x), float(local.y), float(local.z))
+        except (ValueError, TypeError, AttributeError):
+            pass
+    dpos = mw.translation
+    return (world_pos_bu[0] - dpos.x, world_pos_bu[1] - dpos.y, world_pos_bu[2] - dpos.z)
+
+
+def _next_contact_point_index(col: Any) -> int:
+    indices: list[int] = []
+    for obj in col.objects:
+        key = str(obj.get("msfs_key", ""))
+        if not key.startswith("point."):
+            continue
+        suffix = key.split(".", 1)[1]
+        if suffix.isdigit():
+            indices.append(int(suffix))
+    return max(indices) + 1 if indices else 0
+
+
+def _upsert_scrape_empty(
+    bdata: Any,
+    col: Any,
+    datum_empty: Any,
+    name_tag: str,
+    world_pos_m: tuple[float, float, float],
+    *,
+    unit_scale: float,
+    margin_ft: float,
+    next_idx: int,
+) -> int:
+    target_empty = next((obj for obj in col.objects if obj.get("msfs_name_tag") == name_tag), None)
+    world_pos_bu = vec_meters_to_bu(world_pos_m, unit_scale)
+    local_pos_bu = _world_bu_to_datum_local(world_pos_bu, datum_empty)
+
+    if target_empty is None:
+        point_key = f"point.{next_idx}"
+        next_idx += 1
+        target_empty = bdata.objects.new(f"MSFS_CONT_{name_tag}", None)
+        col.objects.link(target_empty)
+        if datum_empty is not None:
+            apply_object_parent(target_empty, datum_empty)
+    else:
+        point_key = str(target_empty.get("msfs_key"))
+
+    target_empty.location = local_pos_bu
+    target_empty.empty_display_type = "PLAIN_AXES"
+    target_empty.empty_display_size = 0.2 / unit_scale
+
+    lm_x, lm_y, lm_z = vec_bu_to_meters(local_pos_bu, unit_scale)
+    coords_ft = (lm_y * METERS_TO_FEET, lm_x * METERS_TO_FEET, lm_z * METERS_TO_FEET)
+    target_empty["msfs_id"] = f"CONTACT_POINTS:{point_key}"
+    target_empty["msfs_section"] = "CONTACT_POINTS"
+    target_empty["msfs_key"] = point_key
+    target_empty["msfs_type"] = "CONTACT_POINT"
+    target_empty["msfs_class"] = 2
+    target_empty["msfs_name_tag"] = name_tag
+    target_empty["msfs_raw_tokens"] = format_class_2_scrape_tokens(name_tag, coords_ft, margin_ft=margin_ft)
+    target_empty["msfs_name_tag_fmt"] = f"Name:{name_tag}#Properties:"
+    return next_idx
 
 
 class OMNIMESH_OT_generate_vehicle_scrape_points(Operator):
@@ -76,131 +170,109 @@ class OMNIMESH_OT_generate_vehicle_scrape_points(Operator):
 
     @classmethod
     def poll(cls, context: Any) -> bool:
-        if not bpy or not context:
-            return False
-        return True
+        return bool(bpy and context and getattr(context, "scene", None) is not None)
 
     def execute(self, context: Any) -> set[Any]:
         if not bpy or not context:
             return {"CANCELLED"}
+        bdata = resolve_blend_data(context)
+        if bdata is None:
+            safe_report(self, {"ERROR"}, "BlendData is not available for generating scrape points.")
+            return {"CANCELLED"}
+        props = get_lod_tool_props(context)
+        margin_ft = float(getattr(props, "msfs_scrape_margin_m", 0.0) if props else 0.0) * METERS_TO_FEET
 
-        props = getattr(context.scene, "lod_tool", None)
-        margin_m = getattr(props, "msfs_scrape_margin_m", 0.0) if props else 0.0
-        margin_ft = margin_m * METERS_TO_FEET
-
-        # 1. Determine candidate mesh objects from selection or scene LOD0 meshes
-        mesh_objs: list[Object] = [obj for obj in context.selected_objects if obj.type == "MESH"]
-
+        mesh_objs: list[Object] = [
+            obj for obj in (getattr(context, "selected_objects", None) or ()) if obj.type == "MESH"
+        ]
         if not mesh_objs:
-            # Fallback: scan all scene mesh objects
             mesh_objs = [obj for obj in context.scene.objects if obj.type == "MESH"]
-
         if not mesh_objs:
-            self.report({"WARNING"}, "No mesh objects found in scene to analyze.")
+            safe_report(self, {"WARNING"}, "No mesh objects found in scene to analyze.")
             return {"CANCELLED"}
 
-        # 2. Extract airframe vertices with semantic exclusion
-        depsgraph = context.evaluated_depsgraph_get()
-        verts = collect_airframe_vertices(mesh_objs, depsgraph=depsgraph, filter_non_structural=True)
-
-        if verts.shape[0] < 4:
-            self.report({"ERROR"}, "Insufficient airframe vertices found after filtering.")
+        unit_scale = _safe_unit_scale(context.scene)
+        depsgraph = acquire_updated_depsgraph(context)
+        verts_bu = collect_airframe_vertices(mesh_objs, depsgraph=depsgraph, filter_non_structural=True)
+        if verts_bu.shape[0] < 4:
+            safe_report(self, {"ERROR"}, "Insufficient airframe vertices found after filtering.")
             return {"CANCELLED"}
-
-        # 3. Detect extrema in world meters
         try:
-            extrema = detect_airframe_extrema(verts)
-        except Exception as exc:
-            self.report({"ERROR"}, f"Extrema detection failed: {exc}")
+            extrema = detect_airframe_extrema(verts_bu * unit_scale)
+        except (OmniMeshError, ValueError, RuntimeError) as exc:
+            safe_report(self, {"ERROR"}, f"Extrema detection failed: {exc}")
             return {"CANCELLED"}
 
-        # 4. Resolve Datum Empty in collection
         col = get_or_create_spatial_collection(context)
         if not col:
-            self.report({"ERROR"}, "Could not access spatial markers collection.")
+            safe_report(self, {"ERROR"}, "Could not access spatial markers collection.")
             return {"CANCELLED"}
-
-        datum_empty: Optional[Object] = None
-        for obj in col.objects:
-            if obj.get("msfs_id") == DATUM_POINT_ID:
-                datum_empty = obj
-                break
-
-        datum_world_m = datum_empty.matrix_world.translation if datum_empty else None
-
-        # 5. Determine next contiguous point.N index
-        existing_indices: list[int] = []
-        for obj in col.objects:
-            key = str(obj.get("msfs_key", ""))
-            if key.startswith("point."):
-                try:
-                    idx = int(key.split(".")[1])
-                    existing_indices.append(idx)
-                except (ValueError, IndexError):
-                    pass
-
-        next_idx = max(existing_indices) + 1 if existing_indices else 0
-
-        # 6. Create or update Empties for detected scrape features
-        created_count = 0
-        for name_tag, world_pos in extrema.items():
-            # Check if empty already exists with this name_tag
-            target_empty: Optional[Object] = None
-            for obj in col.objects:
-                if obj.get("msfs_name_tag") == name_tag:
-                    target_empty = obj
-                    break
-
-            # Local position relative to datum
-            if datum_world_m:
-                local_pos_m = (
-                    world_pos[0] - datum_world_m.x,
-                    world_pos[1] - datum_world_m.y,
-                    world_pos[2] - datum_world_m.z,
-                )
-            else:
-                local_pos_m = world_pos
-
-            point_key = str(target_empty.get("msfs_key")) if target_empty else f"point.{next_idx}"
-            if not target_empty:
-                next_idx += 1
-                empty_name = f"MSFS_CONT_{name_tag}"
-                target_empty = bpy.data.objects.new(empty_name, None)
-                col.objects.link(target_empty)
-                if datum_empty:
-                    target_empty.parent = datum_empty
-
-            if target_empty is None:
-                continue
-
-            target_empty.location = local_pos_m
-            target_empty.empty_display_type = "PLAIN_AXES"
-            target_empty.empty_display_size = 0.2
-
-            # Store Class 2 metadata and raw tokens
-            coords_ft = (
-                local_pos_m[1] * METERS_TO_FEET,
-                local_pos_m[0] * METERS_TO_FEET,
-                local_pos_m[2] * METERS_TO_FEET,
+        datum_empty = find_scene_datum(context, bdata, preferred_col=col)
+        next_idx = _next_contact_point_index(col)
+        for name_tag, world_pos_m in extrema.items():
+            next_idx = _upsert_scrape_empty(
+                bdata,
+                col,
+                datum_empty,
+                name_tag,
+                world_pos_m,
+                unit_scale=unit_scale,
+                margin_ft=margin_ft,
+                next_idx=next_idx,
             )
-            raw_tokens = format_class_2_scrape_tokens(name_tag, coords_ft, margin_ft=margin_ft)
-
-            target_empty["msfs_id"] = f"CONTACT_POINTS:{point_key}"
-            target_empty["msfs_section"] = "CONTACT_POINTS"
-            target_empty["msfs_key"] = point_key
-            target_empty["msfs_type"] = "CONTACT_POINT"
-            target_empty["msfs_class"] = 2
-            target_empty["msfs_name_tag"] = name_tag
-            target_empty["msfs_raw_tokens"] = raw_tokens
-            target_empty["msfs_name_tag_fmt"] = f"Name:{name_tag}#Properties:"
-
-            created_count += 1
-
-        if props:
-            props.msfs_spatial_status = f"Generated {created_count} scrape points"
-
-        self.report({"INFO"}, f"Generated {created_count} scrape points across {len(mesh_objs)} airframe objects.")
+        if props is not None:
+            props.msfs_spatial_status = f"Generated {len(extrema)} scrape points"
+        safe_report(self, {"INFO"}, f"Generated {len(extrema)} scrape points across {len(mesh_objs)} airframe objects.")
         return {"FINISHED"}
+
+
+def _snap_wheel_empty_to_nearest_tire(
+    empty: Any, all_meshes: list[Any], depsgraph: Any, unit_scale: float
+) -> float | None:
+    empty_world = empty.matrix_world.translation
+    best_mesh: Optional[Object] = None
+    min_dist_sq = float("inf")
+    for mesh_obj in all_meshes:
+        dist_sq = (mesh_obj.matrix_world.translation - empty_world).length_squared
+        if dist_sq < min_dist_sq:
+            min_dist_sq = dist_sq
+            best_mesh = mesh_obj
+    if best_mesh is None:
+        return None
+    verts = extract_world_vertices_numpy(best_mesh, depsgraph=depsgraph)
+    lowest_z_bu = find_wheel_contact_z(verts, (empty_world.x, empty_world.y), radius_m=0.6 / unit_scale)
+    if lowest_z_bu is None:
+        return None
+    if empty.parent is not None:
+        new_world = (empty_world.x, empty_world.y, lowest_z_bu)
+        empty.location = _world_bu_to_datum_local(new_world, empty.parent)
+    else:
+        empty.location.z = lowest_z_bu
+    return lowest_z_bu
+
+
+def _persist_static_cg_height(
+    op: Any,
+    cfg_path: str,
+    cg_height_ft: float,
+    props: Any,
+) -> None:
+    if not cfg_path or not os.path.isfile(cfg_path):
+        safe_report(op, {"INFO"}, f"Aligned wheels to ground. Calculated static_cg_height = {cg_height_ft:.2f} ft.")
+        return
+    try:
+        config = MSFSCSTParser.parse_file(cfg_path)
+        val_str = f"{cg_height_ft:.2f}"
+        backup_path = MSFSCSTParser.update_scalar_param(
+            config=config, section="CONTACT_POINTS", key="static_cg_height", value_str=val_str
+        )
+        backup_name = os.path.basename(str(backup_path))
+        if props is not None:
+            props.msfs_spatial_status = f"Updated static_cg_height = {val_str} ft (Backup: {backup_name})"
+        safe_report(op, {"INFO"}, f"Updated static_cg_height = {val_str} ft in {os.path.basename(cfg_path)}")
+    except (OmniMeshError, OSError, ValueError, RuntimeError) as exc:
+        logger.error("Failed updating static_cg_height in %s: %s", cfg_path, exc)
+        safe_report(op, {"WARNING"}, f"Ground aligned, but failed writing static_cg_height: {exc}")
 
 
 class OMNIMESH_OT_align_gear_ground_level(Operator):
@@ -213,108 +285,52 @@ class OMNIMESH_OT_align_gear_ground_level(Operator):
 
     @classmethod
     def poll(cls, context: Any) -> bool:
-        if not bpy or not context:
-            return False
-        return True
+        return bool(bpy and context and getattr(context, "scene", None) is not None)
 
     def execute(self, context: Any) -> set[Any]:
         if not bpy or not context:
             return {"CANCELLED"}
+        bdata = resolve_blend_data(context)
+        props = get_lod_tool_props(context)
+        cfg_path = resolve_cfg_filepath("", props.msfs_spatial_cfg_path if props else "", context)
+        gear_state = str(getattr(props, "msfs_gear_state", "STATIC_COMPRESSED") if props else "STATIC_COMPRESSED")
+        compression_m = float(getattr(props, "msfs_gear_compression_m", 0.12) if props else 0.12)
 
-        props = getattr(context.scene, "lod_tool", None)
-        cfg_path = props.msfs_spatial_cfg_path if props else ""
-        gear_state = getattr(props, "msfs_gear_state", "STATIC_COMPRESSED") if props else "STATIC_COMPRESSED"
-        compression_m = getattr(props, "msfs_gear_compression_m", 0.12) if props else 0.12
-
-        col = find_spatial_collection(context) or bpy.data.collections.get(COLLECTION_NAME)
+        col = find_spatial_collection(context) or (
+            bdata.collections.get(COLLECTION_NAME) if bdata is not None else None
+        )
         if not col:
-            self.report({"ERROR"}, "Spatial collection not found.")
+            safe_report(self, {"ERROR"}, "Spatial collection not found.")
             return {"CANCELLED"}
-
-        # 1. Identify Wheel (Class 1) contact points
-        wheel_empties: list[Object] = [
+        wheel_empties = [
             obj for obj in col.objects if obj.get("msfs_type") == "CONTACT_POINT" and obj.get("msfs_class") == 1
         ]
-
         if not wheel_empties:
-            self.report({"WARNING"}, "No Class 1 (Wheel) contact points found.")
+            safe_report(self, {"WARNING"}, "No Class 1 (Wheel) contact points found.")
             return {"CANCELLED"}
 
-        depsgraph = context.evaluated_depsgraph_get()
-
-        # 2. For each wheel empty, find nearest tire mesh and snap to lowest vertex
+        unit_scale = _safe_unit_scale(context.scene)
+        depsgraph = acquire_updated_depsgraph(context)
         all_meshes = [obj for obj in context.scene.objects if obj.type == "MESH"]
-        lowest_contact_z_world: list[float] = []
-
-        for empty in wheel_empties:
-            empty_world = empty.matrix_world.translation
-
-            # Find nearest mesh to this wheel empty
-            best_mesh: Optional[Object] = None
-            min_dist_sq = float("inf")
-
-            for mesh_obj in all_meshes:
-                mesh_pos = mesh_obj.matrix_world.translation
-                dist_sq = (mesh_pos - empty_world).length_squared
-                if dist_sq < min_dist_sq:
-                    min_dist_sq = dist_sq
-                    best_mesh = mesh_obj
-
-            if best_mesh:
-                verts = extract_world_vertices_numpy(best_mesh, depsgraph=depsgraph)
-                lowest_z = find_wheel_contact_z(verts, (empty_world.x, empty_world.y))
-                if lowest_z is not None:
-                    # Snap empty Z to contact patch
-                    if empty.parent:
-                        parent_inv = empty.parent.matrix_world.inverted()
-                        new_world = (empty_world.x, empty_world.y, lowest_z)
-                        empty.location = (
-                            parent_inv @ Vector(new_world) if Vector else (empty.location.x, empty.location.y, lowest_z)
-                        )
-                    else:
-                        empty.location.z = lowest_z
-
-                    lowest_contact_z_world.append(lowest_z)
-
-        # 3. Check for CG Empty to calculate static_cg_height
-        cg_empty: Optional[Object] = None
-        for obj in col.objects:
-            if obj.get("msfs_type") == "CG":
-                cg_empty = obj
-                break
-
-        if lowest_contact_z_world and cg_empty:
-            cg_world_z = cg_empty.matrix_world.translation.z
+        lowest_z_bu = [
+            z
+            for empty in wheel_empties
+            if (z := _snap_wheel_empty_to_nearest_tire(empty, all_meshes, depsgraph, unit_scale)) is not None
+        ]
+        cg_empty = next((obj for obj in col.objects if obj.get("msfs_type") == "CG"), None)
+        if lowest_z_bu and cg_empty is not None:
             cg_height_ft = compute_static_cg_height_ft(
-                lowest_contact_z_world, cg_world_z, gear_state, compression_m, METERS_TO_FEET
+                [z * unit_scale for z in lowest_z_bu],
+                float(cg_empty.matrix_world.translation.z) * unit_scale,
+                gear_state,
+                compression_m,
+                METERS_TO_FEET,
             )
-
-            if props:
+            if props is not None:
                 props.msfs_calculated_cg_height_ft = cg_height_ft
-
-            # Update static_cg_height in flight_model.cfg if file is set
-            if cfg_path and os.path.isfile(cfg_path):
-                try:
-                    config = MSFSCSTParser.parse_file(cfg_path)
-                    val_str = f"{cg_height_ft:.2f}"
-                    backup_path = MSFSCSTParser.update_scalar_param(
-                        config=config,
-                        section="CONTACT_POINTS",
-                        key="static_cg_height",
-                        value_str=val_str,
-                    )
-                    backup_name = os.path.basename(str(backup_path))
-                    if props:
-                        props.msfs_spatial_status = f"Updated static_cg_height = {val_str} ft (Backup: {backup_name})"
-                    self.report({"INFO"}, f"Updated static_cg_height = {val_str} ft in {os.path.basename(cfg_path)}")
-                except Exception as exc:
-                    logger.error("Failed updating static_cg_height in %s: %s", cfg_path, exc)
-                    self.report({"WARNING"}, f"Ground aligned, but failed writing static_cg_height: {exc}")
-            else:
-                self.report({"INFO"}, f"Aligned wheels to ground. Calculated static_cg_height = {cg_height_ft:.2f} ft.")
+            _persist_static_cg_height(self, cfg_path, cg_height_ft, props)
         else:
-            self.report({"INFO"}, f"Aligned {len(wheel_empties)} gear contact points to tire contact patch.")
-
+            safe_report(self, {"INFO"}, f"Aligned {len(wheel_empties)} gear contact points to tire contact patch.")
         return {"FINISHED"}
 
 
@@ -324,13 +340,9 @@ classes = (
 )
 
 
-def register():
-    from .rna_helpers import register_classes
-
+def register() -> None:
     register_classes(bpy, classes, logger_inst=logger)
 
 
-def unregister():
-    from .rna_helpers import unregister_classes
-
+def unregister() -> None:
     unregister_classes(bpy, classes, logger_inst=logger)

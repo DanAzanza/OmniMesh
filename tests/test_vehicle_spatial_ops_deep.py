@@ -236,6 +236,7 @@ def test_import_and_export_msfs_spatial_roundtrip(monkeypatch: Any, tmp_path: Pa
 
     # invoke copies scene path and triggers fileselect
     ctx = _make_context(cfg_path=str(cfg_file), asset_name="Aircraft")
+    ctx.blend_data = fake_bpy.data
     assert imp_op.invoke(ctx, None) == {"RUNNING_MODAL"}
     assert imp_op.filepath == str(cfg_file)
 
@@ -348,6 +349,7 @@ def test_snap_mirror_and_register(monkeypatch: Any) -> None:
     # Snap negative guards
     snap_op, _ = _bind_report(vsp.OMNIMESH_OT_snap_vehicle_point_to_vertex)
     ctx = _make_context()
+    ctx.blend_data = fake_bpy.data
     assert vsp.OMNIMESH_OT_snap_vehicle_point_to_vertex.poll(ctx) is False
     assert snap_op.execute(ctx) == {"CANCELLED"}
 

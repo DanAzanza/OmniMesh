@@ -202,6 +202,7 @@ def _make_context(mock_bpy: _MockBpy, props: _MockCamProps) -> Any:
 
     return SimpleNamespace(
         scene=_MockScene(),
+        blend_data=mock_bpy.data,
         active_object=None,
         screen=screen,
         evaluated_depsgraph_get=lambda: object(),
