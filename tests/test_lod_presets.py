@@ -12,6 +12,7 @@ from unittest.mock import patch
 import pytest
 
 
+from core.exceptions import OmniMeshError
 from core.lod_presets import (
     DEFAULT_LOD_PRESET_ID,
     LODPresetManager,
@@ -596,7 +597,7 @@ def test_lod_presets_symlink_confinement_tris_parsing_and_hijack_protection(
         assert "intra_link" not in loaded
         assert LODPresetManager.delete_custom_preset("intra_link") is False
         assert real_custom.exists()
-        with pytest.raises(ValueError, match="symlink"):
+        with pytest.raises(OmniMeshError, match="escapes"):
             LODPresetManager.save_custom_preset(
                 {
                     "name": "OverwriteLink",

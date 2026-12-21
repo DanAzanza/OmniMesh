@@ -226,18 +226,17 @@ def test_operator_relink_project_textures_removed():
     assert not hasattr(pbr_ops, "LOD_OT_relink_project_textures")
 
 
-def test_resolve_absolute_image_path_with_blend_data():
-
+def test_resolve_absolute_image_path_with_blend_data(tmp_path: Path):
     mock_bdata = MagicMock()
-
-    mock_bdata.filepath = "C:/TestProject/Art/scene.blend"
+    mock_bdata.filepath = str(tmp_path / "Art" / "scene.blend")
 
     resolved = ProjectTextureRelinker.resolve_absolute_image_path(
         "//Textures/diffuse.png",
         blend_data=mock_bdata,
     )
 
-    assert os.path.normpath(resolved) == os.path.normpath("C:/TestProject/Art/Textures/diffuse.png")
+    expected = tmp_path / "Art" / "Textures" / "diffuse.png"
+    assert os.path.normpath(resolved) == os.path.normpath(str(expected))
 
 
 def test_relinker_di_symlinks_depth_rollback_and_udim(tmp_path: Path):

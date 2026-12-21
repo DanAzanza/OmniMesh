@@ -448,11 +448,17 @@ def test_preview_material_real_png_ue5_green_flip_grid_norm_and_case_dedup(tmp_p
     assert imgs_by_name["n"].colorspace_settings.name == "Non-Color"
     assert imgs_by_name["o"].colorspace_settings.name == "Non-Color"
 
-    # Case-insensitive existing image dedup & ImportPipelineError -> ImpostorBakeError wrapping
-    existing = MagicMock(filepath=str(base_png).upper())
+    # Existing image dedup (case-insensitive on Windows, canonicalized on POSIX) & ImportPipelineError -> ImpostorBakeError wrapping
+    import os
+
+    if os.name == "nt":
+        existing_fp, query_fp = str(base_png).upper(), str(base_png).lower()
+    else:
+        existing_fp, query_fp = str(base_png.parent / "." / base_png.name), str(base_png)
+    existing = MagicMock(filepath=existing_fp)
     bdata.images.__iter__.side_effect = lambda: iter([existing])
     with patch.object(prev_mat, "reload_image_buffer") as mock_reload:
-        assert prev_mat.safe_load_image(str(base_png).lower(), blend_data=bdata) is existing
+        assert prev_mat.safe_load_image(query_fp, blend_data=bdata) is existing
         mock_reload.assert_called_once_with(existing)
 
         mock_reload.side_effect = ImportPipelineError("reload failed")
