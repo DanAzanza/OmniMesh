@@ -508,47 +508,6 @@ def _setup_ortho_bake_scene(
     bake_scene.render.image_settings.color_mode = "RGBA"
 
 
-def _render_ortho_tiles_with_camera(
-    bake_scene: bpy.types.Scene,
-    mesh_objs: list[bpy.types.Object],
-    face_specs: list[_OrthoFaceSpec],
-    base_name: str,
-    cam_distance: float,
-    max_span: float,
-    target_engine: str,
-    configure_cycles_fn: Callable[[bpy.types.Scene | None, bpy.types.Context | None], tuple[str, list[str]]],
-    set_view_transform_fn: Callable[[bpy.types.Scene, str], None],
-    render_still_fn: Callable[[bpy.types.Scene, bpy.types.Context | None], None],
-    context: bpy.types.Context | None,
-    blend_data: BlendData,
-    bdata_cams: bpy.types.BlendDataCameras,
-    bdata_objs: bpy.types.BlendDataObjects,
-    bdata_imgs: bpy.types.BlendDataImages,
-) -> dict[str, list[np.ndarray | None]]:
-    _setup_ortho_bake_scene(bake_scene, mesh_objs, configure_cycles_fn, context)
-    cam_obj, cam_data = _create_ortho_camera(bake_scene, base_name, cam_distance, bdata_cams, bdata_objs)
-    try:
-        return _render_ortho_pass_tiles(
-            bake_scene=bake_scene,
-            mesh_objs=mesh_objs,
-            face_specs=face_specs,
-            cam_obj=cam_obj,
-            cam_data=cam_data,
-            cam_distance=cam_distance,
-            max_span=max_span,
-            target_engine=target_engine,
-            bdata_imgs=bdata_imgs,
-            set_view_transform_fn=set_view_transform_fn,
-            render_still_fn=render_still_fn,
-            context=context,
-            blend_data=blend_data,
-        )
-    finally:
-        bake_scene.camera = None
-        remove_datablock_safe(bdata_objs, cam_obj, do_unlink=True, label="ortho camera obj")
-        remove_datablock_safe(bdata_cams, cam_data, do_unlink=True, label="ortho camera data")
-
-
 def bake_ortho_quads_atlas(
     *,
     mesh_objs: list[bpy.types.Object],
@@ -588,23 +547,30 @@ def bake_ortho_quads_atlas(
         if bdata_cams is None or bdata_objs is None or bdata_imgs is None:
             return {}
 
-        raw_tiles = _render_ortho_tiles_with_camera(
-            bake_scene,
-            mesh_objs,
-            face_specs,
-            base_name,
-            cam_distance,
-            max_span,
-            target_engine,
-            configure_cycles_fn,
-            set_view_transform_fn,
-            render_still_fn,
-            context,
-            blend_data,
-            bdata_cams,
-            bdata_objs,
-            bdata_imgs,
-        )
+        _setup_ortho_bake_scene(bake_scene, mesh_objs, configure_cycles_fn, context)
+        cam_obj, cam_data = _create_ortho_camera(bake_scene, base_name, cam_distance, bdata_cams, bdata_objs)
+
+        try:
+            raw_tiles = _render_ortho_pass_tiles(
+                bake_scene=bake_scene,
+                mesh_objs=mesh_objs,
+                face_specs=face_specs,
+                cam_obj=cam_obj,
+                cam_data=cam_data,
+                cam_distance=cam_distance,
+                max_span=max_span,
+                target_engine=target_engine,
+                bdata_imgs=bdata_imgs,
+                set_view_transform_fn=set_view_transform_fn,
+                render_still_fn=render_still_fn,
+                context=context,
+                blend_data=blend_data,
+            )
+        finally:
+            bake_scene.camera = None
+            remove_datablock_safe(bdata_objs, cam_obj, do_unlink=True, label="ortho camera obj")
+            remove_datablock_safe(bdata_cams, cam_data, do_unlink=True, label="ortho camera data")
+
         if all(tile is None for tile in raw_tiles.get("BaseColor", [])):
             raise ImpostorBakeError(f"Orthographic bake yielded 0 valid BaseColor tiles for '{base_name}'.")
 

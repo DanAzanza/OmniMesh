@@ -602,54 +602,6 @@ class ImpostorAtlasBaker:
         )
 
     @classmethod
-    def _bake_billboard_or_selected_impostor(
-        cls,
-        mesh_objs: list[bpy.types.Object],
-        target_impostor: bpy.types.Object,
-        base_name: str,
-        output_dir: str,
-        mode: str,
-        atlas_resolution: int,
-        target_engine: str,
-        dilation_iterations: int,
-        context: bpy.types.Context | None,
-        blend_data: BlendData,
-    ) -> dict[str, str]:
-        all_coords = cls._collect_mesh_coords(mesh_objs)
-        max_span = max((max(c[i] for c in all_coords) - min(c[i] for c in all_coords) for i in range(3)), default=4.0)
-        if cls._is_six_face_ortho_impostor(mode, target_impostor):
-            from .impostor_ortho_baker import bake_ortho_quads_atlas
-
-            return bake_ortho_quads_atlas(
-                mesh_objs=mesh_objs,
-                target_impostor=target_impostor,
-                base_name=base_name,
-                output_dir=output_dir,
-                res=max(256, int(atlas_resolution)),
-                max_span=max_span,
-                target_engine=target_engine,
-                dilation_iterations=dilation_iterations,
-                configure_cycles_fn=cls.configure_cycles_compute_device,
-                set_view_transform_fn=_set_bake_view_transform,
-                render_still_fn=lambda sc, ctx: _render_bake_scene(sc, ctx, animation=False),
-                context=context,
-                blend_data=blend_data,
-            )
-        return bake_selected_to_active_impostor(
-            mesh_objs=mesh_objs,
-            target_impostor=target_impostor,
-            base_name=base_name,
-            output_dir=output_dir,
-            atlas_resolution=atlas_resolution,
-            max_span=max_span,
-            configure_cycles_fn=cls.configure_cycles_compute_device,
-            set_render_engine_fn=_set_render_engine,
-            context=context,
-            blend_data=blend_data,
-            bpy_mod=bpy,
-        )
-
-    @classmethod
     def bake_impostor_textures(
         cls,
         mesh_objs: list[bpy.types.Object],
@@ -697,17 +649,40 @@ class ImpostorAtlasBaker:
             logger.warning("No target impostor object found for baking '%s'", base_name)
             return {}
 
-        return cls._bake_billboard_or_selected_impostor(
-            mesh_objs,
-            target_impostor,
-            base_name,
-            output_dir,
-            mode,
-            atlas_resolution,
-            target_engine,
-            dilation_iterations,
-            context,
-            blend_data,
+        all_coords = cls._collect_mesh_coords(mesh_objs)
+        max_span = max((max(c[i] for c in all_coords) - min(c[i] for c in all_coords) for i in range(3)), default=4.0)
+
+        if cls._is_six_face_ortho_impostor(mode, target_impostor):
+            from .impostor_ortho_baker import bake_ortho_quads_atlas
+
+            return bake_ortho_quads_atlas(
+                mesh_objs=mesh_objs,
+                target_impostor=target_impostor,
+                base_name=base_name,
+                output_dir=output_dir,
+                res=max(256, int(atlas_resolution)),
+                max_span=max_span,
+                target_engine=target_engine,
+                dilation_iterations=dilation_iterations,
+                configure_cycles_fn=cls.configure_cycles_compute_device,
+                set_view_transform_fn=_set_bake_view_transform,
+                render_still_fn=lambda sc, ctx: _render_bake_scene(sc, ctx, animation=False),
+                context=context,
+                blend_data=blend_data,
+            )
+
+        return bake_selected_to_active_impostor(
+            mesh_objs=mesh_objs,
+            target_impostor=target_impostor,
+            base_name=base_name,
+            output_dir=output_dir,
+            atlas_resolution=atlas_resolution,
+            max_span=max_span,
+            configure_cycles_fn=cls.configure_cycles_compute_device,
+            set_render_engine_fn=_set_render_engine,
+            context=context,
+            blend_data=blend_data,
+            bpy_mod=bpy,
         )
 
 
