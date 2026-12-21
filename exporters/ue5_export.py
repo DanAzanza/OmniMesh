@@ -484,60 +484,6 @@ class UE5Exporter(EngineExporterBase):
         return orig_matrices, orig_parent_inverses
 
     @classmethod
-    def _run_scoped_ue5_body(
-        cls,
-        context: bpy.types.Context,
-        bdata: BlendData | None,
-        bdata_objs: bpy.types.BlendDataObjects | None,
-        clean_name: str,
-        resolved_dir: str,
-        export_objects: list[bpy.types.Object],
-        collider_objects: list[bpy.types.Object],
-        armature_obj: bpy.types.Object | None,
-        is_chunked: bool,
-        orig_parents: dict[bpy.types.Object, bpy.types.Object | None],
-        orig_col_parents: dict[bpy.types.Object, bpy.types.Object | None],
-        orig_matrices: dict[bpy.types.Object, mathutils.Matrix],
-        orig_inverses: dict[bpy.types.Object, mathutils.Matrix],
-        prep_warnings: list[str],
-        cleanup_warnings: list[str],
-    ) -> str:
-        orig_col_names: dict[bpy.types.Object, str] = {}
-        tx_state = _UE5TxState()
-        try:
-            existing_names = _collect_existing_names(bdata_objs)
-            orig_col_names = safe_rename_objects(
-                [(c, f"UCX_{clean_name}_{i:02d}") for i, c in enumerate(collider_objects, start=1)],
-                existing_names=existing_names,
-            )
-            return cls._select_and_run_fbx(
-                context,
-                bdata,
-                clean_name,
-                resolved_dir,
-                export_objects,
-                collider_objects,
-                armature_obj,
-                is_chunked,
-                orig_matrices,
-                prep_warnings,
-                tx_state,
-            )
-        finally:
-            cls._restore_ue5_export_state(
-                bdata_objs,
-                orig_parents,
-                orig_col_parents,
-                orig_inverses,
-                orig_matrices,
-                tx_state.created_empty,
-                tx_state.reused_empty_state,
-                orig_col_names,
-                cleanup_warnings,
-                view_layer=context.view_layer,
-            )
-
-    @classmethod
     def _execute_export_transaction(
         cls,
         context: bpy.types.Context,
@@ -573,23 +519,40 @@ class UE5Exporter(EngineExporterBase):
                 ),
                 scoped_export_visibility(context, all_items, warnings=prep_warnings),
             ):
-                return cls._run_scoped_ue5_body(
-                    context,
-                    bdata,
-                    bdata_objs,
-                    clean_name,
-                    resolved_dir,
-                    export_objects,
-                    collider_objects,
-                    armature_obj,
-                    is_chunked,
-                    orig_parents,
-                    orig_col_parents,
-                    orig_matrices,
-                    orig_inverses,
-                    prep_warnings,
-                    cleanup_warnings,
-                )
+                orig_col_names: dict[bpy.types.Object, str] = {}
+                tx_state = _UE5TxState()
+                try:
+                    existing_names = _collect_existing_names(bdata_objs)
+                    orig_col_names = safe_rename_objects(
+                        [(c, f"UCX_{clean_name}_{i:02d}") for i, c in enumerate(collider_objects, start=1)],
+                        existing_names=existing_names,
+                    )
+                    return cls._select_and_run_fbx(
+                        context,
+                        bdata,
+                        clean_name,
+                        resolved_dir,
+                        export_objects,
+                        collider_objects,
+                        armature_obj,
+                        is_chunked,
+                        orig_matrices,
+                        prep_warnings,
+                        tx_state,
+                    )
+                finally:
+                    cls._restore_ue5_export_state(
+                        bdata_objs,
+                        orig_parents,
+                        orig_col_parents,
+                        orig_inverses,
+                        orig_matrices,
+                        tx_state.created_empty,
+                        tx_state.reused_empty_state,
+                        orig_col_names,
+                        cleanup_warnings,
+                        view_layer=context.view_layer,
+                    )
         finally:
             cleanup_warnings.extend(prep_warnings)
 
