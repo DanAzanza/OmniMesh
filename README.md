@@ -128,7 +128,7 @@ Measured with the built-in headless benchmark suite ([scripts/run_benchmarks.py]
 
 ### Tech Stack & Quality Assurance
 * **Core Stack**: Python 3.12+, Blender 5.2+ Python API (`bpy`, `bmesh`), glTF 2.0, FBX, XML, HLSL shader templates.
-* **Architecture & Automated Quality Gates**: Strict layer separation (`ui/` → `core/` / `exporters/`), AST architecture auditing (`scripts/audit_architecture.py`), **Pyright** static typing, **Ruff** lint/formatting, Blender extension manifest validation, **1,030+ host unit tests**, and **136 headless In-Blender E2E tests** across Blender 5.2 LTS & 5.3 with a unified dual-runtime coverage gate (`>= 81%`).
+* **Architecture & Automated Quality Gates**: Strict layer separation (`ui/` → `core/` / `exporters/`), AST architecture auditing (`scripts/audit_architecture.py`), **Pyright** static typing, **Ruff** lint/formatting, Blender extension manifest validation, host **Pytest** unit/boundary tests, and headless **In-Blender** E2E tests across Blender 5.2 LTS & 5.3 with a unified dual-runtime coverage gate (`>= 81%`).
 * **Documentation**: See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for layering diagrams, ADRs, and verification details, and [CHANGELOG.md](CHANGELOG.md) for release notes.
 
 ---

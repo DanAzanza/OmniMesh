@@ -77,7 +77,7 @@ OmniMesh validates correctness across multiple runtime layers in [`.github/workf
 | **Static & Architecture Gate** | Python 3.12 (Linux + Windows) | Dependency & manifest parity, Ruff lint/format, Pyright, AST architecture audit | `python scripts/verify_ci.py --skip-blender` |
 | **Host Unit & Boundary Suite** | `pytest` (Python 3.12) | Pure math, SSE metrics, CST/XML parsers, security/path confinement, error & negative boundaries | `python -m pytest` |
 | **Extension Validation** | Blender 5.2+ CLI | Official Blender extension manifest schema, tag allowlist, length & permission checks | `blender --command extension validate .` |
-| **Headless In-Blender E2E** | Blender 5.2.5 LTS & 5.3.0 | 136 end-to-end tests exercising real `bpy`/`bmesh`, LODs, normals, rigging, colliders, impostors, UI ops, and exports | `python scripts/run_blender_tests.py --coverage` |
+| **Headless In-Blender E2E** | Blender 5.2.5 LTS & 5.3.0 | End-to-end tests exercising real `bpy`/`bmesh`, LODs, normals, rigging, colliders, impostors, UI ops, and exports | `python scripts/run_blender_tests.py --coverage` |
 | **Unified Coverage Gate** | Dual-runtime merge | Combined host + headless Blender branch coverage (`>= 81%` required) | `python scripts/verify_ci.py --merge-coverage-only` |
 | **Live-Engine Verification** | Opt-in local SDKs (`RUN_LIVE_ENGINE_TESTS`) | Validates generated packages against UE5, Unity 6, and MSFS 2024 `fspackagetool` | `python scripts/test_engine_exports.py` |
 
