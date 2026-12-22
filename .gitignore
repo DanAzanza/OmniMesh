@@ -14,6 +14,7 @@ build/
 htmlcov/
 .tox/
 benchmark_results.json
+qa_artifacts/
 
 # Blender backup & temp files
 *.blend1
