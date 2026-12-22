@@ -76,7 +76,7 @@ relative_files = true
 [tool.coverage.report]
 show_missing = true
 skip_covered = false
-fail_under = 72
+# Unified dual-runtime floor (>= 81%) is enforced by scripts/verify_ci.py and CI coverage-gate.
 exclude_lines = [
     "pragma: no cover",
     "def __repr__",

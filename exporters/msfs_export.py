@@ -358,7 +358,7 @@ class MSFSExporter(EngineExporterBase):
         props = _get_msfs_props(_safe_scene(context))
         bdata_in = kwargs.get("blend_data")
         bdata = cast("BlendData | None", bdata_in) if bdata_in is not None else context.blend_data
-        payload = AssetMeshResolver.resolve_payload(context, clean_name, blend_data=bdata)
+        payload = AssetMeshResolver.resolve_payload(context, asset_name, blend_data=bdata)
         if not payload.lod_tiers:
             return False, f"No valid LOD objects found to export for '{clean_name}'."
 

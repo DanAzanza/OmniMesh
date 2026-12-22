@@ -200,64 +200,24 @@ def filter_test_suite(suite: unittest.TestSuite, pattern: str) -> unittest.TestS
 
 
 def _load_in_blender_suite() -> unittest.TestSuite:
-    """Import and assemble all in-Blender integration test suites."""
-    from tests.in_blender.test_cleanup_pipeline import TestCleanupPipeline
-    from tests.in_blender.test_collision_pipeline import TestCollisionPipeline
-    from tests.in_blender.test_decimator_pipeline import TestDecimatorPipeline
-    from tests.in_blender.test_export_pipeline import TestExportPipeline
-    from tests.in_blender.test_impostor_pipeline import TestImpostorPipeline
-    from tests.in_blender.test_live_mcp_pipeline import TestLiveMCPPipeline
-    from tests.in_blender.test_lod_generation_pipeline import TestLODGenerationPipeline
-    from tests.in_blender.test_material_pipeline import TestMaterialPipeline
-    from tests.in_blender.test_msfs_pipeline import TestMSFSPipeline
-    from tests.in_blender.test_normals_pipeline import TestNormalsPipeline
-    from tests.in_blender.test_pbr_pipeline import TestPBRPipeline
-    from tests.in_blender.test_pivot_pipeline import TestPivotPipeline
-    from tests.in_blender.test_rigging_pipeline import TestRiggingPipeline
-    from tests.in_blender.test_simulator_pipeline import TestSimulatorPipeline
-    from tests.in_blender.test_spatial_chunking_pipeline import TestSpatialChunkingPipeline
-    from tests.in_blender.test_ui_pipeline import TestUIPipeline
-    from tests.in_blender.test_msfs_cfg_roundtrip_pipeline import TestMSFSCFGRoundtripPipeline
-    from tests.in_blender.test_chunk_and_hlod_ops_pipeline import TestChunkAndHLODOpsPipeline
-    from tests.in_blender.test_shader_and_pbr_ops_pipeline import TestShaderAndPBROpsPipeline
-    from tests.in_blender.test_gltf_assembly_pipeline import TestGLTFAssemblyPipeline
-    from tests.in_blender.test_presets_and_batch_pipeline import TestPresetsAndBatchPipeline
-    from tests.in_blender.test_gltf_roundtrip_and_hierarchy_pipeline import TestGLTFRoundtripAndHierarchyPipeline
-    from tests.in_blender.test_shader_deep_baking_pipeline import TestShaderDeepBakingPipeline
-    from tests.in_blender.test_engine_export_and_simulator_pipeline import TestEngineExportAndSimulatorPipeline
-    from tests.in_blender.test_geometry_prep_and_cleanup_ops_pipeline import TestGeometryPrepAndCleanupOpsPipeline
-    from tests.in_blender.test_v1_e2e_contracts_pipeline import TestV1E2EContractsPipeline
-
-    suite = unittest.TestSuite()
+    """Auto-discover and assemble all in-Blender integration test suites deterministically."""
+    suite_dir = os.path.dirname(os.path.abspath(__file__))
     loader = unittest.TestLoader()
+    discovered = loader.discover(start_dir=suite_dir, pattern="test_*.py", top_level_dir=REPO_ROOT)
 
-    suite.addTests(loader.loadTestsFromTestCase(TestCleanupPipeline))
-    suite.addTests(loader.loadTestsFromTestCase(TestCollisionPipeline))
-    suite.addTests(loader.loadTestsFromTestCase(TestDecimatorPipeline))
-    suite.addTests(loader.loadTestsFromTestCase(TestExportPipeline))
-    suite.addTests(loader.loadTestsFromTestCase(TestImpostorPipeline))
-    suite.addTests(loader.loadTestsFromTestCase(TestLiveMCPPipeline))
-    suite.addTests(loader.loadTestsFromTestCase(TestLODGenerationPipeline))
-    suite.addTests(loader.loadTestsFromTestCase(TestMaterialPipeline))
-    suite.addTests(loader.loadTestsFromTestCase(TestMSFSPipeline))
-    suite.addTests(loader.loadTestsFromTestCase(TestNormalsPipeline))
-    suite.addTests(loader.loadTestsFromTestCase(TestPBRPipeline))
-    suite.addTests(loader.loadTestsFromTestCase(TestPivotPipeline))
-    suite.addTests(loader.loadTestsFromTestCase(TestRiggingPipeline))
-    suite.addTests(loader.loadTestsFromTestCase(TestSimulatorPipeline))
-    suite.addTests(loader.loadTestsFromTestCase(TestSpatialChunkingPipeline))
-    suite.addTests(loader.loadTestsFromTestCase(TestUIPipeline))
-    suite.addTests(loader.loadTestsFromTestCase(TestMSFSCFGRoundtripPipeline))
-    suite.addTests(loader.loadTestsFromTestCase(TestChunkAndHLODOpsPipeline))
-    suite.addTests(loader.loadTestsFromTestCase(TestShaderAndPBROpsPipeline))
-    suite.addTests(loader.loadTestsFromTestCase(TestGLTFAssemblyPipeline))
-    suite.addTests(loader.loadTestsFromTestCase(TestPresetsAndBatchPipeline))
-    suite.addTests(loader.loadTestsFromTestCase(TestGLTFRoundtripAndHierarchyPipeline))
-    suite.addTests(loader.loadTestsFromTestCase(TestShaderDeepBakingPipeline))
-    suite.addTests(loader.loadTestsFromTestCase(TestEngineExportAndSimulatorPipeline))
-    suite.addTests(loader.loadTestsFromTestCase(TestGeometryPrepAndCleanupOpsPipeline))
-    suite.addTests(loader.loadTestsFromTestCase(TestV1E2EContractsPipeline))
-    return suite
+    # Flatten and sort test cases by id() so execution order is deterministic across OSes
+    cases: list[unittest.TestCase] = []
+
+    def _collect(item: unittest.TestSuite | unittest.TestCase) -> None:
+        if isinstance(item, unittest.TestSuite):
+            for child in item:
+                _collect(child)
+        else:
+            cases.append(item)
+
+    _collect(discovered)
+    cases.sort(key=lambda tc: tc.id())
+    return unittest.TestSuite(cases)
 
 
 def run_all_in_blender_tests() -> dict[str, Any]:

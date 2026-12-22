@@ -447,15 +447,26 @@ class AssetMeshResolver:
         *,
         blend_data: BlendData | None = None,
     ) -> AssetExportPayload:
+        raw_name = asset_name.strip()
         clean_name = sanitize_filename(asset_name, fallback="SM_Asset")
         props = _get_lod_tool_props(context.scene if context is not None else None)
         effective_bdata = (
             blend_data if blend_data is not None else (context.blend_data if context is not None else None)
         )
         bdata_cols = effective_bdata.collections if effective_bdata is not None else None
-        root_col = (
-            (bdata_cols.get(clean_name) or bdata_cols.get(f"{clean_name}_LOD0")) if bdata_cols is not None else None
+        raw_root = (
+            (bdata_cols.get(raw_name) or bdata_cols.get(f"{raw_name}_LOD0"))
+            if (bdata_cols is not None and raw_name)
+            else None
         )
+        if raw_root is not None:
+            root_col = raw_root
+            lookup_name = raw_name
+        else:
+            root_col = (
+                (bdata_cols.get(clean_name) or bdata_cols.get(f"{clean_name}_LOD0")) if bdata_cols is not None else None
+            )
+            lookup_name = clean_name
         scene_objs = context.scene.objects if (context is not None and context.scene is not None) else None
 
         lod_tiers: dict[int, list[bpy.types.Object]] = {}
@@ -466,20 +477,22 @@ class AssetMeshResolver:
 
         if effective_bdata is not None and root_col is not None:
             max_tiers = len(props.lods) if (props is not None and len(props.lods) > 0) else 11
-            lod_tiers = cls._collect_lod_tiers(root_col, effective_bdata, clean_name, max_tiers, scene_objs)
-            impostor_object, imp_tier = cls._discover_impostor_object(root_col, effective_bdata, clean_name, scene_objs)
+            lod_tiers = cls._collect_lod_tiers(root_col, effective_bdata, lookup_name, max_tiers, scene_objs)
+            impostor_object, imp_tier = cls._discover_impostor_object(
+                root_col, effective_bdata, lookup_name, scene_objs
+            )
             if impostor_object is not None:
                 has_impostor_tier = True
                 target_idx = imp_tier if imp_tier is not None else (max(lod_tiers.keys()) + 1 if lod_tiers else 1)
                 lod_tiers[target_idx] = [impostor_object]
-            collider_objects = cls._discover_collider_objects(root_col, effective_bdata, clean_name, scene_objs)
-            attachment_nodes = cls._discover_attachment_nodes(root_col, effective_bdata, clean_name, scene_objs)
+            collider_objects = cls._discover_collider_objects(root_col, effective_bdata, lookup_name, scene_objs)
+            attachment_nodes = cls._discover_attachment_nodes(root_col, effective_bdata, lookup_name, scene_objs)
 
         if not lod_tiers and props is not None and len(props.lods) > 0:
             lod_tiers = cls._collect_props_lods_fallback(props, effective_bdata, scene_objs)
 
         armature_obj = cls._detect_armature(lod_tiers, scene_objs)
-        role, parent_asset = cls._resolve_asset_role_and_parent(root_col, effective_bdata, clean_name)
+        role, parent_asset = cls._resolve_asset_role_and_parent(root_col, effective_bdata, lookup_name)
 
         return AssetExportPayload(
             asset_name=clean_name,
