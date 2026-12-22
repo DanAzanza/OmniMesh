@@ -313,3 +313,19 @@ def test_ue5_enable_nanite_shown_only_for_ue5_in_export_ui() -> None:
     msfs_panel_props, msfs_popover_props = _collect_prop_names("MSFS_2024")
     assert "ue5_enable_nanite" not in msfs_panel_props
     assert "ue5_enable_nanite" not in msfs_popover_props
+
+
+def test_export_operator_poll_allows_empty_lods_for_ue5_nanite() -> None:
+    """LOD_OT_export_engine_package.poll allows empty LOD lists strictly for UE5 + Enable Nanite."""
+    props_ue5_nanite = SimpleNamespace(target_engine="UE5", ue5_enable_nanite=True, lods=[])
+    props_ue5_classic = SimpleNamespace(target_engine="UE5", ue5_enable_nanite=False, lods=[])
+    props_msfs = SimpleNamespace(target_engine="MSFS_2024", ue5_enable_nanite=True, lods=[])
+    ctx = SimpleNamespace()
+
+    with patch.object(export_ops, "bpy", MagicMock()):
+        with patch.object(export_ops, "resolve_lod_context", return_value=(props_ue5_nanite, None, None)):
+            assert export_ops.LOD_OT_export_engine_package.poll(ctx) is True
+        with patch.object(export_ops, "resolve_lod_context", return_value=(props_ue5_classic, None, None)):
+            assert export_ops.LOD_OT_export_engine_package.poll(ctx) is False
+        with patch.object(export_ops, "resolve_lod_context", return_value=(props_msfs, None, None)):
+            assert export_ops.LOD_OT_export_engine_package.poll(ctx) is False

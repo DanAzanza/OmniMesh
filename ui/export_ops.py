@@ -479,6 +479,21 @@ def _run_optional_export_hooks(context: Any, props: Any) -> None:
             logger.warning("Auto animation baking failed during export: %s", exc)
 
 
+def _is_ue5_nanite_enabled(props: Any) -> bool:
+    try:
+        raw_nanite = props.ue5_enable_nanite
+        return isinstance(raw_nanite, (bool, int)) and bool(raw_nanite)
+    except AttributeError:
+        return False
+
+
+def _is_ue5_target(props: Any) -> bool:
+    try:
+        return props.target_engine == "UE5"
+    except AttributeError:
+        return False
+
+
 class LOD_OT_export_engine_package(Operator):
     bl_idname = "omnimesh.export_engine_package"
     bl_label = "1-Click Export Asset"
@@ -490,7 +505,9 @@ class LOD_OT_export_engine_package(Operator):
         if not bpy or not context:
             return False
         props, _, _ = resolve_lod_context(context)
-        return bool(props and len(props.lods) > 0)
+        if not props:
+            return False
+        return len(props.lods) > 0 or (_is_ue5_target(props) and _is_ue5_nanite_enabled(props))
 
     def execute(self, context: Any) -> set[Any]:
         if not bpy or not context:
@@ -528,12 +545,6 @@ class LOD_OT_export_engine_package(Operator):
                 else asset_name.split("_Interior")[0]
             )
 
-        try:
-            raw_nanite = props.ue5_enable_nanite
-            enable_nanite = isinstance(raw_nanite, (bool, int)) and bool(raw_nanite)
-        except AttributeError:
-            enable_nanite = False
-
         success, message = ExporterManager.export_asset(
             context,
             target,
@@ -542,7 +553,7 @@ class LOD_OT_export_engine_package(Operator):
             blend_data=bdata,
             full_package=full_pkg,
             package_name=pkg_base,
-            enable_nanite=enable_nanite,
+            enable_nanite=_is_ue5_nanite_enabled(props),
         )
         if success:
             safe_report(self, {"INFO"}, f"[LOD Export] {message}")
