@@ -31,7 +31,7 @@
 * **Mandatory Negative & Boundary Testing**: Every new feature or hardened boundary must test failure modes—not just happy paths—covering authorization/validation rejections, isolation/idempotency boundaries, boundary transitions, and malformed/empty/malicious inputs.
 * **No Mock-Induced Production Smells ("Test the Real Thing")**: Never contort production code with defensive reflective/dynamic attribute fallbacks solely to appease incomplete mocks; mocks must satisfy production contracts. Isolate pure domain logic from host frameworks, and test host bindings against real headless runtimes where available.
 * **Fast Intermediate Verification Gate**: Run targeted tests and type checks on modified files during iteration (skip suites for pure docs/static configs). Defer full-repo linting, formatting, and end-to-end suites to the Pre-Commit Gate.
-* **Autonomous Local Commits & Batched Milestone Push Gate**: Create small, atomic local commits autonomously once Section 7 passes and the working tree is clean. Never push (`git push`) automatically; propose a batched push upon milestone completion and await explicit user authorization.
+* **Autonomous Local Commits & Batched Auto-Push Gate**: Create small, atomic local commits autonomously once Section 7 passes and the working tree is clean. After completing a task, check unpushed local commits (`git rev-list --count @{u}..HEAD`): automatically run a fast-forward `git push` (never `--force`) when **>= 5** unpushed commits have accumulated and Section 7 passed on `HEAD`; otherwise keep commits local unless the user explicitly asks to push. Always require explicit user authorization before pushing release tags, history rewrites, or `.github/workflows/` changes.
 
 ---
 
