@@ -60,9 +60,9 @@ graph LR
 * **Live Testing Tools**: Inspect LOD transitions in real time using the 10 Hz **Live Simulator** (with live distance and active LOD readout) or a **Side-by-Side** viewport comparison.
 
 ### 4. 📦 Export (1-Click Engine Packages)
-* **Microsoft Flight Simulator 2024**: Multi-model glTF 2.0 export, SDK-compliant `ModelInfo` XML with `<LOD minSize="...">`, and lossless `.cfg` sync.
+* **Microsoft Flight Simulator 2024**: Multi-model glTF 2.0 export with automatic core material extension patching (`Invisible`, `Decal`, `Windshield/Glass`, `Day/Night Emissive`), SDK-compliant `ModelInfo` XML with `<LOD minSize="...">`, and lossless `.cfg` sync.
 * **Unity 6 LTS**: FBX meshes with URP Metallic / HDRP MaskMap textures and octahedral impostor HLSL shaders.
-* **Unreal Engine 5**: Skinned (`SK_`) and static (`SM_`) FBX meshes, `UCX_` collision hulls, packed ORM textures, material setup guides, and an auto-generated UE5 Python import script (`{AssetName}_ue5_import.py`).
+* **Unreal Engine 5 (Nanite & Classic Pipelines)**: Static **Enable Nanite** export (`LOD0` + `UCX_` FBX + `build_nanite=True` Python import script) as well as full-chain skinned (`SK_`) and static (`SM_`) FBX packages for VR/XR, Mobile, simulation targets, and translucent/masked assets—all with `UCX_` collision hulls, packed ORM textures, material setup guides, and `{AssetName}_ue5_import.py`.
 
 ---
 
@@ -114,6 +114,13 @@ You never have to manually select objects in the 3D Viewport before running an o
 * **Game-Engine-Safe Rigging**: Automatically clamps vertex bone weights to **4** (Unity / glTF / Mobile) or **8** (Unreal Engine 5), normalizes weights, falls back safely to parent bones to prevent GPU NaN artifacts, prunes sub-pixel leaf bones (fingers, accessories) in distant LODs, and converts bone-parented props cleanly into skinned rest-pose space.
 * **Seamless Spatial Chunking & HLOD**: Splits massive meshes using 2.5D grids or adaptive density clusters while pinning cut-boundary vertices so adjacent chunks decimate without cracks or light leaks, and merges distant clusters into HLODs.
 * **Billboard & Octahedral Impostors**: Bakes multi-view 8-way and octahedral impostor atlases with tangent-space normal maps (OpenGL/DirectX) and edge pixel dilation to prevent dark mipmap fringes.
+
+### Architectural Positioning & Design Decisions
+
+* **Material Reduction Instead of Atlas Baking (LOD Cross-Fade Rationale)**: On deep LODs, OmniMesh consolidates low-area materials onto existing dominant `LOD0` materials (`MaterialOptimizer` / `area_crit`, typically down to ~2–3 shared materials) rather than baking new per-LOD texture atlases. During dithered LOD cross-fades, both `LOD_i` and `LOD_{i+1}` render simultaneously: a newly baked LOD atlas would *increase* draw calls, state changes, and VRAM during transitions, whereas reusing the `LOD0` material pool adds zero extra VRAM and avoids cross-fade draw-call spikes.
+* **UE5 Nanite Workflow (Static Assets)**: OmniMesh automates mesh cleanup, unit normalization, `UCX_` collision hull generation, ORM texture packing, and 1-click **Enable Nanite** export (`LOD0` + `UCX_` FBX without an `LODGroup` wrapper, paired with `build_nanite=True` and `import_mesh_lods=False` in the generated Python import script).
+* **UE5 Classic / Non-Nanite Workflow**: Full SSE LOD chains, Octahedral Impostors, and **Spatial Chunking** specifically serve **VR/XR, Mobile, simulation targets, translucent/masked, and rigged/skeletal assets**. Standard flatscreen UE5 scenes rely on Nanite and UE5's Mesh-Terrain rather than manual spatial chunking.
+* **MSFS 2024 Special Materials Scope & v2.0 Roadmap**: OmniMesh patches core MSFS 2024 glTF 2.0 material extensions (`Invisible`, `Decal`, `Windshield/Glass`, `Day/Night Emissive`) post-export, prioritizing explicit presets/tags and falling back to name heuristics when untagged (explicit `STANDARD` blocks name-heuristic overrides). Specialized multi-layer SDK shader graphs (rain/wiper masks, parallax interiors, detail maps) remain outside v1.0 scope. Headless batch-folder processing is intentionally deferred to **v2.0**.
 
 ### Performance Benchmarks (Blender 5.2 LTS, Windows x64)
 
