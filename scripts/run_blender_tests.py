@@ -160,6 +160,18 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Enable in-Blender coverage tracing (.coverage.in_blender).",
     )
+    parser.add_argument(
+        "-k",
+        "--filter",
+        type=str,
+        default="",
+        help="Case-insensitive substring filter matching in-Blender test module, class, or method names.",
+    )
+    parser.add_argument(
+        "--skip-smoke",
+        action="store_true",
+        help="Skip extension ZIP installation smoke test (enabled automatically when --filter is set without --coverage).",
+    )
     args = parser.parse_args(argv)
 
     blender_bin = find_blender_binary()
@@ -177,11 +189,25 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: Runner script not found at {runner_script}", file=sys.stderr)
         return 1
 
+    test_filter = args.filter.strip()
+    skip_smoke = bool(args.skip_smoke or (bool(test_filter) and not args.coverage))
+
     env = os.environ.copy()
-    target_zip = ensure_extension_zip(repo_root)
-    if target_zip:
-        env["OMNIMESH_EXTENSION_ZIP"] = target_zip
-        print(f"Using Extension ZIP: {target_zip}")
+    if not skip_smoke:
+        target_zip = ensure_extension_zip(repo_root)
+        if target_zip:
+            env["OMNIMESH_EXTENSION_ZIP"] = target_zip
+            print(f"Using Extension ZIP: {target_zip}")
+
+    if test_filter:
+        env["OMNIMESH_BLENDER_TEST_FILTER"] = test_filter
+    else:
+        env.pop("OMNIMESH_BLENDER_TEST_FILTER", None)
+
+    if skip_smoke:
+        env["OMNIMESH_SKIP_EXTENSION_SMOKE"] = "1"
+    else:
+        env.pop("OMNIMESH_SKIP_EXTENSION_SMOKE", None)
 
     try:
         env["OMNIMESH_HOST_SITE_PACKAGES"] = os.pathsep.join(site.getsitepackages())

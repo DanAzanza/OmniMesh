@@ -180,6 +180,84 @@ def run_extension_installation_smoke_test() -> None:
             sys.path[:] = previous_path
 
 
+def filter_test_suite(suite: unittest.TestSuite, pattern: str) -> unittest.TestSuite:
+    """Flatten nested test suites and keep test cases whose id() matches pattern case-insensitively."""
+    needle = pattern.strip().lower()
+    if not needle:
+        return suite
+
+    filtered = unittest.TestSuite()
+
+    def _collect(item: unittest.TestSuite | unittest.TestCase) -> None:
+        if isinstance(item, unittest.TestSuite):
+            for child in item:
+                _collect(child)
+        elif needle in item.id().lower():
+            filtered.addTest(item)
+
+    _collect(suite)
+    return filtered
+
+
+def _load_in_blender_suite() -> unittest.TestSuite:
+    """Import and assemble all in-Blender integration test suites."""
+    from tests.in_blender.test_cleanup_pipeline import TestCleanupPipeline
+    from tests.in_blender.test_collision_pipeline import TestCollisionPipeline
+    from tests.in_blender.test_decimator_pipeline import TestDecimatorPipeline
+    from tests.in_blender.test_export_pipeline import TestExportPipeline
+    from tests.in_blender.test_impostor_pipeline import TestImpostorPipeline
+    from tests.in_blender.test_live_mcp_pipeline import TestLiveMCPPipeline
+    from tests.in_blender.test_lod_generation_pipeline import TestLODGenerationPipeline
+    from tests.in_blender.test_material_pipeline import TestMaterialPipeline
+    from tests.in_blender.test_msfs_pipeline import TestMSFSPipeline
+    from tests.in_blender.test_normals_pipeline import TestNormalsPipeline
+    from tests.in_blender.test_pbr_pipeline import TestPBRPipeline
+    from tests.in_blender.test_pivot_pipeline import TestPivotPipeline
+    from tests.in_blender.test_rigging_pipeline import TestRiggingPipeline
+    from tests.in_blender.test_simulator_pipeline import TestSimulatorPipeline
+    from tests.in_blender.test_spatial_chunking_pipeline import TestSpatialChunkingPipeline
+    from tests.in_blender.test_ui_pipeline import TestUIPipeline
+    from tests.in_blender.test_msfs_cfg_roundtrip_pipeline import TestMSFSCFGRoundtripPipeline
+    from tests.in_blender.test_chunk_and_hlod_ops_pipeline import TestChunkAndHLODOpsPipeline
+    from tests.in_blender.test_shader_and_pbr_ops_pipeline import TestShaderAndPBROpsPipeline
+    from tests.in_blender.test_gltf_assembly_pipeline import TestGLTFAssemblyPipeline
+    from tests.in_blender.test_presets_and_batch_pipeline import TestPresetsAndBatchPipeline
+    from tests.in_blender.test_gltf_roundtrip_and_hierarchy_pipeline import TestGLTFRoundtripAndHierarchyPipeline
+    from tests.in_blender.test_shader_deep_baking_pipeline import TestShaderDeepBakingPipeline
+    from tests.in_blender.test_engine_export_and_simulator_pipeline import TestEngineExportAndSimulatorPipeline
+    from tests.in_blender.test_geometry_prep_and_cleanup_ops_pipeline import TestGeometryPrepAndCleanupOpsPipeline
+
+    suite = unittest.TestSuite()
+    loader = unittest.TestLoader()
+
+    suite.addTests(loader.loadTestsFromTestCase(TestCleanupPipeline))
+    suite.addTests(loader.loadTestsFromTestCase(TestCollisionPipeline))
+    suite.addTests(loader.loadTestsFromTestCase(TestDecimatorPipeline))
+    suite.addTests(loader.loadTestsFromTestCase(TestExportPipeline))
+    suite.addTests(loader.loadTestsFromTestCase(TestImpostorPipeline))
+    suite.addTests(loader.loadTestsFromTestCase(TestLiveMCPPipeline))
+    suite.addTests(loader.loadTestsFromTestCase(TestLODGenerationPipeline))
+    suite.addTests(loader.loadTestsFromTestCase(TestMaterialPipeline))
+    suite.addTests(loader.loadTestsFromTestCase(TestMSFSPipeline))
+    suite.addTests(loader.loadTestsFromTestCase(TestNormalsPipeline))
+    suite.addTests(loader.loadTestsFromTestCase(TestPBRPipeline))
+    suite.addTests(loader.loadTestsFromTestCase(TestPivotPipeline))
+    suite.addTests(loader.loadTestsFromTestCase(TestRiggingPipeline))
+    suite.addTests(loader.loadTestsFromTestCase(TestSimulatorPipeline))
+    suite.addTests(loader.loadTestsFromTestCase(TestSpatialChunkingPipeline))
+    suite.addTests(loader.loadTestsFromTestCase(TestUIPipeline))
+    suite.addTests(loader.loadTestsFromTestCase(TestMSFSCFGRoundtripPipeline))
+    suite.addTests(loader.loadTestsFromTestCase(TestChunkAndHLODOpsPipeline))
+    suite.addTests(loader.loadTestsFromTestCase(TestShaderAndPBROpsPipeline))
+    suite.addTests(loader.loadTestsFromTestCase(TestGLTFAssemblyPipeline))
+    suite.addTests(loader.loadTestsFromTestCase(TestPresetsAndBatchPipeline))
+    suite.addTests(loader.loadTestsFromTestCase(TestGLTFRoundtripAndHierarchyPipeline))
+    suite.addTests(loader.loadTestsFromTestCase(TestShaderDeepBakingPipeline))
+    suite.addTests(loader.loadTestsFromTestCase(TestEngineExportAndSimulatorPipeline))
+    suite.addTests(loader.loadTestsFromTestCase(TestGeometryPrepAndCleanupOpsPipeline))
+    return suite
+
+
 def run_all_in_blender_tests() -> dict[str, Any]:
     """Execute all in-blender integration test suites.
 
@@ -187,63 +265,36 @@ def run_all_in_blender_tests() -> dict[str, Any]:
     Returns a JSON-serializable dictionary of test results.
     """
     try:
-        run_extension_installation_smoke_test()
+        skip_smoke = os.environ.get("OMNIMESH_SKIP_EXTENSION_SMOKE") == "1"
+        if skip_smoke:
+            logger.info("Extension installation smoke test skipped for targeted run.")
+            print("[SKIP] Extension installation smoke test skipped for targeted run.")
+        else:
+            run_extension_installation_smoke_test()
         bootstrap_addon()
 
-        from tests.in_blender.test_cleanup_pipeline import TestCleanupPipeline
-        from tests.in_blender.test_collision_pipeline import TestCollisionPipeline
-        from tests.in_blender.test_decimator_pipeline import TestDecimatorPipeline
-        from tests.in_blender.test_export_pipeline import TestExportPipeline
-        from tests.in_blender.test_impostor_pipeline import TestImpostorPipeline
-        from tests.in_blender.test_live_mcp_pipeline import TestLiveMCPPipeline
-        from tests.in_blender.test_lod_generation_pipeline import TestLODGenerationPipeline
-        from tests.in_blender.test_material_pipeline import TestMaterialPipeline
-        from tests.in_blender.test_msfs_pipeline import TestMSFSPipeline
-        from tests.in_blender.test_normals_pipeline import TestNormalsPipeline
-        from tests.in_blender.test_pbr_pipeline import TestPBRPipeline
-        from tests.in_blender.test_pivot_pipeline import TestPivotPipeline
-        from tests.in_blender.test_rigging_pipeline import TestRiggingPipeline
-        from tests.in_blender.test_simulator_pipeline import TestSimulatorPipeline
-        from tests.in_blender.test_spatial_chunking_pipeline import TestSpatialChunkingPipeline
-        from tests.in_blender.test_ui_pipeline import TestUIPipeline
-        from tests.in_blender.test_msfs_cfg_roundtrip_pipeline import TestMSFSCFGRoundtripPipeline
-        from tests.in_blender.test_chunk_and_hlod_ops_pipeline import TestChunkAndHLODOpsPipeline
-        from tests.in_blender.test_shader_and_pbr_ops_pipeline import TestShaderAndPBROpsPipeline
-        from tests.in_blender.test_gltf_assembly_pipeline import TestGLTFAssemblyPipeline
-        from tests.in_blender.test_presets_and_batch_pipeline import TestPresetsAndBatchPipeline
-        from tests.in_blender.test_gltf_roundtrip_and_hierarchy_pipeline import TestGLTFRoundtripAndHierarchyPipeline
-        from tests.in_blender.test_shader_deep_baking_pipeline import TestShaderDeepBakingPipeline
-        from tests.in_blender.test_engine_export_and_simulator_pipeline import TestEngineExportAndSimulatorPipeline
-        from tests.in_blender.test_geometry_prep_and_cleanup_ops_pipeline import TestGeometryPrepAndCleanupOpsPipeline
+        suite = _load_in_blender_suite()
 
-        suite = unittest.TestSuite()
-        loader = unittest.TestLoader()
-
-        suite.addTests(loader.loadTestsFromTestCase(TestCleanupPipeline))
-        suite.addTests(loader.loadTestsFromTestCase(TestCollisionPipeline))
-        suite.addTests(loader.loadTestsFromTestCase(TestDecimatorPipeline))
-        suite.addTests(loader.loadTestsFromTestCase(TestExportPipeline))
-        suite.addTests(loader.loadTestsFromTestCase(TestImpostorPipeline))
-        suite.addTests(loader.loadTestsFromTestCase(TestLiveMCPPipeline))
-        suite.addTests(loader.loadTestsFromTestCase(TestLODGenerationPipeline))
-        suite.addTests(loader.loadTestsFromTestCase(TestMaterialPipeline))
-        suite.addTests(loader.loadTestsFromTestCase(TestMSFSPipeline))
-        suite.addTests(loader.loadTestsFromTestCase(TestNormalsPipeline))
-        suite.addTests(loader.loadTestsFromTestCase(TestPBRPipeline))
-        suite.addTests(loader.loadTestsFromTestCase(TestPivotPipeline))
-        suite.addTests(loader.loadTestsFromTestCase(TestRiggingPipeline))
-        suite.addTests(loader.loadTestsFromTestCase(TestSimulatorPipeline))
-        suite.addTests(loader.loadTestsFromTestCase(TestSpatialChunkingPipeline))
-        suite.addTests(loader.loadTestsFromTestCase(TestUIPipeline))
-        suite.addTests(loader.loadTestsFromTestCase(TestMSFSCFGRoundtripPipeline))
-        suite.addTests(loader.loadTestsFromTestCase(TestChunkAndHLODOpsPipeline))
-        suite.addTests(loader.loadTestsFromTestCase(TestShaderAndPBROpsPipeline))
-        suite.addTests(loader.loadTestsFromTestCase(TestGLTFAssemblyPipeline))
-        suite.addTests(loader.loadTestsFromTestCase(TestPresetsAndBatchPipeline))
-        suite.addTests(loader.loadTestsFromTestCase(TestGLTFRoundtripAndHierarchyPipeline))
-        suite.addTests(loader.loadTestsFromTestCase(TestShaderDeepBakingPipeline))
-        suite.addTests(loader.loadTestsFromTestCase(TestEngineExportAndSimulatorPipeline))
-        suite.addTests(loader.loadTestsFromTestCase(TestGeometryPrepAndCleanupOpsPipeline))
+        test_filter = os.environ.get("OMNIMESH_BLENDER_TEST_FILTER", "").strip()
+        if test_filter:
+            suite = filter_test_suite(suite, test_filter)
+            if suite.countTestCases() == 0:
+                error_msg = (
+                    f"No in-Blender tests matched filter '{test_filter}'. "
+                    "Check the module, class, or method substring and retry."
+                )
+                print(f"[ERROR] {error_msg}", file=sys.stderr)
+                return {
+                    "success": False,
+                    "tests_run": 0,
+                    "failures_count": 0,
+                    "errors_count": 1,
+                    "skipped_count": 0,
+                    "duration_sec": 0.0,
+                    "failures": [],
+                    "errors": [{"test": "filter_test_suite", "error": error_msg}],
+                }
+            print(f"[INFO] Running {suite.countTestCases()} filtered in-Blender test(s) matching '{test_filter}'.")
 
         stream = io.StringIO()
         runner = unittest.TextTestRunner(stream=stream, verbosity=2)

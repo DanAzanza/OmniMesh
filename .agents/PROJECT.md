@@ -46,15 +46,24 @@
 ## 0. Repository Gates & Workflow Contracts
 
 ### 0.1 Central Pre-Commit Verification Gate
-The central verification script required by `AGENTS.md` Section 7:
+The central verification script required by `AGENTS.md` Section 7 supports a two-tier local CI workflow:
+
+* **Tier 1 — Fast Local Commit Gate**:
+  * Run `python scripts/verify_ci.py --skip-blender` (dependency parity, manifest check, Ruff lint & format, Pyright, `audit_architecture.py --strict`, and full host `pytest`).
+  * Whenever a commit modifies Blender runtime behavior (`bmesh`, modifiers, `depsgraph`, operators, scene-graph, or exporters), also run the relevant targeted in-Blender test(s) via `python scripts/run_blender_tests.py --filter <module_or_test_name>` (auto-skips the extension ZIP smoke test when `--coverage` is not set).
+* **Tier 2 — Pre-Push & GitHub Actions Full Gate**:
+  * Before every `git push` (manually or automatically via `python scripts/install_git_hooks.py`), run `python scripts/verify_ci.py --require-blender` (full static gates + host tests + Blender extension validation + full in-Blender suite + unified `>= 81%` coverage merge).
+  * GitHub Actions (`.github/workflows/ci.yml`) always executes the full dual-runtime verification matrix unconditionally.
+
 ```bash
-python scripts/verify_ci.py
+python scripts/verify_ci.py --skip-blender                              # Tier 1 (fast commit gate)
+python scripts/run_blender_tests.py --filter <module_or_test_name>      # Tier 1 (targeted Blender test)
+python scripts/verify_ci.py --require-blender                           # Tier 2 (full pre-push gate)
 ```
-*(Deterministically runs dependency validation, Ruff linter & formatter check, Pyright static type checker, static architectural invariant audit via `scripts/audit_architecture.py`, and the full dual-runtime test suite).*
 
 * **Dual-Runtime Test Architecture & Coverage Ratchets**:
   1. *Host Unit Tests (`tests/`)*: Fast pytest suite against `fake-bpy-module` stubs (`tests/conftest.py` provides canonical `MockVector`, `MockQuaternion`, `MockMeshObject`, and `MockAction` test doubles). Host coverage threshold is enforced via `[tool.coverage.report] fail_under` in `pyproject.toml`.
-  2. *In-Blender Integration Tests (`tests/in_blender/`)*: Headless integration tests running inside a live Blender C-runtime via `scripts/run_blender_tests.py`. Note: `run_blender_tests.py` (`ensure_extension_zip`) only auto-builds `dist/omnimesh-v*.zip` when the archive is missing; always run `python scripts/build_extension.py` after editing `core/`, `exporters/`, `ui/`, `presets/`, or `__init__.py` before `verify_ci.py` so the in-Blender extension smoke test does not validate a stale ZIP.
+  2. *In-Blender Integration Tests (`tests/in_blender/`)*: Headless integration tests running inside a live Blender C-runtime via `scripts/run_blender_tests.py`. `ensure_extension_zip` detects missing or stale source mtimes via `_is_zip_stale` and auto-rebuilds `dist/omnimesh-v*.zip` automatically before full/smoke runs.
   3. *Unified Coverage Gate*: `scripts/verify_ci.py` merges both coverage databases and enforces the configured unified coverage floor (`--fail-under` in `scripts/verify_ci.py`).
   4. *Headless UI Operator Mock Contract*: UI operator tests must set `ctx.blend_data = fake_bpy.data` (because `resolve_blend_data` prefers explicit `context.blend_data` over `bpy.data`) and initialize `StringProperty` fields explicitly on manually instantiated operators (`op.filepath = ""`) rather than bending production code for incomplete mocks.
   5. *New-Test Placement Policy (No Legacy Rewrite)*: Governs all new features and bugfixes:
