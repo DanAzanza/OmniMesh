@@ -40,7 +40,7 @@ def test_panel_class_hierarchy_and_order():
     assert OMNIMESH_PT_main.bl_order == 0
 
     # Popovers (must use HEADER to prevent rogue N-panel/Misc sidebar tabs)
-    assert len(POPOVER_CLASSES) == 10
+    assert len(POPOVER_CLASSES) == 9
     for popover_cls in POPOVER_CLASSES:
         assert getattr(popover_cls, "bl_space_type", None) == "VIEW_3D"
         assert getattr(popover_cls, "bl_region_type", None) == "HEADER"
@@ -51,7 +51,7 @@ def test_panel_class_hierarchy_and_order():
     # Registration tuple
     assert len(PRIMARY_PANELS) == 1
     assert len(SUBPANEL_CLASSES) == 0
-    assert len(PANEL_CLASSES) == 11
+    assert len(PANEL_CLASSES) == 10
     assert PANEL_CLASSES[0] is OMNIMESH_PT_main
     for idx, pop_cls in enumerate(POPOVER_CLASSES):
         assert PANEL_CLASSES[1 + idx] is pop_cls
@@ -411,7 +411,7 @@ def test_modify_panel_collision_row_and_popover(monkeypatch):
     mock_layout = MagicMock()
     cast(Any, panel_main).layout = mock_layout
     panel_main.draw(mock_context)
-    assert mock_layout.box.called
+    assert mock_layout.column.return_value.box.called
 
     # Draw OMNIMESH_PT_popover_collision
     cast(Any, popover_col).layout = mock_layout
@@ -445,7 +445,7 @@ def test_popover_sanitize_and_modify_panel_layout(monkeypatch):
     mock_layout = MagicMock()
     cast(Any, panel_main).layout = mock_layout
     panel_main.draw(mock_context)
-    assert mock_layout.box.called
+    assert mock_layout.column.return_value.box.called
 
     mock_props.cleanup_enable_weld = True
     mock_props.cleanup_enable_fill_holes = True
@@ -483,14 +483,15 @@ def test_add_panel_draw(monkeypatch):
     mock_props.last_generated_collider_count = 0
     mock_context.scene.lod_tool = mock_props
     panel_main.draw(mock_context)
-    assert mock_layout.box.called
+    assert mock_layout.column.return_value.box.called
 
     # 3. Built-in preset + Impostor + Colliders + Interaction Trigger
     mock_layout.reset_mock()
-    modify_boxes = [MagicMock() for _ in range(6)]
-    _, _, mock_box_gen, mock_box_cfg, mock_box_int, _ = modify_boxes
+    modify_boxes = [MagicMock() for _ in range(5)]
+    _, mock_box_gen, mock_box_cfg, mock_box_int, _ = modify_boxes
     mock_row_p, mock_sub_del, mock_row_act, mock_row_hlp = [MagicMock() for _ in range(4)]
-    mock_layout.box.side_effect = list(modify_boxes)
+    mock_col = mock_layout.column.return_value
+    mock_col.box.side_effect = list(modify_boxes)
     mock_box_cfg.row.side_effect = [mock_row_p, mock_row_act, mock_row_hlp]
     mock_row_p.row.return_value = mock_sub_del
 
@@ -522,7 +523,7 @@ def test_add_panel_draw(monkeypatch):
         "my_custom_vehicle",
         {"_is_builtin": False, "name": "My Custom"},
     )
-    mock_layout.box.side_effect = list(modify_boxes)
+    mock_col.box.side_effect = list(modify_boxes)
     mock_box_cfg.reset_mock()
     mock_box_cfg.row.side_effect = [mock_row_p, mock_row_act, mock_row_hlp]
     mock_cfg_props.config_preset = "my_custom_vehicle"
@@ -648,11 +649,13 @@ def test_lods_ui_reordering_materials_and_side_by_side(monkeypatch):
     mock_row = MagicMock()
     mock_box.box.return_value = mock_card
     mock_card.row.return_value = mock_row
+    mock_row.row.return_value = mock_row
 
-    tier0 = MagicMock(name="LOD0", actual_tris=1000, mat_slots_count=3, is_impostor=False)
+    tier0 = MagicMock(actual_tris=1000, mat_slots_count=3, is_impostor=False, is_soloed=False)
+    tier0.name = "LOD0"
     panel_mod._draw_lod_card(mock_box, tier0, 0, 1000, 3, 2)
-    assert not any(c.args and "omnimesh.solo_tier" in str(c.args[0]) for c in mock_row.operator.call_args_list)
-    assert any(c.kwargs.get("text", "").endswith("3 mats") for c in mock_row.label.call_args_list)
+    assert any(c.args and "omnimesh.solo_lod_tier" in str(c.args[0]) for c in mock_row.operator.call_args_list)
+    assert any(c.kwargs.get("text", "") == "Materials: 3" for c in mock_row.label.call_args_list)
 
     mock_props = MagicMock(
         lods=[tier0],

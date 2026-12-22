@@ -306,15 +306,19 @@ def test_draw_lod_card_clean_header_and_no_duplicate_pct(monkeypatch: Any) -> No
         actual_tris=420,
         mat_slots_count=2,
         is_impostor=False,
+        is_soloed=False,
         target_tris_pct=50.0,
         screen_size_pct=40.0,
         distance_m=12.5,
     )
     tier1.name = "LOD1"
     panel_mod._draw_lod_card(mock_box, tier1, 1, 1000, 3, 2)
-    assert any(c.kwargs.get("text", "") == "LOD1  •  2 mats" for c in mock_row.label.call_args_list)
+    labels = [c.kwargs.get("text", "") for c in mock_row.label.call_args_list]
+    assert "LOD1" in labels
+    assert "Materials: 2" in labels
+    assert any(c.kwargs.get("icon") == "CHECKMARK" for c in mock_row.label.call_args_list)
     prop_texts = [c.kwargs.get("text", "") for c in mock_row.prop.call_args_list]
-    assert "Tris (~500)" in prop_texts and "Screen  (12.5m)" in prop_texts
+    assert "Tris (420 / ~500)" in prop_texts and "Screen Size (12.5m)" in prop_texts
     assert not any("%" in t for t in prop_texts)
 
 
@@ -383,7 +387,7 @@ def test_simple_ratios_and_clean_panel_ui_labels(monkeypatch: Any) -> None:
     cb_mod.apply_simple_ratios_to_tiers(tiers[:2], 0.01, 2.0, base_tris=1000)
     assert tiers[1].target_tris_pct == 10.0 and tiers[1].screen_size_pct == 95.0
 
-    # 3. _draw_lod_card uses Existing/New instead of Source/Baked/Planned and compact line in simple_mode
+    # 3. _draw_lod_card uses CHECKMARK/New status indicators and 4-row read-only simple_mode
     monkeypatch.setattr(panel_mod, "bpy", MagicMock())
     mock_box = MagicMock()
     mock_card = MagicMock()
@@ -393,8 +397,9 @@ def test_simple_ratios_and_clean_panel_ui_labels(monkeypatch: Any) -> None:
 
     tier_new = MagicMock(
         actual_tris=0,
-        mat_slots_count=2,
+        mat_slots_count=0,
         is_impostor=False,
+        is_soloed=False,
         target_tris_pct=25.0,
         screen_size_pct=50.0,
         distance_m=10.0,
@@ -403,18 +408,23 @@ def test_simple_ratios_and_clean_panel_ui_labels(monkeypatch: Any) -> None:
     panel_mod._draw_lod_card(mock_box, tier_new, 1, 1000, 2, 2, simple_mode=True)
     labels = [c.kwargs.get("text", "") for c in mock_row.label.call_args_list]
     assert "New" in labels
+    assert "Materials: TBD" in labels
+    assert "Tris: ~250" in labels
+    assert "Screen Size: 50% (10.0m)" in labels
     assert not any(bad in labels for bad in ("Source", "Baked", "Planned"))
-    assert any("~250 tris" in lbl and "50%" in lbl for lbl in labels)
     assert mock_row.prop.call_count == 0
 
-    tier0 = MagicMock(actual_tris=1000, mat_slots_count=2, is_impostor=False)
+    tier0 = MagicMock(actual_tris=1000, mat_slots_count=2, is_impostor=False, is_soloed=False)
     tier0.name = "LOD0"
     mock_row.reset_mock()
     panel_mod._draw_lod_card(mock_box, tier0, 0, 1000, 2, 2, simple_mode=True)
+    assert any(c.kwargs.get("icon") == "CHECKMARK" for c in mock_row.label.call_args_list)
     labels0 = [c.kwargs.get("text", "") for c in mock_row.label.call_args_list]
-    assert "Existing" in labels0
+    assert "Materials: 2" in labels0
+    assert "Tris: 1,000" in labels0
+    assert "Screen Size: 100%" in labels0
 
-    # 4. _draw_tab_lods renders tau_sse and cull_screen_size_pct with slider=False + spacing + no generate popover
+    # 4. _draw_tab_lods renders lod_ui_mode, tau_sse, and cull_screen_size_pct with slider=False + no generate popover
     mock_layout = MagicMock()
     mock_sub = MagicMock()
     mock_layout.box.return_value = mock_sub
@@ -437,6 +447,7 @@ def test_simple_ratios_and_clean_panel_ui_labels(monkeypatch: Any) -> None:
     panel_mod._draw_tab_lods(mock_layout, ctx, props)
 
     prop_calls = {c.args[1]: c.kwargs for c in mock_sub.prop.call_args_list if len(c.args) >= 2}
+    assert prop_calls["lod_ui_mode"].get("expand") is True
     assert prop_calls["tau_sse"].get("slider") is False
     assert prop_calls["cull_screen_size_pct"].get("slider") is False
     assert mock_sub.separator.call_count >= 3

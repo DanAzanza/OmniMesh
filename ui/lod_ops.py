@@ -484,12 +484,130 @@ class LOD_OT_select_master_asset(Operator):
         return {"FINISHED"}
 
 
+def _find_sibling_lod_collections(bdata: Any, base_name: str) -> tuple[dict[int, Any], Any | None]:
+    """Finds ``{base_name}_LOD{k}`` collections and optional ``{base_name}_Impostor`` collection."""
+    tier_colls: dict[int, Any] = {}
+    impostor_coll: Any | None = None
+    lod_prefix = f"{base_name}_LOD"
+    impostor_name = f"{base_name}_Impostor"
+    for coll in bdata.collections:
+        name = coll.name
+        if name == impostor_name:
+            impostor_coll = coll
+        elif name.startswith(lod_prefix):
+            suffix = name[len(lod_prefix) :]
+            if suffix.isdigit():
+                tier_colls[int(suffix)] = coll
+    return tier_colls, impostor_coll
+
+
+def _unhide_layer_collection_for(layer_coll: Any, target_coll: Any) -> bool:
+    """Recursively un-excludes and un-hides the LayerCollection path leading to ``target_coll``."""
+    if layer_coll is None:
+        return False
+    is_target = layer_coll.collection == target_coll
+    child_matched = False
+    for child in list(layer_coll.children or ()):
+        if _unhide_layer_collection_for(child, target_coll):
+            child_matched = True
+    if not is_target and not child_matched:
+        return False
+    if layer_coll.exclude:
+        layer_coll.exclude = False
+    if layer_coll.hide_viewport:
+        layer_coll.hide_viewport = False
+    return True
+
+
+def _set_collection_viewport_hidden(coll: Any, *, hidden: bool, view_layer: Any) -> None:
+    coll.hide_viewport = hidden
+    seen: set[int] = set()
+    objs = list(coll.objects)
+    all_objs = coll.all_objects
+    if all_objs is not None:
+        objs.extend(all_objs)
+    for obj in objs:
+        if id(obj) in seen:
+            continue
+        seen.add(id(obj))
+        obj.hide_viewport = hidden
+    if not hidden and view_layer is not None:
+        root_lc = view_layer.layer_collection
+        if root_lc is not None:
+            _unhide_layer_collection_for(root_lc, coll)
+
+
+class LOD_OT_solo_lod_tier(Operator):
+    """Toggle viewport solo isolation for a single LOD tier collection."""
+
+    bl_idname = "omnimesh.solo_lod_tier"
+    bl_label = "Solo LOD Tier"
+    bl_description = "Isolate this LOD tier in the 3D Viewport, or click again to show all sibling LOD tiers"
+    bl_options = {"REGISTER", "UNDO"}
+
+    tier_index: (bpy.props.IntProperty if bpy else mock_prop)(name="Tier Index", default=0)
+
+    def execute(self, context: Any) -> set[Any]:
+        if not bpy or not context:
+            return {"CANCELLED"}
+        props = _resolve_props(context)
+        if props is None or not (0 <= self.tier_index < len(props.lods)):
+            safe_report(self, {"WARNING"}, "Invalid LOD tier index for solo toggle.")
+            return {"CANCELLED"}
+
+        bdata = resolve_blend_data(context)
+        if bdata is None:
+            safe_report(self, {"ERROR"}, "BlendData is not available for LOD solo toggle.")
+            return {"CANCELLED"}
+
+        active_obj = context.active_object
+        asset_name = resolve_effective_asset_name(context, props)
+        fallback_name = active_obj.name if active_obj is not None else ""
+        base_name = (asset_name or props.export_base_name or fallback_name).split("_LOD")[0]
+        if not base_name:
+            safe_report(self, {"WARNING"}, "No active asset resolved for LOD solo toggle.")
+            return {"CANCELLED"}
+
+        tier_colls, impostor_coll = _find_sibling_lod_collections(bdata, base_name)
+        all_colls: list[Any] = list(tier_colls.values())
+        if impostor_coll is not None and impostor_coll not in all_colls:
+            all_colls.append(impostor_coll)
+        if not all_colls:
+            safe_report(self, {"WARNING"}, f"No LOD collections found for asset '{base_name}'.")
+            return {"CANCELLED"}
+
+        view_layer = context.view_layer
+        target_tier = props.lods[self.tier_index]
+        if target_tier.is_soloed is True:
+            for coll in all_colls:
+                _set_collection_viewport_hidden(coll, hidden=False, view_layer=view_layer)
+            for tier in props.lods:
+                tier.is_soloed = False
+            tag_view3d_redraw(context)
+            return {"FINISHED"}
+
+        target_coll = tier_colls.get(self.tier_index)
+        if target_coll is None and bool(target_tier.is_impostor):
+            target_coll = impostor_coll
+        if target_coll is None:
+            safe_report(self, {"WARNING"}, f"Collection for '{target_tier.name or f'LOD{self.tier_index}'}' not found.")
+            return {"CANCELLED"}
+
+        for coll in all_colls:
+            _set_collection_viewport_hidden(coll, hidden=(coll != target_coll), view_layer=view_layer)
+        for idx, tier in enumerate(props.lods):
+            tier.is_soloed = idx == self.tier_index
+        tag_view3d_redraw(context)
+        return {"FINISHED"}
+
+
 LOD_OPERATOR_CLASSES = (
     LOD_OT_reset_to_preset,
     LOD_OT_analyze_and_configure,
     LOD_OT_generate_all,
     LOD_OT_add_lod_tier,
     LOD_OT_remove_lod_tier,
+    LOD_OT_solo_lod_tier,
     LOD_OT_sync_selection_settings,
     LOD_OT_select_master_asset,
     LOD_OT_toggle_side_by_side,
@@ -502,6 +620,7 @@ __all__ = [
     "LOD_OT_generate_all",
     "LOD_OT_add_lod_tier",
     "LOD_OT_remove_lod_tier",
+    "LOD_OT_solo_lod_tier",
     "LOD_OT_sync_selection_settings",
     "LOD_OT_select_master_asset",
     "LOD_OT_toggle_side_by_side",

@@ -41,7 +41,6 @@ from .popover_presets import (
     OMNIMESH_PT_popover_export_preset,
     OMNIMESH_PT_popover_import_preset,
     OMNIMESH_PT_popover_lod_preset,
-    draw_impostor_configuration_fields,
     draw_standalone_impostor_configuration_fields,
 )
 
@@ -98,7 +97,7 @@ class OMNIMESH_PT_popover_sanitize(Panel):
         layout.label(text="Interior Occlusion Culling", icon="XRAY")
         layout.prop(props, "cleanup_cull_interior_faces", text="Remove Interior Polygons on Clean")
         row_occ = layout.row(align=True)
-        row_occ.prop(props, "occlusion_ray_density", text="Rays")
+        row_occ.prop(props, "occlusion_ray_density", text="CPU Fallback Rays")
         row_occ.prop(props, "occlusion_evaluate_alpha", text="Alpha")
 
 
@@ -193,44 +192,8 @@ class OMNIMESH_PT_popover_collision(Panel):
 
 
 # =========================================================================
-# 2. LODs POPOVERS: GENERATE & IMPOSTOR
+# 2. LODs POPOVERS: IMPOSTOR
 # =========================================================================
-
-
-class OMNIMESH_PT_popover_generate(Panel):
-    """Popover for advanced LOD generation heuristics (Rigging, Draw-Calls, Chunking)."""
-
-    bl_idname = "OMNIMESH_PT_popover_generate"
-    bl_label = "Generation & Optimization Settings"
-    bl_description = "Configure rigging optimization, hierarchy draw-call merging, and spatial chunking triggers"
-    bl_space_type = "VIEW_3D"
-    bl_region_type = "HEADER"
-    bl_ui_units_x = 16
-
-    def draw(self, context: Any) -> None:
-        if not bpy or not context or not self.layout:
-            return
-        layout = self.layout
-        props = _get_popover_props(context)
-        if not props:
-            return
-
-        layout.label(text="Materials", icon="MATERIAL")
-        layout.prop(props, "preserve_slot_indexing", text="Preserve Slot Indexing")
-
-        layout.separator()
-        layout.label(text="Rigging & Deform Kinematics", icon="ARMATURE_DATA")
-        layout.prop(props, "max_bone_influences", text="Max Bone Influences")
-        layout.prop(props, "enable_bone_pruning", text="Leaf Bone Pruning")
-        layout.prop(props, "purge_shape_keys", text="Purge Distant Shape Keys")
-
-        if bool(props.enable_impostor_lod):
-            layout.separator()
-            layout.label(text="Billboard Impostor", icon="IMAGE_PLANE")
-            box_imp = layout.box()
-            box_imp.use_property_split = True
-            box_imp.use_property_decorate = False
-            draw_impostor_configuration_fields(box_imp, props)
 
 
 class OMNIMESH_PT_popover_impostor(Panel):
@@ -262,7 +225,6 @@ WORKFLOW_POPOVER_CLASSES = (
     OMNIMESH_PT_popover_sanitize,
     OMNIMESH_PT_popover_materials,
     OMNIMESH_PT_popover_collision,
-    OMNIMESH_PT_popover_generate,
     OMNIMESH_PT_popover_impostor,
 )
 
@@ -273,7 +235,6 @@ POPOVER_CLASSES = (
     OMNIMESH_PT_popover_sanitize,
     OMNIMESH_PT_popover_materials,
     OMNIMESH_PT_popover_collision,
-    OMNIMESH_PT_popover_generate,
     OMNIMESH_PT_popover_lod_preset,
     OMNIMESH_PT_popover_impostor,
     OMNIMESH_PT_popover_export_preset,
@@ -286,7 +247,6 @@ __all__ = [
     "OMNIMESH_PT_popover_sanitize",
     "OMNIMESH_PT_popover_materials",
     "OMNIMESH_PT_popover_collision",
-    "OMNIMESH_PT_popover_generate",
     "OMNIMESH_PT_popover_lod_preset",
     "OMNIMESH_PT_popover_impostor",
     "OMNIMESH_PT_popover_export_preset",

@@ -111,7 +111,7 @@ def _draw_lod_preset_culling_box(layout: Any, props: Any) -> None:
     box_cull.prop(props, "enable_occlusion_culling", text="Interior Culling")
     if props.enable_occlusion_culling:
         box_cull.prop(props, "occlusion_lod_start", text="Start Tier")
-        box_cull.prop(props, "occlusion_ray_density", text="Ray Samples")
+        box_cull.prop(props, "occlusion_ray_density", text="CPU Fallback Rays")
         box_cull.prop(props, "occlusion_evaluate_alpha", text="Eval Alpha")
     box_cull.prop(props, "enable_slender_culling", text="Slender Culling")
 
@@ -316,28 +316,34 @@ class OMNIMESH_PT_popover_lod_preset(Panel):
 
         layout.separator()
         layout.row(align=True).prop(props, "lod_ui_mode", expand=True)
+        layout.prop(props, "tau_sse", slider=False, text="Visual Stability (τ_sse)")
         if props.lod_ui_mode == "SIMPLE":
             row_ratios = layout.row(align=True)
             row_ratios.prop(props, "lod_simple_tris_ratio", text="Tris Ratio", slider=False)
             row_ratios.prop(props, "lod_simple_screen_ratio", text="Screen Ratio", slider=False)
-        layout.prop(props, "tau_sse", slider=False, text="Visual Stability (τ)")
-
-        layout.separator()
-        layout.row(align=True).label(text="Preset Tiers & Budgets", icon="MESH_DATA")
-        tiers = props.lod_preset_active_tiers
-        if len(tiers) == 0:
-            layout.box().label(text="No preset tiers loaded for this profile.", icon="INFO")
         else:
-            layout.row().template_list(
-                "OMNIMESH_UL_preset_tiers",
-                "",
-                props,
-                "lod_preset_active_tiers",
-                props,
-                "lod_preset_active_tier_index",
-                rows=max(3, min(len(tiers), 5)),
-                maxrows=5,
-            )
+            layout.separator()
+            layout.row(align=True).label(text="Preset Tiers & Budgets", icon="MESH_DATA")
+            tiers = props.lod_preset_active_tiers
+            if len(tiers) == 0:
+                layout.box().label(text="No preset tiers loaded for this profile.", icon="INFO")
+            else:
+                row_hdr = layout.row(align=True)
+                split_name = row_hdr.split(factor=0.28, align=True)
+                split_name.label(text="Tier")
+                split_cols = split_name.split(factor=0.50, align=True)
+                split_cols.label(text="Tris %")
+                split_cols.label(text="Screen %")
+                layout.row().template_list(
+                    "OMNIMESH_UL_preset_tiers",
+                    "",
+                    props,
+                    "lod_preset_active_tiers",
+                    props,
+                    "lod_preset_active_tier_index",
+                    rows=max(3, min(len(tiers), 5)),
+                    maxrows=5,
+                )
         layout.row(align=True).prop(props, "cull_screen_size_pct", slider=False, text="Cull at Screen Size")
         layout.row(align=True).prop(props, "auto_lod_tier_count", text="Auto Tier Count (from Tris)")
 

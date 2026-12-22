@@ -132,10 +132,7 @@ class TestPopoversDeep:
                     assert "impostor_mode" not in prop_names
                     label_texts = [call.kwargs.get("text", "") for call in layout.label.call_args_list]
                     assert any("Views: 144 (12×12)" in txt for txt in label_texts)
-                elif cls in (
-                    popovers.OMNIMESH_PT_popover_lod_preset,
-                    popovers.OMNIMESH_PT_popover_generate,
-                ):
+                elif cls is popovers.OMNIMESH_PT_popover_lod_preset:
                     prop_names = [call.args[1] for call in layout.prop.call_args_list if len(call.args) >= 2]
                     assert "impostor_render_underside" in prop_names
                     assert "impostor_grid_size" in prop_names

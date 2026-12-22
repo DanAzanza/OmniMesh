@@ -107,7 +107,7 @@ def test_panel2_modify_collection_first_and_lod0_only(monkeypatch):
     mock_layout = MagicMock()
     cast(Any, panel_main).layout = mock_layout
     panel_main.draw(mock_context)
-    assert mock_layout.box.called
+    assert mock_layout.column.return_value.box.called
 
     assert LOD_OT_clean_and_repair_mesh.poll(mock_context) is True
     assert LOD_OT_clean_and_repair_materials.poll(mock_context) is True
@@ -401,6 +401,7 @@ def test_lods_cards_always_expanded_without_show_details(monkeypatch):
     mock_layout = MagicMock()
     mock_box = MagicMock()
     mock_card = MagicMock()
+    mock_layout.column.return_value = mock_layout
     mock_layout.box.return_value = mock_box
     mock_box.box.return_value = mock_card
 

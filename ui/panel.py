@@ -231,6 +231,43 @@ def _calculate_base_materials(meshes: list[Any]) -> int:
     return len(mats)
 
 
+def _draw_lod_card_header(
+    card: Any,
+    tier_name: str,
+    idx: int,
+    total_tiers: int,
+    *,
+    is_impostor: bool,
+    is_generated: bool,
+    is_soloed: bool,
+) -> None:
+    row_hdr = card.row(align=True)
+    header_text = f"{tier_name} (Impostor)" if is_impostor else tier_name
+    header_icon = "IMAGE_DATA" if is_impostor else "MESH_DATA"
+    row_hdr.label(text=header_text, icon=header_icon)
+
+    if is_generated:
+        row_hdr.label(text="", icon="CHECKMARK")
+    else:
+        row_hdr.label(text="New")
+
+    sub_solo = row_hdr.row(align=True)
+    sub_solo.enabled = is_generated
+    op_solo = sub_solo.operator(
+        "omnimesh.solo_lod_tier",
+        text="",
+        icon="HIDE_OFF" if is_soloed else "HIDE_ON",
+        depress=is_soloed,
+    )
+    if op_solo is not None:
+        op_solo.tier_index = idx
+
+    if idx > 0 and total_tiers > 1:
+        op_del = row_hdr.operator("omnimesh.remove_lod_tier", text="", icon="X", emboss=False)
+        if op_del is not None:
+            op_del.tier_index = idx
+
+
 def _draw_lod_card(
     box_lod: Any,
     tier: Any,
@@ -243,42 +280,66 @@ def _draw_lod_card(
 ) -> None:
     card = box_lod.box()
     card.use_property_split = False
-    row_hdr = card.row(align=True)
 
     tier_name = tier.name or f"LOD{idx}"
-    actual_t = tier.actual_tris
-    mat_slots = int(tier.mat_slots_count) if isinstance(tier.mat_slots_count, (int, float)) else 0
-    if tier.is_impostor:
-        mat_count = mat_slots or 1
+    actual_t = (
+        int(tier.actual_tris)
+        if isinstance(tier.actual_tris, (int, float)) and not isinstance(tier.actual_tris, bool)
+        else 0
+    )
+    mat_slots = (
+        int(tier.mat_slots_count)
+        if isinstance(tier.mat_slots_count, (int, float)) and not isinstance(tier.mat_slots_count, bool)
+        else 0
+    )
+    is_impostor = bool(tier.is_impostor)
+    is_generated = idx == 0 or actual_t > 0
+    is_soloed = tier.is_soloed is True
+
+    # Row 1: Header (name, status indicator, solo eye toggle, remove button)
+    _draw_lod_card_header(
+        card,
+        tier_name,
+        idx,
+        total_tiers,
+        is_impostor=is_impostor,
+        is_generated=is_generated,
+        is_soloed=is_soloed,
+    )
+
+    # Row 2: Materials (never display LOD0 or projected counts for ungenerated LOD1+)
+    if idx == 0:
+        mat_label = f"Materials: {mat_slots if mat_slots > 0 else base_mats}"
+    elif is_generated:
+        mat_label = f"Materials: {mat_slots}"
     else:
-        mat_count = mat_slots if mat_slots > 0 else base_mats
-    mat_suffix = f"  •  {mat_count} mat" if mat_count == 1 else f"  •  {mat_count} mats"
+        mat_label = "Materials: TBD"
+    card.row().label(text=mat_label)
 
-    if tier.is_impostor:
-        row_hdr.label(text=f"{tier_name} (Impostor){mat_suffix}", icon="IMAGE_DATA")
-    elif idx == 0 and actual_t > 0:
-        row_hdr.label(text=f"{tier_name}  •  {actual_t:,} tris{mat_suffix}", icon="MESH_DATA")
-    elif idx == 0 and base_tris > 0:
-        row_hdr.label(text=f"{tier_name}  •  ~{base_tris:,} tris{mat_suffix}", icon="MESH_DATA")
+    # Row 3: Tris (LOD0 and Impostor are always read-only)
+    if idx == 0:
+        card.row().label(text=f"Tris: {(actual_t if actual_t > 0 else base_tris):,}")
+    elif is_impostor:
+        imp_tris_text = f"Tris: {actual_t:,} (Impostor)" if actual_t > 0 else "Tris: Impostor (Auto)"
+        card.row().label(text=imp_tris_text)
     else:
-        row_hdr.label(text=f"{tier_name}{mat_suffix}", icon="MESH_DATA")
+        target_calc = int(base_tris * (tier.target_tris_pct / 100.0)) if base_tris > 0 else int(tier.target_tris)
+        if simple_mode:
+            tris_text = f"Tris: {actual_t:,} / ~{target_calc:,}" if actual_t > 0 else f"Tris: ~{target_calc:,}"
+            card.row().label(text=tris_text)
+        else:
+            tris_label = f"Tris ({actual_t:,} / ~{target_calc:,})" if actual_t > 0 else f"Tris (~{target_calc:,})"
+            card.row().prop(tier, "target_tris_pct", text=tris_label, slider=True)
 
-    status_text = "Existing" if (idx == 0 or (isinstance(actual_t, (int, float)) and actual_t > 0)) else "New"
-    row_hdr.label(text=status_text)
-
-    if idx > 0 and total_tiers > 1:
-        op_del = row_hdr.operator("omnimesh.remove_lod_tier", text="", icon="X", emboss=False)
-        if op_del is not None:
-            op_del.tier_index = idx
-    if idx <= 0:
+    # Row 4: Screen Size
+    if idx == 0:
+        card.row().label(text="Screen Size: 100%")
         return
-    target_calc = int(base_tris * (tier.target_tris_pct / 100.0)) if base_tris > 0 else tier.target_tris
-    dist_text = f"  ({tier.distance_m:.1f}m)" if tier.distance_m > 0 else ""
+    dist_text = f" ({tier.distance_m:.1f}m)" if tier.distance_m > 0 else ""
     if simple_mode:
-        card.row().label(text=f"~{target_calc:,} tris  •  Screen: {tier.screen_size_pct:.0f}%{dist_text}")
+        card.row().label(text=f"Screen Size: {tier.screen_size_pct:.0f}%{dist_text}")
         return
-    card.row().prop(tier, "target_tris_pct", text=f"Tris (~{target_calc:,})", slider=True)
-    card.row().prop(tier, "screen_size_pct", text=f"Screen{dist_text}", slider=True)
+    card.row().prop(tier, "screen_size_pct", text=f"Screen Size{dist_text}", slider=True)
 
 
 def _draw_lod_tiers_section(box_lod: Any, props: Any, base_tris: int, base_mats: int, *, simple_mode: bool) -> None:
@@ -323,6 +384,7 @@ def _draw_tab_lods(layout: Any, context: Any, props: Any, *, base_meshes: list[A
         has_override=is_builtin_lod and LODPresetManager.has_user_override(lod_preset_id),
     )
 
+    box_lod.row(align=True).prop(props, "lod_ui_mode", expand=True)
     box_lod.prop(props, "tau_sse", text="Visual Stability (τ_sse)", slider=False)
     is_simple_mode = props.lod_ui_mode == "SIMPLE"
     if is_simple_mode and props.lods:
@@ -332,7 +394,7 @@ def _draw_tab_lods(layout: Any, context: Any, props: Any, *, base_meshes: list[A
 
     meshes = _resolve_mesh_list(context, props, context.active_object, base_meshes)
     base_tris = _calculate_base_tris(props, meshes)
-    need_mats = any((not t.is_impostor and not t.mat_slots_count) for t in props.lods)
+    need_mats = bool(props.lods) and not props.lods[0].mat_slots_count
     base_mats = _calculate_base_materials(meshes) if need_mats else 0
     _draw_lod_tiers_section(box_lod, props, base_tris, base_mats, simple_mode=is_simple_mode)
 
@@ -398,10 +460,21 @@ def _draw_tab_export(layout: Any, context: Any, props: Any) -> None:
     row2_exp.operator("omnimesh.export_engine_package", text="Export", icon="PACKAGE")
 
 
-def _draw_scope_banner(layout: Any, context: Any, props: Any) -> list[Any] | None:
-    box_scope = layout.box()
-    box_scope.row(align=True).label(text="Target Scope", icon="FILTER")
-    row_asset = box_scope.row(align=True)
+def _has_valid_target(context: Any, props: Any, base_meshes: list[Any]) -> bool:
+    if base_meshes:
+        return True
+    if (props.active_asset or "ALL") != "AUTO":
+        return False
+    active_obj = context.active_object
+    if active_obj is not None and is_object_valid(active_obj) and active_obj.type == "MESH":
+        return True
+    sel_objs = context.selected_objects or ()
+    return any(is_object_valid(obj) and obj.type == "MESH" for obj in sel_objs)
+
+
+def _draw_scope_banner(layout: Any, context: Any, props: Any) -> list[Any]:
+    layout.row(align=True).label(text="Target Scope", icon="FILTER")
+    row_asset = layout.row(align=True)
     row_asset.use_property_split = False
     row_asset.scale_y = 1.15
     row_asset.prop(props, "active_asset", text="", icon="OUTLINER_COLLECTION")
@@ -411,20 +484,18 @@ def _draw_scope_banner(layout: Any, context: Any, props: Any) -> list[Any] | Non
     if active_val == "ALL":
         avail = get_available_asset_names(context)
         if not avail:
-            box_scope.label(text="↳ No Root Assets in Scene", icon="INFO")
+            layout.label(text="↳ No Root Assets in Scene", icon="INFO")
             return []
         all_meshes = get_asset_base_meshes(context, "ALL")
-        box_scope.label(text=f"↳ All Assets ({len(avail)} Collections, {len(all_meshes)} LOD0 Meshes)", icon="INFO")
+        layout.label(text=f"↳ All Assets ({len(avail)} Collections, {len(all_meshes)} LOD0 Meshes)", icon="INFO")
         return all_meshes
     if active_val == "AUTO":
         eff_name = resolve_effective_asset_name(context, props)
         base_meshes = get_asset_base_meshes(context, eff_name) if eff_name else []
-        box_scope.label(
-            text=f"↳ Active in Outliner: '{eff_name}' ({len(base_meshes)} Meshes)", icon="OUTLINER_COLLECTION"
-        )
+        layout.label(text=f"↳ Active in Outliner: '{eff_name}' ({len(base_meshes)} Meshes)", icon="OUTLINER_COLLECTION")
         return base_meshes
     base_meshes = get_asset_base_meshes(context, active_val)
-    box_scope.label(text=f"↳ Target: '{active_val}' ({len(base_meshes)} LOD0 Meshes)", icon="CHECKMARK")
+    layout.label(text=f"↳ Target: '{active_val}' ({len(base_meshes)} LOD0 Meshes)", icon="CHECKMARK")
     return base_meshes
 
 
@@ -454,19 +525,24 @@ class OMNIMESH_PT_main(Panel):
         layout.separator(factor=0.3)
 
         active_tab = props.ui_active_tab or "MODIFY"
-        base_meshes: list[Any] | None = None
-        if active_tab != "IMPORT":
-            base_meshes = _draw_scope_banner(layout, context, props)
-            layout.separator(factor=0.2)
-
         if active_tab == "IMPORT":
             _draw_tab_import(layout, context, props)
-        elif active_tab == "MODIFY":
-            _draw_tab_modify(layout, context, props)
+            return
+
+        base_meshes = _draw_scope_banner(layout, context, props)
+        has_valid_target = _has_valid_target(context, props, base_meshes)
+        if not has_valid_target:
+            layout.label(text="Select or initialize a target asset above.", icon="INFO")
+        layout.separator()
+
+        col_body = layout.column()
+        col_body.enabled = has_valid_target
+        if active_tab == "MODIFY":
+            _draw_tab_modify(col_body, context, props)
         elif active_tab == "LODS":
-            _draw_tab_lods(layout, context, props, base_meshes=base_meshes)
+            _draw_tab_lods(col_body, context, props, base_meshes=base_meshes)
         elif active_tab == "EXPORT":
-            _draw_tab_export(layout, context, props)
+            _draw_tab_export(col_body, context, props)
 
 
 PRIMARY_PANELS = (OMNIMESH_PT_main,)

@@ -51,6 +51,7 @@ from .lod_ops import (
     LOD_OT_remove_lod_tier,
     LOD_OT_reset_to_preset,
     LOD_OT_select_master_asset,
+    LOD_OT_solo_lod_tier,
     LOD_OT_sync_selection_settings,
     LOD_OT_toggle_side_by_side,
 )
@@ -121,6 +122,7 @@ __all__ = [
     "LOD_OT_reset_to_preset",
     "LOD_OT_add_lod_tier",
     "LOD_OT_remove_lod_tier",
+    "LOD_OT_solo_lod_tier",
     "LOD_OT_toggle_simulator",
     "LOD_OT_reset_virtual_distance",
     "LOD_OT_toggle_side_by_side",

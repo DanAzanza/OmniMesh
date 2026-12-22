@@ -115,9 +115,9 @@ class OMNIMESH_UL_preset_tiers(UIList):
         row = layout.row(align=True)
         split_name = row.split(factor=0.28, align=True)
         split_name.label(text=item.name or f"LOD{index}", icon="MESH_DATA")
-        split_screen = split_name.split(factor=0.50, align=True)
-        split_screen.prop(item, "screen_size_pct", text="", slider=True)
-        split_screen.prop(item, "target_tris_pct", text="", slider=True)
+        split_cols = split_name.split(factor=0.50, align=True)
+        split_cols.prop(item, "target_tris_pct", text="", slider=True)
+        split_cols.prop(item, "screen_size_pct", text="", slider=True)
 
 
 classes = (
