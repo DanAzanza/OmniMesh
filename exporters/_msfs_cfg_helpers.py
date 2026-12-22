@@ -208,6 +208,24 @@ def _world_delta_bu(obj: bpy.types.Object, ref_obj: bpy.types.Object) -> tuple[f
     return (obj_pos[0] - ref_pos[0], obj_pos[1] - ref_pos[1], obj_pos[2] - ref_pos[2])
 
 
+def _try_matrix_relative_pos(
+    eff_obj: bpy.types.Object,
+    eff_ref: bpy.types.Object,
+) -> tuple[float, float, float] | None:
+    try:
+        ref_mw = eff_ref.matrix_world
+        obj_mw = eff_obj.matrix_world
+        if ref_mw is None or obj_mw is None:
+            return None
+        rel_trans = (ref_mw.inverted() @ obj_mw).translation
+        rx, ry, rz = rel_trans[0], rel_trans[1], rel_trans[2]
+        if any(isinstance(c, bool) or not isinstance(c, (int, float)) for c in (rx, ry, rz)):
+            return None
+        return (float(rx), float(ry), float(rz))
+    except (AttributeError, ValueError, TypeError, IndexError):
+        return None
+
+
 def relative_pos_bu(
     obj: bpy.types.Object,
     ref_obj: bpy.types.Object | None,
@@ -219,16 +237,12 @@ def relative_pos_bu(
     eff_obj = eval_obj(obj, depsgraph)
     eff_ref = eval_obj(ref_obj, depsgraph)
     psx, psy, psz = get_parent_world_scale(eff_ref)
+    mat_rel = _try_matrix_relative_pos(eff_obj, eff_ref)
+    if mat_rel is not None:
+        return (mat_rel[0] * psx, mat_rel[1] * psy, mat_rel[2] * psz)
     if obj.parent == ref_obj and _parent_type(obj) != "BONE":
         lx, ly, lz = _read_obj_local_pos(eff_obj)
         return (lx * psx, ly * psy, lz * psz)
-    try:
-        ref_mw, obj_mw = eff_ref.matrix_world, eff_obj.matrix_world
-        if ref_mw is not None and obj_mw is not None:
-            rx, ry, rz = _vec3_tuple((ref_mw.inverted() @ obj_mw).translation)
-            return (rx * psx, ry * psy, rz * psz)
-    except (AttributeError, ValueError, TypeError):
-        return _world_delta_bu(eff_obj, eff_ref)
     return _world_delta_bu(eff_obj, eff_ref)
 
 
@@ -238,9 +252,7 @@ def light_rel_pos_bu(
     depsgraph: bpy.types.Depsgraph | None = None,
 ) -> tuple[float, float, float]:
     if obj.parent is not None and _parent_type(obj) != "BONE":
-        lx, ly, lz = _read_obj_local_pos(eval_obj(obj, depsgraph))
-        psx, psy, psz = get_parent_world_scale(eval_obj(obj.parent, depsgraph))
-        return (lx * psx, ly * psy, lz * psz)
+        return relative_pos_bu(obj, obj.parent, depsgraph)
     return relative_pos_bu(obj, datum_empty, depsgraph)
 
 

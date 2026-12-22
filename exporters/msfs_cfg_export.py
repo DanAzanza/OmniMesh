@@ -16,7 +16,11 @@ from typing import TYPE_CHECKING
 import uuid
 
 try:
-    from ..core.msfs.attachments_cst import MSFSAttachmentsCST
+    from ..core.msfs.attachments_cst import (
+        MSFSAttachmentsCST,
+        attachment_identity_key,
+        build_unclaimed_attachment_identities,
+    )
     from ..core.msfs.cst_parser import MSFSCSTParser
     from ..core.msfs.models import CameraConfigFile, CameraDefinition, SimAttachmentPoint
     from ..core.msfs.transforms import (
@@ -27,7 +31,11 @@ try:
     )
     from ..core.units import get_scene_unit_scale, vec_bu_to_meters
 except (ImportError, ValueError):
-    from core.msfs.attachments_cst import MSFSAttachmentsCST
+    from core.msfs.attachments_cst import (
+        MSFSAttachmentsCST,
+        attachment_identity_key,
+        build_unclaimed_attachment_identities,
+    )
     from core.msfs.cst_parser import MSFSCSTParser
     from core.msfs.models import CameraConfigFile, CameraDefinition, SimAttachmentPoint
     from core.msfs.transforms import (
@@ -339,6 +347,14 @@ def _export_attached_objects_cfg(
     src_path = resolve_cfg_path(props, "attached_objects_cfg_path", dest_path, bdata=bdata)
     cfg = MSFSAttachmentsCST.parse_attachments_file(src_path) if src_path is not None else None
 
+    explicit_secs = {
+        str(o.get("msfs_section", "") or "").strip().lower()
+        for o in att_objs
+        if str(o.get("msfs_section", "") or "").strip()
+    }
+    unclaimed_by_identity = (
+        build_unclaimed_attachment_identities(cfg.attachments, explicit_secs) if cfg is not None else {}
+    )
     updated_points: dict[str, tuple[float, float, float]] = {}
     updated_rotations: dict[str, tuple[float, float, float]] = {}
     synthesized: list[SimAttachmentPoint] = []
@@ -346,6 +362,16 @@ def _export_attached_objects_cfg(
         point_id, section, offset_ft, pbh, entry = _build_sim_attachment(
             idx, obj, has_cfg=cfg is not None, unit_scale=unit_scale, depsgraph=depsgraph
         )
+        if cfg is not None and not section:
+            ident = attachment_identity_key(entry)
+            bucket = unclaimed_by_identity.get(ident) if ident is not None else None
+            if bucket:
+                matched_sec = bucket.pop(0)
+                section = matched_sec
+                point_id = f"ATTACHMENTS:{matched_sec}"
+                entry.section = matched_sec
+                entry.key = matched_sec
+                entry.point_id = point_id
         if point_id:
             updated_points[point_id] = offset_ft
             updated_rotations[point_id] = pbh

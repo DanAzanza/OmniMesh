@@ -6,6 +6,7 @@ for MSFS 2024 attached_objects.cfg files.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 import logging
 import os
 
@@ -179,6 +180,34 @@ def _flush_section_missing_keys(
     if sec_lower not in written_rotations and target_r is not None and any(abs(deg) > 1e-4 for deg in target_r):
         serialized_lines.append(f"attach_pbh = {format_coord_triple(target_r)}{nl}")
         written_rotations.add(sec_lower)
+
+
+def attachment_identity_key(att: SimAttachmentPoint) -> tuple[str, str, str, str] | None:
+    """Returns a normalized matching key for deduplicating untagged attachments, or ``None``."""
+    node = att.attach_to_node.strip().lower()
+    alias = att.alias.strip().lower()
+    path = att.attachment_path.strip().lower()
+    model = att.attach_to_model.strip().lower()
+    if not (node or alias or path):
+        return None
+    return (node, alias, path, model)
+
+
+def build_unclaimed_attachment_identities(
+    existing_attachments: Sequence[SimAttachmentPoint],
+    claimed_sections_lower: set[str],
+) -> dict[tuple[str, str, str, str], list[str]]:
+    """Groups unclaimed existing attachment section names by normalized identity key (FIFO)."""
+    unclaimed: dict[tuple[str, str, str, str], list[str]] = {}
+    for existing in existing_attachments:
+        sec = (existing.section or "").strip()
+        if not sec or sec.lower() in claimed_sections_lower:
+            continue
+        ident = attachment_identity_key(existing)
+        if ident is None:
+            continue
+        unclaimed.setdefault(ident, []).append(sec)
+    return unclaimed
 
 
 def _lookup_attachment_override(
@@ -363,14 +392,23 @@ class MSFSAttachmentsCST:
         pts_lower: dict[str, tuple[float, float, float]],
         rots_lower: dict[str, tuple[float, float, float]],
         nl: str,
+        existing_attachments: Sequence[SimAttachmentPoint] = (),
     ) -> list[str]:
         """Appends unseen attachments using gapless monotonic `[sim_attachment.N]` headers."""
+        explicit_secs = {att.section.strip().lower() for att in candidates if att.section and att.section.strip()}
+        unclaimed_by_identity = build_unclaimed_attachment_identities(existing_attachments, explicit_secs)
         extra_lines: list[str] = []
         next_idx = max_sim_idx
         for att in candidates:
             orig_sec = att.section or ""
             if orig_sec and orig_sec.lower() in seen_sections:
                 continue
+            if not orig_sec.strip():
+                ident = attachment_identity_key(att)
+                bucket = unclaimed_by_identity.get(ident) if ident is not None else None
+                if bucket:
+                    bucket.pop(0)
+                    continue
             next_idx += 1
             assigned_sec = f"sim_attachment.{next_idx}"
             seen_sections.add(assigned_sec.lower())
@@ -459,7 +497,15 @@ class MSFSAttachmentsCST:
         )
         candidates = list(new_attachments if new_attachments is not None else config.attachments)
         serialized_lines.extend(
-            cls._append_new_attachments(candidates, seen_sections, max_sim_idx, pts_lower, rots_lower, nl)
+            cls._append_new_attachments(
+                candidates,
+                seen_sections,
+                max_sim_idx,
+                pts_lower,
+                rots_lower,
+                nl,
+                existing_attachments=config.attachments,
+            )
         )
 
         backup_path = write_cfg_lines(
