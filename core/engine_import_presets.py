@@ -25,7 +25,7 @@ DEFAULT_ENGINE_IMPORT_PRESET_ID = "msfs_2024_aircraft"
 
 
 class EngineImportPresetManager(BasePresetManager):
-    """Manages Engine / Project Importer presets (MSFS 2024, MSFS 2020, etc.)."""
+    """Manages Engine / Project Importer presets (MSFS 2024, etc.)."""
 
     CATEGORY: ClassVar[str] = "engine_import"
     SCHEMA_TYPE: ClassVar[str] = "omnimesh_engine_import_preset"

@@ -1,6 +1,6 @@
 """
 OmniMesh MSFS Project Scanner Subsystem.
-Provides pure Python, headless auto-discovery and manifest parsing for MSFS 2020 / 2024 aircraft packages.
+Provides pure Python, headless auto-discovery and manifest parsing for MSFS 2024 aircraft packages.
 Discovers model XMLs, LOD glTFs, screen sizes (minSize), flight_model.cfg, systems.cfg, and cameras.cfg.
 """
 

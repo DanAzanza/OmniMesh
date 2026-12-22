@@ -171,7 +171,7 @@ def _build_model_cfg_text(
     props: MSFSExportSettingsProtocol | None,
     is_scenery: bool,
 ) -> str:
-    """Formats MSFS 2020/2024 ``model.cfg`` content for base or variant packages."""
+    """Formats MSFS 2024 ``model.cfg`` content for base or variant packages."""
     lines: list[str] = []
     if not is_scenery:
         ext_show_int = "true" if (props.msfs_with_exterior_show_interior if props else True) else "false"
