@@ -226,6 +226,7 @@ def _load_in_blender_suite() -> unittest.TestSuite:
     from tests.in_blender.test_shader_deep_baking_pipeline import TestShaderDeepBakingPipeline
     from tests.in_blender.test_engine_export_and_simulator_pipeline import TestEngineExportAndSimulatorPipeline
     from tests.in_blender.test_geometry_prep_and_cleanup_ops_pipeline import TestGeometryPrepAndCleanupOpsPipeline
+    from tests.in_blender.test_v1_e2e_contracts_pipeline import TestV1E2EContractsPipeline
 
     suite = unittest.TestSuite()
     loader = unittest.TestLoader()
@@ -255,6 +256,7 @@ def _load_in_blender_suite() -> unittest.TestSuite:
     suite.addTests(loader.loadTestsFromTestCase(TestShaderDeepBakingPipeline))
     suite.addTests(loader.loadTestsFromTestCase(TestEngineExportAndSimulatorPipeline))
     suite.addTests(loader.loadTestsFromTestCase(TestGeometryPrepAndCleanupOpsPipeline))
+    suite.addTests(loader.loadTestsFromTestCase(TestV1E2EContractsPipeline))
     return suite
 
 
