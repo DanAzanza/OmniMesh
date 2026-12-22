@@ -110,6 +110,7 @@ _SUBMODULE_NAMES: tuple[str, ...] = (
     "exporters.engine_export",
     "exporters._msfs_cfg_helpers",
     "exporters.msfs_cfg_export",
+    "exporters.msfs_gltf_patcher",
     "exporters.msfs_export",
     "exporters.ue5_export",
     "exporters.unity_export",

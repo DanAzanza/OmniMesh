@@ -38,6 +38,7 @@ from .base import (
 )
 from .engine_export import AssetExportPayload, AssetMeshResolver
 from .msfs_cfg_export import export_msfs_package_configs
+from .msfs_gltf_patcher import collect_tier_materials, patch_msfs_gltf_materials
 
 if TYPE_CHECKING:
     import bpy
@@ -514,6 +515,16 @@ class MSFSExporter(EngineExporterBase):
                 export_tangents=True,
                 export_animations=True,
             )
+            if os.path.isfile(gltf_path):
+                tier_materials = collect_tier_materials(tier_objs)
+                patch_summary = patch_msfs_gltf_materials(gltf_path, tier_materials)
+                if patch_summary.patched_count > 0:
+                    logger.info(
+                        "Patched %d MSFS special material(s) in LOD%d glTF (%s)",
+                        patch_summary.patched_count,
+                        tier_idx,
+                        ", ".join(patch_summary.extensions_used_added) or "extensions updated",
+                    )
         except (
             OmniMeshError,
             RuntimeError,
