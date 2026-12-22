@@ -1,0 +1,1 @@
+python scripts/run_visual_qa.py
