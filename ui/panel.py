@@ -240,30 +240,34 @@ def _draw_lod_card_header(
     is_impostor: bool,
     is_generated: bool,
     is_soloed: bool,
+    any_soloed: bool = False,
 ) -> None:
     row_hdr = card.row(align=True)
     header_text = f"{tier_name} (Impostor)" if is_impostor else tier_name
     header_icon = "IMAGE_DATA" if is_impostor else "MESH_DATA"
     row_hdr.label(text=header_text, icon=header_icon)
 
+    right = row_hdr.row(align=True)
+    right.alignment = "RIGHT"
     if is_generated:
-        row_hdr.label(text="", icon="CHECKMARK")
+        right.label(text="", icon="CHECKMARK")
     else:
-        row_hdr.label(text="New")
+        right.label(text="New")
 
-    sub_solo = row_hdr.row(align=True)
+    sub_solo = right.row(align=True)
     sub_solo.enabled = is_generated
+    solo_icon = "HIDE_ON" if (any_soloed and not is_soloed) else "HIDE_OFF"
     op_solo = sub_solo.operator(
         "omnimesh.solo_lod_tier",
         text="",
-        icon="HIDE_OFF" if is_soloed else "HIDE_ON",
+        icon=solo_icon,
         depress=is_soloed,
     )
     if op_solo is not None:
         op_solo.tier_index = idx
 
     if idx > 0 and total_tiers > 1:
-        op_del = row_hdr.operator("omnimesh.remove_lod_tier", text="", icon="X", emboss=False)
+        op_del = right.operator("omnimesh.remove_lod_tier", text="", icon="X", emboss=False)
         if op_del is not None:
             op_del.tier_index = idx
 
@@ -277,6 +281,7 @@ def _draw_lod_card(
     total_tiers: int,
     *,
     simple_mode: bool = False,
+    any_soloed: bool = False,
 ) -> None:
     card = box_lod.box()
     card.use_property_split = False
@@ -305,6 +310,7 @@ def _draw_lod_card(
         is_impostor=is_impostor,
         is_generated=is_generated,
         is_soloed=is_soloed,
+        any_soloed=any_soloed,
     )
 
     # Row 2: Materials (never display LOD0 or projected counts for ungenerated LOD1+)
@@ -352,8 +358,18 @@ def _draw_lod_tiers_section(box_lod: Any, props: Any, base_tris: int, base_mats:
     lod0_actual = props.lods[0].actual_tris
     eff_tris = int(lod0_actual) if isinstance(lod0_actual, (int, float)) and lod0_actual > 0 else base_tris
     total_tiers = len(props.lods)
+    any_soloed = any(t.is_soloed is True for t in props.lods)
     for idx, tier in enumerate(props.lods):
-        _draw_lod_card(box_lod, tier, idx, eff_tris, base_mats, total_tiers, simple_mode=simple_mode)
+        _draw_lod_card(
+            box_lod,
+            tier,
+            idx,
+            eff_tris,
+            base_mats,
+            total_tiers,
+            simple_mode=simple_mode,
+            any_soloed=any_soloed,
+        )
     box_lod.separator(factor=0.6)
     box_lod.row(align=True).operator("omnimesh.add_lod_tier", text="Add LOD Tier", icon="ADD")
     box_lod.row(align=True).prop(props, "cull_screen_size_pct", text="Cull at Screen Size", slider=False)
@@ -460,16 +476,22 @@ def _draw_tab_export(layout: Any, context: Any, props: Any) -> None:
     row2_exp.operator("omnimesh.export_engine_package", text="Export", icon="PACKAGE")
 
 
+def _get_selected_raw_meshes(context: Any) -> list[Any]:
+    selected: list[Any] = []
+    seen: set[int] = set()
+    for obj in [context.active_object, *(context.selected_objects or ())]:
+        if obj is not None and id(obj) not in seen and is_object_valid(obj) and obj.type == "MESH":
+            seen.add(id(obj))
+            selected.append(obj)
+    return selected
+
+
 def _has_valid_target(context: Any, props: Any, base_meshes: list[Any]) -> bool:
     if base_meshes:
         return True
     if (props.active_asset or "ALL") != "AUTO":
         return False
-    active_obj = context.active_object
-    if active_obj is not None and is_object_valid(active_obj) and active_obj.type == "MESH":
-        return True
-    sel_objs = context.selected_objects or ()
-    return any(is_object_valid(obj) and obj.type == "MESH" for obj in sel_objs)
+    return bool(_get_selected_raw_meshes(context))
 
 
 def _draw_scope_banner(layout: Any, context: Any, props: Any) -> list[Any]:
@@ -492,7 +514,18 @@ def _draw_scope_banner(layout: Any, context: Any, props: Any) -> list[Any]:
     if active_val == "AUTO":
         eff_name = resolve_effective_asset_name(context, props)
         base_meshes = get_asset_base_meshes(context, eff_name) if eff_name else []
-        layout.label(text=f"↳ Active in Outliner: '{eff_name}' ({len(base_meshes)} Meshes)", icon="OUTLINER_COLLECTION")
+        if base_meshes:
+            layout.label(
+                text=f"↳ Active in Outliner: '{eff_name}' ({len(base_meshes)} Meshes)",
+                icon="OUTLINER_COLLECTION",
+            )
+            return base_meshes
+        raw_meshes = _get_selected_raw_meshes(context)
+        if raw_meshes:
+            noun = "Mesh" if len(raw_meshes) == 1 else "Meshes"
+            layout.label(text=f"↳ Selected Raw Mesh: '{eff_name}' ({len(raw_meshes)} {noun})", icon="MESH_DATA")
+        else:
+            layout.label(text=f"↳ Active in Outliner: '{eff_name}' (0 Meshes)", icon="OUTLINER_COLLECTION")
         return base_meshes
     base_meshes = get_asset_base_meshes(context, active_val)
     layout.label(text=f"↳ Target: '{active_val}' ({len(base_meshes)} LOD0 Meshes)", icon="CHECKMARK")

@@ -19,6 +19,7 @@ class _LayoutNode:
     def __init__(self, kind: str = "root") -> None:
         self.kind = kind
         self.enabled = True
+        self.alignment = "EXPAND"
         self.use_property_split = False
         self.scale_y = 1.0
         self.calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
@@ -123,7 +124,7 @@ def test_flat_scope_header_and_auto_disabling_across_tabs(monkeypatch: Any) -> N
         init_ops = [args for args, _ in root.all_calls("operator") if args and args[0] == "omnimesh.initialize_asset"]
         assert len(init_ops) == 1
 
-    # 2. AUTO with a selected raw mesh in viewport keeps lower body enabled
+    # 2. AUTO with a selected raw mesh in viewport keeps lower body enabled and avoids '(0 Meshes)'
     raw_mesh = SimpleNamespace(name="RawCube", type="MESH")
     props.active_asset = "AUTO"
     props.ui_active_tab = "LODS"
@@ -136,6 +137,8 @@ def test_flat_scope_header_and_auto_disabling_across_tabs(monkeypatch: Any) -> N
     panel.draw(ctx_auto)
     body_cols_auto = [c for c in root_auto.children if c.kind == "column"]
     assert len(body_cols_auto) == 1 and body_cols_auto[0].enabled is True
+    assert any(kw.get("text") == "↳ Selected Raw Mesh: 'RawCube' (1 Mesh)" for _, kw in root_auto.all_calls("label"))
+    assert not any("(0 Meshes)" in str(kw.get("text", "")) for _, kw in root_auto.all_calls("label"))
 
     # 3. Named asset with resolved base meshes enables body column
     props.active_asset = "Fuselage"
@@ -158,31 +161,39 @@ def test_flat_scope_header_and_auto_disabling_across_tabs(monkeypatch: Any) -> N
 def test_draw_lod_card_four_rows_modes_impostor_and_solo_state(monkeypatch: Any) -> None:
     monkeypatch.setattr(panel_mod, "bpy", MagicMock())
 
-    # 1. LOD0: 4 read-only rows, solo enabled with HIDE_ON, no remove button
+    # 1. LOD0: 4 read-only rows, right-aligned controls, HIDE_OFF when nothing is soloed, no remove button
     box0 = _LayoutNode()
     t0 = _make_tier(name="LOD0", actual_tris=1200, mat_slots_count=3, is_soloed=False)
-    panel_mod._draw_lod_card(box0, t0, 0, 1200, 3, 3, simple_mode=False)
+    panel_mod._draw_lod_card(box0, t0, 0, 1200, 3, 3, simple_mode=False, any_soloed=False)
     card0 = box0.children[0]
     assert len(card0.children) == 4
     labels0 = [kw.get("text") for _, kw in card0.all_calls("label")]
     assert labels0 == ["LOD0", "", "Materials: 3", "Tris: 1,200", "Screen Size: 100%"]
-    solo_row0 = card0.children[0].children[0]
+    right0 = card0.children[0].children[0]
+    assert right0.alignment == "RIGHT"
+    solo_row0 = right0.children[0]
     assert solo_row0.enabled is True
     solo_args0, solo_kw0 = solo_row0.calls[0][1], solo_row0.calls[0][2]
     assert solo_args0[0] == "omnimesh.solo_lod_tier"
-    assert solo_kw0["icon"] == "HIDE_ON" and solo_kw0["depress"] is False
+    assert solo_kw0["icon"] == "HIDE_OFF" and solo_kw0["depress"] is False
     assert solo_kw0["_op"].tier_index == 0
     assert not any(args and args[0] == "omnimesh.remove_lod_tier" for args, _ in card0.all_calls("operator"))
+
+    # 1b. Non-soloed LOD0 shows HIDE_ON when another tier IS soloed
+    box0_other = _LayoutNode()
+    panel_mod._draw_lod_card(box0_other, t0, 0, 1200, 3, 3, simple_mode=False, any_soloed=True)
+    solo_kw0_other = box0_other.children[0].children[0].children[0].children[0].calls[0][2]
+    assert solo_kw0_other["icon"] == "HIDE_ON" and solo_kw0_other["depress"] is False
 
     # 2. Ungenerated LOD1 in ADVANCED mode: Materials: TBD even with stale/projected mat_slots_count=3
     box1 = _LayoutNode()
     t1_new = _make_tier(name="LOD1", actual_tris=0, mat_slots_count=3, target_tris_pct=50.0, screen_size_pct=45.0)
-    panel_mod._draw_lod_card(box1, t1_new, 1, 1200, 3, 3, simple_mode=False)
+    panel_mod._draw_lod_card(box1, t1_new, 1, 1200, 3, 3, simple_mode=False, any_soloed=False)
     card1 = box1.children[0]
     assert len(card1.children) == 4
     labels1 = [kw.get("text") for _, kw in card1.all_calls("label")]
     assert labels1 == ["LOD1", "New", "Materials: TBD"]
-    assert card1.children[0].children[0].enabled is False
+    assert card1.children[0].children[0].children[0].enabled is False
     props1 = [(args[1], kw.get("text")) for args, kw in card1.all_calls("prop")]
     assert props1 == [("target_tris_pct", "Tris (~600)"), ("screen_size_pct", "Screen Size (12.0m)")]
 
@@ -191,11 +202,11 @@ def test_draw_lod_card_four_rows_modes_impostor_and_solo_state(monkeypatch: Any)
     t1_gen = _make_tier(
         name="LOD1", actual_tris=580, mat_slots_count=2, target_tris_pct=50.0, screen_size_pct=40.0, is_soloed=True
     )
-    panel_mod._draw_lod_card(box1_gen, t1_gen, 1, 1200, 3, 3, simple_mode=True)
+    panel_mod._draw_lod_card(box1_gen, t1_gen, 1, 1200, 3, 3, simple_mode=True, any_soloed=True)
     card1_gen = box1_gen.children[0]
     labels1_gen = [kw.get("text") for _, kw in card1_gen.all_calls("label")]
     assert labels1_gen == ["LOD1", "", "Materials: 2", "Tris: 580 / ~600", "Screen Size: 40% (12.0m)"]
-    solo_kw1 = card1_gen.children[0].children[0].calls[0][2]
+    solo_kw1 = card1_gen.children[0].children[0].children[0].calls[0][2]
     assert solo_kw1["icon"] == "HIDE_OFF" and solo_kw1["depress"] is True
     assert not card1_gen.all_calls("prop")
 
@@ -318,11 +329,14 @@ def test_lod_preset_popover_modes_column_alignment_and_generate_popover_removed(
 
 
 def test_solo_lod_tier_toggles_collections_impostor_and_rejects_invalid(monkeypatch: Any) -> None:
-    def _make_coll(name: str) -> SimpleNamespace:
+    def _make_coll(name: str, *, extra_hidden_helper: bool = False) -> SimpleNamespace:
         obj = SimpleNamespace(name=f"{name}_Mesh", hide_viewport=False)
-        return SimpleNamespace(name=name, hide_viewport=False, objects=[obj], all_objects=[obj])
+        objs = [obj]
+        if extra_hidden_helper:
+            objs.append(SimpleNamespace(name=f"{name}_HiddenHelper", hide_viewport=True))
+        return SimpleNamespace(name=name, hide_viewport=False, objects=objs, all_objects=objs)
 
-    c0 = _make_coll("Jet_LOD0")
+    c0 = _make_coll("Jet_LOD0", extra_hidden_helper=True)
     c1 = _make_coll("Jet_LOD1")
     c_imp = _make_coll("Jet_Impostor")
     lc0 = SimpleNamespace(collection=c0, children=[], exclude=True, hide_viewport=True)
@@ -350,18 +364,18 @@ def test_solo_lod_tier_toggles_collections_impostor_and_rejects_invalid(monkeypa
 
     op: Any = object.__new__(lod_ops_mod.LOD_OT_solo_lod_tier)
 
-    # 1. Solo LOD1: hides LOD0 + Impostor, shows LOD1 and unhides its LayerCollection
+    # 1. Solo LOD1: hides LOD0 + Impostor, shows LOD1 + LayerCollection without mutating individual obj.hide_viewport
     op.tier_index = 1
     assert op.execute(ctx) == {"FINISHED"}
-    assert c0.hide_viewport is True and c0.objects[0].hide_viewport is True
-    assert c1.hide_viewport is False and c1.objects[0].hide_viewport is False
-    assert c_imp.hide_viewport is True and c_imp.objects[0].hide_viewport is True
+    assert c0.hide_viewport is True and c1.hide_viewport is False and c_imp.hide_viewport is True
+    assert c0.objects[0].hide_viewport is False and c0.objects[1].hide_viewport is True
     assert lc1.exclude is False and lc1.hide_viewport is False
     assert [t.is_soloed for t in props.lods] == [False, True, False]
 
-    # 2. Clicking LOD1 again un-solos everything
+    # 2. Clicking LOD1 again un-solos collections while preserving user-hidden helper object state
     assert op.execute(ctx) == {"FINISHED"}
-    assert all(not c.hide_viewport and not c.objects[0].hide_viewport for c in (c0, c1, c_imp))
+    assert all(not c.hide_viewport for c in (c0, c1, c_imp))
+    assert c0.objects[0].hide_viewport is False and c0.objects[1].hide_viewport is True
     assert [t.is_soloed for t in props.lods] == [False, False, False]
 
     # 3. Solo impostor tier resolves {base_name}_Impostor cleanly
@@ -384,3 +398,55 @@ def test_solo_lod_tier_toggles_collections_impostor_and_rejects_invalid(monkeypa
     monkeypatch.setattr(lod_ops_mod, "resolve_blend_data", lambda _ctx: bdata_empty)
     op.tier_index = 0
     assert op.execute(ctx) == {"CANCELLED"}
+
+
+def test_clear_lod_solo_state_on_generate_remove_and_reset(monkeypatch: Any) -> None:
+    c0 = SimpleNamespace(name="Car_LOD0", hide_viewport=True)
+    c1 = SimpleNamespace(name="Car_LOD1", hide_viewport=False)
+    bdata = SimpleNamespace(collections=[c0, c1])
+
+    class _TierList(list[Any]):
+        def remove(self, idx: Any) -> None:
+            del self[int(idx)]
+
+    t0 = _make_tier(name="LOD0", is_soloed=False, lod_index=0, level_index=0)
+    t1 = _make_tier(name="LOD1", is_soloed=True, lod_index=1, level_index=1)
+    props = SimpleNamespace(
+        lods=_TierList([t0, t1]),
+        export_base_name="Car",
+        active_lod_index=1,
+        is_side_by_side_active=False,
+        lod_preset_is_dirty=True,
+    )
+    ctx = SimpleNamespace(active_object=SimpleNamespace(name="Car_LOD0"), view_layer=None)
+
+    monkeypatch.setattr(lod_ops_mod, "bpy", MagicMock())
+    monkeypatch.setattr(lod_ops_mod, "_resolve_props", lambda _ctx: props)
+    monkeypatch.setattr(lod_ops_mod, "resolve_blend_data", lambda _ctx: bdata)
+    monkeypatch.setattr(lod_ops_mod, "resolve_effective_asset_name", lambda _ctx, _p: "Car")
+    monkeypatch.setattr(lod_ops_mod, "tag_view3d_redraw", MagicMock())
+    monkeypatch.setattr(lod_ops_mod, "safe_report", MagicMock())
+
+    # 1. LOD_OT_remove_lod_tier un-solos LOD0 before removing soloed LOD1
+    op_rm: Any = object.__new__(lod_ops_mod.LOD_OT_remove_lod_tier)
+    op_rm.tier_index = 1
+    assert op_rm.execute(ctx) == {"FINISHED"}
+    assert c0.hide_viewport is False and t0.is_soloed is False
+
+    # 2. LOD_OT_generate_all clears solo state before regenerating
+    c0.hide_viewport = True
+    t0.is_soloed = True
+    monkeypatch.setattr(lod_ops_mod, "get_asset_base_meshes", lambda _ctx, _n: [SimpleNamespace(name="Car")])
+    monkeypatch.setattr(lod_ops_mod, "get_associated_armature", lambda _m: None)
+    monkeypatch.setattr(lod_ops_mod, "_run_generation_with_progress", lambda *_a, **_kw: (True, "OK"))
+    op_gen: Any = object.__new__(lod_ops_mod.LOD_OT_generate_all)
+    assert op_gen.execute(ctx) == {"FINISHED"}
+    assert c0.hide_viewport is False and t0.is_soloed is False
+
+    # 3. LOD_OT_reset_to_preset clears solo state before re-projecting tiers
+    c0.hide_viewport = True
+    t0.is_soloed = True
+    monkeypatch.setattr(lod_ops_mod, "project_preset_tiers", lambda *_a, **_kw: None)
+    op_rst: Any = object.__new__(lod_ops_mod.LOD_OT_reset_to_preset)
+    assert op_rst.execute(ctx) == {"FINISHED"}
+    assert c0.hide_viewport is False and t0.is_soloed is False

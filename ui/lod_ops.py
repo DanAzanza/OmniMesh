@@ -157,6 +157,7 @@ class LOD_OT_reset_to_preset(Operator):
         if props is None:
             return {"CANCELLED"}
 
+        _clear_lod_solo_state(context, props)
         project_preset_tiers(props, context, ignore_cache=True)
         props.lod_preset_is_dirty = False
         tag_view3d_redraw(context)
@@ -265,6 +266,8 @@ class LOD_OT_generate_all(Operator):
                 cast("Any", bpy.ops).omnimesh.toggle_side_by_side()
             except (RuntimeError, AttributeError) as exc:
                 logger.debug("Side-by-side reset skipped before generate_all: %s", exc)
+
+        _clear_lod_solo_state(context, props)
 
         asset_name = resolve_effective_asset_name(context, props)
         mesh_objs = (get_asset_base_meshes(context, asset_name) if asset_name else []) or get_selected_mesh_objects(
@@ -385,6 +388,7 @@ class LOD_OT_remove_lod_tier(Operator):
             safe_report(self, {"WARNING"}, "Cannot remove base tier (LOD0).")
             return {"CANCELLED"}
 
+        _clear_lod_solo_state(context, props)
         removed_name = props.lods[target_idx].name
         props.lods.remove(target_idx)
 
@@ -521,20 +525,32 @@ def _unhide_layer_collection_for(layer_coll: Any, target_coll: Any) -> bool:
 
 def _set_collection_viewport_hidden(coll: Any, *, hidden: bool, view_layer: Any) -> None:
     coll.hide_viewport = hidden
-    seen: set[int] = set()
-    objs = list(coll.objects)
-    all_objs = coll.all_objects
-    if all_objs is not None:
-        objs.extend(all_objs)
-    for obj in objs:
-        if id(obj) in seen:
-            continue
-        seen.add(id(obj))
-        obj.hide_viewport = hidden
     if not hidden and view_layer is not None:
         root_lc = view_layer.layer_collection
         if root_lc is not None:
             _unhide_layer_collection_for(root_lc, coll)
+
+
+def _clear_lod_solo_state(context: Any, props: Any, *, base_name: str | None = None) -> None:
+    """Restores visibility for all sibling LOD collections and clears ``is_soloed`` flags."""
+    if not any(tier.is_soloed is True for tier in props.lods):
+        return
+    bdata = resolve_blend_data(context)
+    if bdata is not None:
+        active_obj = context.active_object
+        fallback_name = active_obj.name if active_obj is not None else ""
+        resolved = base_name or resolve_effective_asset_name(context, props) or props.export_base_name or fallback_name
+        eff_base = resolved.split("_LOD")[0]
+        if eff_base:
+            tier_colls, impostor_coll = _find_sibling_lod_collections(bdata, eff_base)
+            all_colls: list[Any] = list(tier_colls.values())
+            if impostor_coll is not None and impostor_coll not in all_colls:
+                all_colls.append(impostor_coll)
+            view_layer = context.view_layer
+            for coll in all_colls:
+                _set_collection_viewport_hidden(coll, hidden=False, view_layer=view_layer)
+    for tier in props.lods:
+        tier.is_soloed = False
 
 
 class LOD_OT_solo_lod_tier(Operator):

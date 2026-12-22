@@ -301,6 +301,7 @@ def test_draw_lod_card_clean_header_and_no_duplicate_pct(monkeypatch: Any) -> No
     mock_row = MagicMock()
     mock_box.box.return_value = mock_card
     mock_card.row.return_value = mock_row
+    mock_row.row.return_value = mock_row
 
     tier1 = MagicMock(
         actual_tris=420,
@@ -394,6 +395,7 @@ def test_simple_ratios_and_clean_panel_ui_labels(monkeypatch: Any) -> None:
     mock_row = MagicMock()
     mock_box.box.return_value = mock_card
     mock_card.row.return_value = mock_row
+    mock_row.row.return_value = mock_row
 
     tier_new = MagicMock(
         actual_tris=0,
