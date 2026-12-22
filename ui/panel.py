@@ -388,6 +388,10 @@ def _draw_tab_export(layout: Any, context: Any, props: Any) -> None:
     row_path_exp = box_exp.row(align=True)
     row_path_exp.use_property_split = False
     row_path_exp.prop(props, "export_directory", text="Path")
+    if props.target_engine == "UE5":
+        row_nanite = box_exp.row(align=True)
+        row_nanite.use_property_split = False
+        row_nanite.prop(props, "ue5_enable_nanite", text="Enable Nanite")
     row2_exp = box_exp.row(align=True)
     row2_exp.use_property_split = False
     row2_exp.scale_y = 1.2

@@ -19,7 +19,17 @@ else:
 
 
 class LODToolEngineSettingsMixin:
-    """MSFS export/legacy and Engine Import properties mixed into LODToolSettings."""
+    """UE5/MSFS export and Engine Import properties mixed into LODToolSettings."""
+
+    # Unreal Engine 5 Export Settings
+    ue5_enable_nanite: BoolProperty(
+        name="Enable Nanite",
+        default=False,
+        description=(
+            "Export LOD0 + UCX colliders only (skipping LOD1+ tiers and LODGroup wrapper) "
+            "and configure build_nanite=True in the generated UE5 import script for static meshes"
+        ),
+    )
 
     # MSFS Package & Export Settings
     msfs_export_full_package: BoolProperty(

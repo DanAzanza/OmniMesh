@@ -141,6 +141,15 @@ def _draw_lod_preset_chunking_box(layout: Any, props: Any) -> None:
         box_chunk.prop(props, "hlod_proxy_voxel_size", text="Voxel Shell Size (m)")
 
 
+def _draw_ue5_export_options_box(layout: Any, props: Any) -> None:
+    layout.separator()
+    box_ue5_opts = layout.box()
+    box_ue5_opts.use_property_split = True
+    box_ue5_opts.use_property_decorate = False
+    box_ue5_opts.label(text="Unreal Engine 5 Options", icon="PREFERENCES")
+    box_ue5_opts.prop(props, "ue5_enable_nanite", text="Enable Nanite")
+
+
 def _draw_msfs_export_options_box(layout: Any, props: Any) -> None:
     layout.separator()
     box_msfs_opts = layout.box()
@@ -448,6 +457,8 @@ class OMNIMESH_PT_popover_export_preset(Panel):
         layout.prop(props, "bake_animations", text="Bake Skeletal Animations")
         if props.target_engine == "MSFS_2024":
             _draw_msfs_export_options_box(layout, props)
+        elif props.target_engine == "UE5":
+            _draw_ue5_export_options_box(layout, props)
 
         layout.separator()
         layout.label(text="Export Maps & Channel Routing", icon="NODE_MATERIAL")

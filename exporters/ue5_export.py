@@ -51,6 +51,7 @@ import unreal
 
 ASSET_NAME = {asset_name_repr}
 IS_SKELETAL = {is_skeletal_repr}
+ENABLE_NANITE = {enable_nanite_repr}
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DEST_PATH = f"/Game/OmniMesh/{{ASSET_NAME}}"
 
@@ -70,7 +71,8 @@ def import_omnimesh_asset():
     options.set_editor_property("import_textures", True)
     if not IS_SKELETAL:
         sm_data = options.get_editor_property("static_mesh_import_data")
-        sm_data.set_editor_property("import_mesh_lods", True)
+        sm_data.set_editor_property("build_nanite", ENABLE_NANITE)
+        sm_data.set_editor_property("import_mesh_lods", not ENABLE_NANITE)
         sm_data.set_editor_property("auto_generate_collision", False)
         sm_data.set_editor_property("combine_meshes", False)
 
@@ -208,9 +210,15 @@ def _restore_single_parent_and_matrix(
         logger.debug("Restoring %s failed: %s", label, exc)
 
 
-def _gather_export_objects(payload: AssetExportPayload) -> list[bpy.types.Object]:
+def _gather_export_objects(payload: AssetExportPayload, *, lod0_only: bool = False) -> list[bpy.types.Object]:
     export_objects: list[bpy.types.Object] = []
-    for tier_idx in sorted(payload.lod_tiers.keys()):
+    if not payload.lod_tiers:
+        return export_objects
+    if lod0_only:
+        tier_keys = [0] if 0 in payload.lod_tiers else [min(payload.lod_tiers.keys())]
+    else:
+        tier_keys = sorted(payload.lod_tiers.keys())
+    for tier_idx in tier_keys:
         for obj in payload.lod_tiers[tier_idx]:
             if not is_impostor_object(obj, payload) and obj not in export_objects:
                 export_objects.append(obj)
@@ -237,12 +245,14 @@ class UE5Exporter(EngineExporterBase):
     """Exports static and skeletal meshes plus ``UCX_`` colliders as UE5-ready FBX packages."""
 
     @staticmethod
-    def generate_import_script_py(asset_name: str, is_skeletal: bool = False) -> str:
+    def generate_import_script_py(asset_name: str, is_skeletal: bool = False, enable_nanite: bool = False) -> str:
         """Generates an Unreal Engine 5 Editor Python script to import FBX and packed PBR textures."""
         safe_name = sanitize_filename(asset_name, fallback="SM_Asset")
+        effective_nanite = bool(enable_nanite) and not bool(is_skeletal)
         return _UE5_IMPORT_SCRIPT_TEMPLATE.format(
             asset_name_repr=repr(safe_name),
             is_skeletal_repr=repr(bool(is_skeletal)),
+            enable_nanite_repr=repr(effective_nanite),
         )
 
     @classmethod
@@ -252,6 +262,8 @@ class UE5Exporter(EngineExporterBase):
         clean_name: str,
         is_skeletal: bool,
         warnings: list[str] | None = None,
+        *,
+        enable_nanite: bool = False,
     ) -> None:
         """Writes {clean_name}_ue5_import.py alongside the exported FBX."""
         _ = warnings
@@ -259,7 +271,7 @@ class UE5Exporter(EngineExporterBase):
         try:
             atomic_write_text(
                 script_path,
-                cls.generate_import_script_py(clean_name, is_skeletal=is_skeletal),
+                cls.generate_import_script_py(clean_name, is_skeletal=is_skeletal, enable_nanite=enable_nanite),
                 encoding="utf-8",
                 prefix="omnimesh_ue5_",
                 sync=True,
@@ -421,6 +433,8 @@ class UE5Exporter(EngineExporterBase):
         orig_matrices: dict[bpy.types.Object, mathutils.Matrix],
         prep_warnings: list[str],
         tx_state: _UE5TxState,
+        *,
+        enable_nanite: bool = False,
     ) -> str:
         """Selects export targets, sets up LODGroup if needed, invokes FBX export, and writes script."""
         vl = context.view_layer
@@ -433,7 +447,7 @@ class UE5Exporter(EngineExporterBase):
                 obj.select_set(True)
             if vl is not None and vl.objects is not None:
                 vl.objects.active = armature_obj
-        elif is_chunked_asset:
+        elif is_chunked_asset or enable_nanite:
             for obj in export_objects + collider_objects:
                 obj.select_set(True)
             if vl is not None and vl.objects is not None:
@@ -461,7 +475,12 @@ class UE5Exporter(EngineExporterBase):
             secondary_bone_axis="X",
             armature_nodetype="NULL",
         )
-        cls._write_ue5_import_script(export_dir, clean_name, is_skeletal=armature_obj is not None)
+        cls._write_ue5_import_script(
+            export_dir,
+            clean_name,
+            is_skeletal=armature_obj is not None,
+            enable_nanite=enable_nanite and armature_obj is None,
+        )
         return fbx_path
 
     @staticmethod
@@ -493,6 +512,8 @@ class UE5Exporter(EngineExporterBase):
         payload: AssetExportPayload,
         export_objects: list[bpy.types.Object],
         cleanup_warnings: list[str],
+        *,
+        enable_nanite: bool = False,
     ) -> str:
         """Runs scoped visibility, collider renaming, FBX export, and transactional rollback."""
         bdata_objs = bdata.objects if bdata is not None else None
@@ -505,7 +526,7 @@ class UE5Exporter(EngineExporterBase):
         orig_parents = {obj: obj.parent for obj in export_objects}
         orig_col_parents = {c: c.parent for c in collider_objects}
         orig_matrices, orig_inverses = cls._capture_transform_state(
-            export_objects, collider_objects, armature_obj, is_chunked
+            export_objects, collider_objects, armature_obj, is_chunked or enable_nanite
         )
         prep_warnings: list[str] = []
 
@@ -539,6 +560,7 @@ class UE5Exporter(EngineExporterBase):
                         orig_matrices,
                         prep_warnings,
                         tx_state,
+                        enable_nanite=enable_nanite,
                     )
                 finally:
                     cls._restore_ue5_export_state(
@@ -580,15 +602,35 @@ class UE5Exporter(EngineExporterBase):
         bdata_in = kwargs.get("blend_data")
         bdata = cast("BlendData | None", bdata_in) if bdata_in is not None else context.blend_data
         payload = AssetMeshResolver.resolve_payload(context, clean_name, blend_data=bdata)
-        export_objects = _gather_export_objects(payload) if payload.lod_tiers else []
+        requested_nanite = bool(kwargs.get("enable_nanite", False))
+        if requested_nanite and payload.armature_obj is not None:
+            logger.info(
+                "UE5 export: Enable Nanite applies to static meshes only; "
+                "falling back to standard skeletal export for '%s'.",
+                clean_name,
+            )
+            effective_nanite = False
+        else:
+            effective_nanite = requested_nanite
+
+        export_objects = _gather_export_objects(payload, lod0_only=effective_nanite) if payload.lod_tiers else []
         if not export_objects:
             return False, f"No generated LOD objects found for '{asset_name}'"
 
         cleanup_warnings: list[str] = []
         try:
             fbx_path = cls._execute_export_transaction(
-                context, bdata, clean_name, resolved_dir, payload, export_objects, cleanup_warnings
+                context,
+                bdata,
+                clean_name,
+                resolved_dir,
+                payload,
+                export_objects,
+                cleanup_warnings,
+                enable_nanite=effective_nanite,
             )
+            if effective_nanite:
+                return True, f"UE5 FBX package (Nanite, LOD0 only) exported to: {fbx_path}"
             return True, f"UE5 FBX package exported to: {fbx_path}"
         except ExportPipelineError as exc:
             return False, str(exc)

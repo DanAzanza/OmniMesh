@@ -528,6 +528,12 @@ class LOD_OT_export_engine_package(Operator):
                 else asset_name.split("_Interior")[0]
             )
 
+        try:
+            raw_nanite = props.ue5_enable_nanite
+            enable_nanite = isinstance(raw_nanite, (bool, int)) and bool(raw_nanite)
+        except AttributeError:
+            enable_nanite = False
+
         success, message = ExporterManager.export_asset(
             context,
             target,
@@ -536,6 +542,7 @@ class LOD_OT_export_engine_package(Operator):
             blend_data=bdata,
             full_package=full_pkg,
             package_name=pkg_base,
+            enable_nanite=enable_nanite,
         )
         if success:
             safe_report(self, {"INFO"}, f"[LOD Export] {message}")
