@@ -260,6 +260,13 @@ def _run_gui_worker() -> None:
     import bpy
     import mathutils
 
+    def _disable_splash_screen() -> None:
+        prefs = bpy.context.preferences
+        if prefs is not None:
+            prefs.view.show_splash = False
+
+    _disable_splash_screen()
+
     args = _parse_worker_args()
     output_dir = args.output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -475,6 +482,7 @@ def _run_gui_worker() -> None:
     def _step_setup_and_generate() -> None:
         if args.blend_file is not None:
             bpy.ops.wm.open_mainfile(filepath=str(args.blend_file.resolve()))
+            _disable_splash_screen()
             scene = bpy.context.scene
             assert scene is not None
             mesh_objs = [o for o in scene.objects if o.type == "MESH"]
