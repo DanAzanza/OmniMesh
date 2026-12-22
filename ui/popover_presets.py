@@ -318,9 +318,9 @@ class OMNIMESH_PT_popover_lod_preset(Panel):
         layout.row(align=True).prop(props, "lod_ui_mode", expand=True)
         layout.prop(props, "tau_sse", slider=False, text="Visual Stability (τ_sse)")
         if props.lod_ui_mode == "SIMPLE":
-            row_ratios = layout.row(align=True)
-            row_ratios.prop(props, "lod_simple_tris_ratio", text="Tris Ratio", slider=False)
-            row_ratios.prop(props, "lod_simple_screen_ratio", text="Screen Ratio", slider=False)
+            col_ratios = layout.column(align=True)
+            col_ratios.prop(props, "lod_simple_tris_ratio", text="Tris Ratio", slider=False)
+            col_ratios.prop(props, "lod_simple_screen_ratio", text="Screen Ratio", slider=False)
         else:
             layout.separator()
             layout.row(align=True).label(text="Preset Tiers & Budgets", icon="MESH_DATA")

@@ -290,6 +290,7 @@ class LOD_OT_generate_all(Operator):
         if not success:
             safe_report(self, {"ERROR"}, msg)
             return {"CANCELLED"}
+        _isolate_lod0_collection(context, props, base_name=base_name, bdata=bdata)
         tag_view3d_redraw(context)
         safe_report(self, {"INFO"}, msg)
         return {"FINISHED"}
@@ -529,6 +530,22 @@ def _set_collection_viewport_hidden(coll: Any, *, hidden: bool, view_layer: Any)
         root_lc = view_layer.layer_collection
         if root_lc is not None:
             _unhide_layer_collection_for(root_lc, coll)
+
+
+def _isolate_lod0_collection(context: Any, props: Any, *, base_name: str, bdata: Any) -> None:
+    """Hides LOD1+ and impostor sibling collections after generation so LOD0 displays without Z-fighting."""
+    tier_colls, impostor_coll = _find_sibling_lod_collections(bdata, base_name)
+    all_colls: list[Any] = list(tier_colls.values())
+    if impostor_coll is not None and impostor_coll not in all_colls:
+        all_colls.append(impostor_coll)
+    lod0_coll = tier_colls.get(0)
+    if lod0_coll is None or len(all_colls) <= 1 or not props.lods:
+        return
+    view_layer = context.view_layer
+    for coll in all_colls:
+        _set_collection_viewport_hidden(coll, hidden=(coll != lod0_coll), view_layer=view_layer)
+    for idx, tier in enumerate(props.lods):
+        tier.is_soloed = idx == 0
 
 
 def _clear_lod_solo_state(context: Any, props: Any, *, base_name: str | None = None) -> None:

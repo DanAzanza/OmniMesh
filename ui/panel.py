@@ -404,9 +404,9 @@ def _draw_tab_lods(layout: Any, context: Any, props: Any, *, base_meshes: list[A
     box_lod.prop(props, "tau_sse", text="Visual Stability (τ_sse)", slider=False)
     is_simple_mode = props.lod_ui_mode == "SIMPLE"
     if is_simple_mode and props.lods:
-        row_ratios = box_lod.row(align=True)
-        row_ratios.prop(props, "lod_simple_tris_ratio", text="Tris Ratio", slider=False)
-        row_ratios.prop(props, "lod_simple_screen_ratio", text="Screen Ratio", slider=False)
+        col_ratios = box_lod.column(align=True)
+        col_ratios.prop(props, "lod_simple_tris_ratio", text="Tris Ratio", slider=False)
+        col_ratios.prop(props, "lod_simple_screen_ratio", text="Screen Ratio", slider=False)
 
     meshes = _resolve_mesh_list(context, props, context.active_object, base_meshes)
     base_tris = _calculate_base_tris(props, meshes)

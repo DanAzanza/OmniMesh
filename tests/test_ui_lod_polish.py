@@ -433,15 +433,29 @@ def test_clear_lod_solo_state_on_generate_remove_and_reset(monkeypatch: Any) -> 
     assert op_rm.execute(ctx) == {"FINISHED"}
     assert c0.hide_viewport is False and t0.is_soloed is False
 
-    # 2. LOD_OT_generate_all clears solo state before regenerating
+    # 2. LOD_OT_generate_all clears solo state before regenerating and isolates LOD0 on success
     c0.hide_viewport = True
+    c1.hide_viewport = False
     t0.is_soloed = True
+    t1 = _make_tier(name="LOD1", is_soloed=False, lod_index=1, level_index=1)
+    props.lods.append(t1)
     monkeypatch.setattr(lod_ops_mod, "get_asset_base_meshes", lambda _ctx, _n: [SimpleNamespace(name="Car")])
     monkeypatch.setattr(lod_ops_mod, "get_associated_armature", lambda _m: None)
     monkeypatch.setattr(lod_ops_mod, "_run_generation_with_progress", lambda *_a, **_kw: (True, "OK"))
     op_gen: Any = object.__new__(lod_ops_mod.LOD_OT_generate_all)
     assert op_gen.execute(ctx) == {"FINISHED"}
-    assert c0.hide_viewport is False and t0.is_soloed is False
+    assert c0.hide_viewport is False and c1.hide_viewport is True
+    assert t0.is_soloed is True and t1.is_soloed is False
+
+    # Failure case leaves LOD0 visible and solo flags cleared
+    c0.hide_viewport = True
+    c1.hide_viewport = False
+    t0.is_soloed = False
+    t1.is_soloed = True
+    monkeypatch.setattr(lod_ops_mod, "_run_generation_with_progress", lambda *_a, **_kw: (False, "boom"))
+    assert op_gen.execute(ctx) == {"CANCELLED"}
+    assert c0.hide_viewport is False and c1.hide_viewport is False
+    assert t0.is_soloed is False and t1.is_soloed is False
 
     # 3. LOD_OT_reset_to_preset clears solo state before re-projecting tiers
     c0.hide_viewport = True

@@ -330,6 +330,8 @@ class LOD_OT_toggle_side_by_side(Operator):
             restored = _restore_side_by_side(bdata, context, view_layer, restore_names)
             _ACTIVE_SBS_ASSETS.clear()
             props.is_side_by_side_active = False
+            for idx, tier in enumerate(props.lods or ()):
+                tier.is_soloed = idx == 0
             safe_report(self, {"INFO"}, f"Restored LOD alignment to original positions ({restored} objects).")
             tag_view3d_redraw(context)
             return {"FINISHED"}
@@ -351,6 +353,8 @@ class LOD_OT_toggle_side_by_side(Operator):
         _ACTIVE_SBS_ASSETS.clear()
         _ACTIVE_SBS_ASSETS.extend(asset_lods.keys())
         props.is_side_by_side_active = True
+        for tier in props.lods or ():
+            tier.is_soloed = False
         safe_report(self, {"INFO"}, f"Side-by-side inspection active: arranged {arranged} objects across tiers.")
         tag_view3d_redraw(context)
         return {"FINISHED"}

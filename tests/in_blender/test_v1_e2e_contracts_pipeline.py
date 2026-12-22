@@ -679,6 +679,11 @@ class TestV1E2EContractsPipeline(unittest.TestCase):
             coll1 = bpy.data.collections.get(f"{asset_name}_LOD1")
             coll2 = bpy.data.collections.get(f"{asset_name}_LOD2")
             assert coll0 is not None and coll1 is not None and coll2 is not None
+            self.assertFalse(coll0.hide_viewport)
+            self.assertTrue(coll1.hide_viewport)
+            self.assertTrue(coll2.hide_viewport)
+            self.assertTrue(props.lods[0].is_soloed)
+            self.assertFalse(any(t.is_soloed for t in props.lods[1:]))
 
             # 1. Solo LOD1
             self.assertEqual(ops.solo_lod_tier(tier_index=1), {"FINISHED"})
@@ -710,6 +715,10 @@ class TestV1E2EContractsPipeline(unittest.TestCase):
             self.assertEqual(ops.solo_lod_tier(tier_index=1), {"FINISHED"})
             self.assertTrue(coll0.hide_viewport)
             self.assertEqual(ops.generate_all(), {"FINISHED"})
+            coll1_after = bpy.data.collections.get(f"{asset_name}_LOD1")
+            assert coll1_after is not None
             self.assertFalse(coll0.hide_viewport)
-            self.assertFalse(any(t.is_soloed for t in props.lods))
+            self.assertTrue(coll1_after.hide_viewport)
+            self.assertTrue(props.lods[0].is_soloed)
+            self.assertFalse(any(t.is_soloed for t in props.lods[1:]))
             self.assertTrue(helper_obj.hide_viewport)

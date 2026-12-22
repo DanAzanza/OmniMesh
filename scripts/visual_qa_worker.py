@@ -602,7 +602,10 @@ def _run_gui_worker() -> None:
             shot_name = f"{5 + idx:02d}_viewport_lod{idx}.png"
 
             def _solo(k: int = idx) -> None:
-                cast("_BpyOpsWithOmniMeshProto", bpy.ops).omnimesh.solo_lod_tier(tier_index=k)
+                p = getattr(bpy.context.scene, "lod_tool", None)
+                already_soloed = bool(p is not None and 0 <= k < len(p.lods) and p.lods[k].is_soloed is True)
+                if not already_soloed:
+                    cast("_BpyOpsWithOmniMeshProto", bpy.ops).omnimesh.solo_lod_tier(tier_index=k)
                 _configure_viewport()
 
             actions.append(_solo)
