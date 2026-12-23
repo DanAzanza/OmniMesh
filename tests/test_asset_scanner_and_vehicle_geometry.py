@@ -94,12 +94,12 @@ class _FakeMeshObj:
 def test_asset_scanner_missing_context_and_tree_traversal() -> None:
     """Verify get_available_asset_names guards and recursive scene.collection fallback."""
     with patch.object(asset_scanner, "bpy", None):
-        assert asset_scanner.get_available_asset_names(None, blend_data=MagicMock()) == []
+        assert asset_scanner.get_available_asset_names(None) == []
 
     fake_bpy = MagicMock()
     ctx_no_scene: Any = SimpleNamespace(scene=None)
     with patch.object(asset_scanner, "bpy", fake_bpy):
-        assert asset_scanner.get_available_asset_names(ctx_no_scene, blend_data=MagicMock()) == []
+        assert asset_scanner.get_available_asset_names(ctx_no_scene) == []
 
     fuselage = _FakeMeshObj("DA62_Fuselage", [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)])
     lod0_coll = _FakeCollection("DA62_LOD0", objects=[fuselage], no_all_objects=True)
@@ -110,15 +110,13 @@ def test_asset_scanner_missing_context_and_tree_traversal() -> None:
     scene = SimpleNamespace(collection=scene_root)
     ctx: Any = SimpleNamespace(scene=scene, view_layer=None, active_object=None, selected_objects=[])
 
-    # Empty blend_data missing context vs explicit DependencyInjectionError when blend_data is None
+    # Explicit bpy.data binding via fake_bpy
     with patch.object(asset_scanner, "bpy", fake_bpy):
-        with pytest.raises(asset_scanner.DependencyInjectionError, match="blend_data"):
-            asset_scanner.get_available_asset_names(ctx, blend_data=None)  # type: ignore[arg-type]
-
         explicit_bdata: Any = SimpleNamespace(
             collections=_CollDict({c.name: c for c in (lod0_coll, hidden_coll, lod1_coll, config_coll)})
         )
-        assert asset_scanner.get_available_asset_names(ctx, blend_data=explicit_bdata) == ["DA62"]
+        fake_bpy.data = explicit_bdata
+        assert asset_scanner.get_available_asset_names(ctx) == ["DA62"]
 
         # Auxiliary collections & trigger meshes must be excluded, while _LOD1_Replica prefix is preserved
         aux_imp = _FakeCollection("DA62_Interactions", objects=[fuselage])
@@ -129,7 +127,8 @@ def test_asset_scanner_missing_context_and_tree_traversal() -> None:
                 {"DA62_Interactions": aux_imp, "DA62_Attachments": aux_att, "Jet_LOD1_Replica": replica_col}
             )
         )
-        assert asset_scanner.get_available_asset_names(ctx, blend_data=bdata2) == ["Jet_LOD1_Replica"]
+        fake_bpy.data = bdata2
+        assert asset_scanner.get_available_asset_names(ctx) == ["Jet_LOD1_Replica"]
 
 
 def test_asset_scanner_resolve_name_base_meshes_and_scan_state() -> None:
@@ -154,6 +153,7 @@ def test_asset_scanner_resolve_name_base_meshes_and_scan_state() -> None:
     bdata: Any = SimpleNamespace(collections=MagicMock(get=col_map.get, __iter__=lambda s: iter(col_map.values())))
     # Make blend_data.collections iterable with list behavior
     bdata.collections = _CollDict(col_map)
+    fake_bpy.data = bdata
 
     scene_root = _FakeCollection("Scene Collection", children=[c_lod0, c_lod1, c_imp])
     active_lc = SimpleNamespace(collection=c_lod1)
@@ -170,34 +170,32 @@ def test_asset_scanner_resolve_name_base_meshes_and_scan_state() -> None:
 
     with patch.object(asset_scanner, "bpy", fake_bpy):
         # 1. Explicit active_asset property
-        assert (
-            asset_scanner.resolve_effective_asset_name(ctx, _FakeAssetProps("CustomAsset"), blend_data=bdata)
-            == "CustomAsset"
-        )
+        assert asset_scanner.resolve_effective_asset_name(ctx, _FakeAssetProps("CustomAsset")) == "CustomAsset"
         # 2. Active layer collection resolution (strips _LOD1)
-        assert asset_scanner.resolve_effective_asset_name(ctx, _FakeAssetProps("AUTO"), blend_data=bdata) == "Plane"
+        assert asset_scanner.resolve_effective_asset_name(ctx, _FakeAssetProps("AUTO")) == "Plane"
         # 3. Active object users_collection resolution when no active_layer_collection
         ctx.view_layer = None
-        assert asset_scanner.resolve_effective_asset_name(ctx, None, blend_data=bdata) == "Plane"
+        assert asset_scanner.resolve_effective_asset_name(ctx, None) == "Plane"
         # 4. Available list fallback and finally 'Asset'
         ctx.active_object = None
-        assert asset_scanner.resolve_effective_asset_name(ctx, None, blend_data=bdata) == "Plane"
+        assert asset_scanner.resolve_effective_asset_name(ctx, None) == "Plane"
         empty_bdata: Any = SimpleNamespace(collections=_CollDict({}))
-        assert asset_scanner.resolve_effective_asset_name(ctx, None, blend_data=empty_bdata) == "Asset"
+        saved_bdata = fake_bpy.data
+        fake_bpy.data = empty_bdata
+        assert asset_scanner.resolve_effective_asset_name(ctx, None) == "Asset"
+        fake_bpy.data = saved_bdata
 
-        # Explicit blend_data DI enforcement + active-object fallback when asset collection is missing
-        with pytest.raises(asset_scanner.DependencyInjectionError, match="blend_data"):
-            asset_scanner.get_asset_collection(ctx, "Plane", blend_data=None)  # type: ignore[arg-type]
-        assert asset_scanner.get_asset_collection(ctx, "Plane", blend_data=bdata) == c_lod0
+        # Active-object fallback when asset collection is missing
+        assert asset_scanner.get_asset_collection(ctx, "Plane") == c_lod0
         trig_mesh = _FakeMeshObj("Plane_Click", [(0, 0, 0)], props={"_is_trigger": True})
         role_trig = _FakeMeshObj("Plane_Volume", [(0, 0, 0)], props={"_omnimesh_role": "INTERACTION_VOLUME"})
         c_lod0.objects.extend([trig_mesh, role_trig])
-        assert asset_scanner.get_asset_base_meshes(ctx, "Plane", blend_data=bdata) == [body]
+        assert asset_scanner.get_asset_base_meshes(ctx, "Plane") == [body]
         ctx.selected_objects = []
         ctx.active_object = body
-        assert asset_scanner.get_asset_base_meshes(ctx, "UnknownAsset", blend_data=empty_bdata) == [body]
+        assert asset_scanner.get_asset_base_meshes(ctx, "UnknownAsset") == [body]
 
-        state = asset_scanner.scan_asset_state(ctx, "Plane", blend_data=bdata)
+        state = asset_scanner.scan_asset_state(ctx, "Plane")
         assert state["base_meshes"] == [body]
         assert 0 in state["existing_tiers"]
         assert 1 in state["existing_tiers"]

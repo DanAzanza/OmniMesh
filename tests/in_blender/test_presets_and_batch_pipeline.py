@@ -173,9 +173,9 @@ class TestPresetsAndBatchPipeline(unittest.TestCase):
     def test_config_preset_spawner_empty_scene_seaplane_live(self) -> None:
         """Verify ConfigPresetSpawner populates spatial, spot lights, and cameras on a scene with 0 lights/cameras."""
         try:
-            from core.preset_spawner import ConfigPresetSpawner
+            from core.preset_spawner import spawn_preset_objects
         except (ImportError, ValueError):
-            from ...core.preset_spawner import ConfigPresetSpawner
+            from ...core.preset_spawner import spawn_preset_objects
 
         with in_blender_sandbox() as scene:
             if scene is None or bpy is None:
@@ -190,11 +190,10 @@ class TestPresetsAndBatchPipeline(unittest.TestCase):
             mesh_objs = create_hierarchy_fixture("FloatPlane")
             self.assertTrue(len(mesh_objs) >= 1)
             seaplane = ConfigPresetManager.get_preset("plane_seaplane")
-            added = ConfigPresetSpawner.spawn_preset_objects(
+            added = spawn_preset_objects(
                 bpy.context,
                 "FloatPlane",
                 seaplane,
-                blend_data=bpy.data,
             )
             self.assertGreater(added, 10)
             self.assertTrue(any(light.type == "SPOT" for light in bpy.data.lights))

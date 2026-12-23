@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 try:
     from ..core.exceptions import OmniMeshError
-    from ..core.msfs.cst_parser import MSFSCSTParser
+    from ..core.msfs.camera_cst import parse_cameras_file, serialize_and_save_cameras
     from ..core.msfs.models import CameraDefinition
     from ..core.msfs.transforms import (
         blender_focal_length_to_msfs_zoom,
@@ -33,7 +33,7 @@ try:
         resolve_config_target_asset,
         unregister_classes,
     )
-    from .utils import resolve_blend_data, safe_report
+    from .utils import safe_report
     from .vehicle_helpers import (
         acquire_updated_depsgraph,
         apply_object_parent,
@@ -46,7 +46,7 @@ try:
     )
 except (ImportError, ValueError):
     from core.exceptions import OmniMeshError
-    from core.msfs.cst_parser import MSFSCSTParser
+    from core.msfs.camera_cst import parse_cameras_file, serialize_and_save_cameras
     from core.msfs.models import CameraDefinition
     from core.msfs.transforms import (
         blender_focal_length_to_msfs_zoom,
@@ -65,7 +65,7 @@ except (ImportError, ValueError):
         resolve_config_target_asset,
         unregister_classes,
     )
-    from ui.utils import resolve_blend_data, safe_report
+    from ui.utils import safe_report
     from ui.vehicle_helpers import (
         acquire_updated_depsgraph,
         apply_object_parent,
@@ -118,7 +118,6 @@ def get_or_create_cameras_collection(
 
 
 def _ensure_eyepoint_marker(
-    bdata: Any,
     target_eye_col: Any,
     datum_empty: Any,
     eyepoint_ft: tuple[float, float, float],
@@ -133,7 +132,7 @@ def _ensure_eyepoint_marker(
         None,
     )
     if eye_empty is None:
-        eye_empty = bdata.objects.new("Eyepoint", None)
+        eye_empty = bpy.data.objects.new("Eyepoint", None)
         target_eye_col.objects.link(eye_empty)
         if datum_empty is not None:
             apply_object_parent(eye_empty, datum_empty)
@@ -150,7 +149,6 @@ def _ensure_eyepoint_marker(
 
 
 def _upsert_vehicle_camera(
-    bdata: Any,
     target_col: Any,
     cam: Any,
     eye_empty: Any,
@@ -169,8 +167,8 @@ def _upsert_vehicle_camera(
         None,
     )
     if cam_obj is None:
-        camera_data = bdata.cameras.new(name=cam_name)
-        cam_obj = bdata.objects.new(cam_name, camera_data)
+        camera_data = bpy.data.cameras.new(name=cam_name)
+        cam_obj = bpy.data.objects.new(cam_name, camera_data)
         target_col.objects.link(cam_obj)
     else:
         cam_obj.name = cam_name
@@ -204,15 +202,17 @@ def _upsert_vehicle_camera(
     return True
 
 
-def _collect_camera_candidates(context: Any, bdata: Any) -> list[Any]:
+def _collect_camera_candidates(context: Any) -> list[Any]:
     candidates = [
         o
         for o in (getattr(context.scene, "objects", None) or ())
         if o.get("msfs_camera_index") is not None or o.get("msfs_id") == "VIEWS:eyepoint"
     ]
-    if candidates or bdata is None or getattr(bdata, "objects", None) is None:
+    if candidates or bpy is None or getattr(bpy.data, "objects", None) is None:
         return candidates
-    return [o for o in bdata.objects if o.get("msfs_camera_index") is not None or o.get("msfs_id") == "VIEWS:eyepoint"]
+    return [
+        o for o in bpy.data.objects if o.get("msfs_camera_index") is not None or o.get("msfs_id") == "VIEWS:eyepoint"
+    ]
 
 
 def _collect_camera_updates(
@@ -292,12 +292,12 @@ class OMNIMESH_OT_import_msfs_cameras(Operator):
         if not target_file or not os.path.isfile(target_file):
             safe_report(self, {"ERROR"}, "Please select a valid cameras.cfg file.")
             return {"CANCELLED"}
-        bdata = resolve_blend_data(context)
+        bdata = bpy.data if bpy is not None else None
         if bdata is None:
             safe_report(self, {"ERROR"}, "BlendData is not available for importing cameras.")
             return {"CANCELLED"}
         try:
-            cam_config = MSFSCSTParser.parse_cameras_file(target_file)
+            cam_config = parse_cameras_file(target_file)
         except (OmniMeshError, OSError, ValueError, RuntimeError) as exc:
             logger.error("Failed parsing cameras.cfg from %s: %s", target_file, exc)
             safe_report(self, {"ERROR"}, f"Failed parsing cameras.cfg: {exc}")
@@ -317,9 +317,9 @@ class OMNIMESH_OT_import_msfs_cameras(Operator):
             safe_report(self, {"ERROR"}, "Could not create cameras collection.")
             return {"CANCELLED"}
 
-        datum_empty = find_scene_datum(context, bdata, asset_name=base_asset)
+        datum_empty = find_scene_datum(context, asset_name=base_asset)
         unit_scale = _safe_unit_scale(context.scene)
-        eye_empty = _ensure_eyepoint_marker(bdata, target_eye_col, datum_empty, cam_config.eyepoint_ft, unit_scale)
+        eye_empty = _ensure_eyepoint_marker(target_eye_col, datum_empty, cam_config.eyepoint_ft, unit_scale)
         if eye_empty is None:
             safe_report(self, {"ERROR"}, "Failed to create Eyepoint empty.")
             return {"CANCELLED"}
@@ -330,9 +330,7 @@ class OMNIMESH_OT_import_msfs_cameras(Operator):
         count = 0
         for cam in cam_config.cameras:
             target_col = inte_col if (cam.origin == "Virtual Cockpit" and inte_col) else ext_col
-            if target_col is not None and _upsert_vehicle_camera(
-                bdata, target_col, cam, eye_empty, datum_empty, unit_scale
-            ):
+            if target_col is not None and _upsert_vehicle_camera(target_col, cam, eye_empty, datum_empty, unit_scale):
                 count += 1
         if props is not None:
             props.msfs_cameras_cfg_path = target_file
@@ -366,13 +364,12 @@ class OMNIMESH_OT_export_msfs_cameras(Operator):
             safe_report(self, {"ERROR"}, "Valid cameras.cfg path must be specified.")
             return {"CANCELLED"}
         try:
-            cam_config = MSFSCSTParser.parse_cameras_file(target_file)
+            cam_config = parse_cameras_file(target_file)
         except (OmniMeshError, OSError, ValueError, RuntimeError) as exc:
             safe_report(self, {"ERROR"}, f"Failed reading {target_file}: {exc}")
             return {"CANCELLED"}
 
-        bdata = resolve_blend_data(context)
-        candidate_objs = _collect_camera_candidates(context, bdata)
+        candidate_objs = _collect_camera_candidates(context)
         if not candidate_objs:
             safe_report(self, {"WARNING"}, "No cameras found in scene to synchronize.")
             return {"CANCELLED"}
@@ -384,7 +381,7 @@ class OMNIMESH_OT_export_msfs_cameras(Operator):
             if props is not None
             else ""
         )
-        datum_empty = find_scene_datum(context, bdata, asset_name=target_asset)
+        datum_empty = find_scene_datum(context, asset_name=target_asset)
         eye_empty = next(
             (
                 o
@@ -402,7 +399,7 @@ class OMNIMESH_OT_export_msfs_cameras(Operator):
             cam_config, candidate_objs, eye_empty, datum_empty, depsgraph, unit_scale
         )
         try:
-            backup_path = MSFSCSTParser.serialize_and_save_cameras(
+            backup_path = serialize_and_save_cameras(
                 config=cam_config,
                 updated_cameras=updated_cams,
                 updated_eyepoint_ft=updated_eyepoint_ft,
@@ -469,7 +466,7 @@ class OMNIMESH_OT_restore_scene_camera(Operator):
     def execute(self, context: Any) -> set[Any]:
         if not bpy or not context or not getattr(context, "scene", None):
             return {"CANCELLED"}
-        bdata = resolve_blend_data(context)
+        bdata = bpy.data if bpy is not None else None
         prev_name = context.scene.get("omnimesh_previous_scene_camera")
         if prev_name and bdata is not None and prev_name in bdata.objects:
             orig_cam = bdata.objects[prev_name]

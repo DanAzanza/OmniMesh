@@ -47,15 +47,15 @@ Rather than mutating viewport selection or destructive modifier stacks, OmniMesh
 * **Decision:** Implement a dedicated CST parser and serializer (`core/msfs/`, `exporters/msfs_cfg_export.py`) that preserves comments, indentation, encoding/BOM, and untouched SDK parameters losslessly while enforcing monotonic attachment indices and injecting missing spatial keys on write.
 * **Trade-off:** Higher parser complexity than `configparser`, eliminated risk of silent SDK config corruption on roundtrip export.
 
-### ADR-3: Explicit `blend_data` DI & Transactional Export Rollback
-* **Context:** Direct global `bpy.context` and `bpy.data` lookups couple domain logic to live UI sessions, making headless unit testing brittle and risking half-mutated scenes when an export fails mid-flight.
-* **Decision:** Pass `blend_data` and scene context explicitly into domain functions (`core/compat.py`, `core/units.py`). Wrap exporter mutations (temporary `UCX_` renames, `LODGroup` empties, collection/layer visibility, billboard constraints) in `try...finally` rollback guards via `scoped_export_visibility` (`exporters/base.py`).
-* **Trade-off:** Slightly more explicit function signatures, in exchange for deterministic unit tests, safe multi-scene isolation, and zero stuck scene state after errors.
+### ADR-3: Explicit `context`/`scene` Passing & Transactional Export Rollback
+* **Context:** Direct global `bpy.context` lookups couple domain logic to active UI viewports and break multi-scene baking/timers, while mid-flight export errors risk leaving half-mutated scenes.
+* **Decision:** Access Blender's process-wide `bpy.data` datablock pool directly, while passing `context`/`scene` explicitly into domain functions (`core/compat.py`, `core/units.py`). Wrap exporter mutations (temporary `UCX_` renames, `LODGroup` empties, collection/layer visibility, billboard constraints) in `try...finally` rollback guards via `scoped_export_visibility` (`exporters/base.py`).
+* **Trade-off:** Explicit scene/context parameters without redundant `blend_data` DI plumbing, keeping multi-scene isolation deterministic and preventing stuck scene state after errors.
 
 ### ADR-4: Automated Architecture Gates & Maintainability at Scale
 * **Context:** Supporting three moving engine ecosystems (MSFS 2024, Unreal Engine 5, Unity 6) plus a broad asset pipeline inside a single Blender extension creates long-term drift and maintainability risks.
 * **Decision:** Enforce structural invariants continuously via [`scripts/audit_architecture.py`](../scripts/audit_architecture.py) (AST checks) and [`scripts/verify_ci.py`](../scripts/verify_ci.py):
-  * Zero `bpy.context` / `bpy.data` leaks in `core/` and `exporters/`.
+  * Zero `bpy.context` leaks in `core/` and `exporters/` (`bpy.data` is accessed directly as Blender's singleton datablock pool).
   * Zero `ui/` imports in `core/` and `exporters/`.
   * Zero bare `except: pass`, unallowlisted `cast(Any, ...)`, or untyped `Any` in domain signatures.
   * Monotonic ratchets on legacy `getattr`/`hasattr` usage and `# type: ignore` directives.

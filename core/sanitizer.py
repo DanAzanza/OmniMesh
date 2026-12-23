@@ -17,11 +17,11 @@ from typing import TYPE_CHECKING
 
 from .exceptions import TopologyError
 from .topology_repair import (
-    TopologyRepairEngine,
     TopologyRepairOptions,
     _refresh_bmesh_tables,
     find_connected_face_islands,
     merge_doubles_bmesh,
+    execute_tier1_topological_repair,
 )
 
 logger = logging.getLogger(__name__)
@@ -163,198 +163,188 @@ def _is_closed_manifold_shell(shell: list[bmesh.types.BMFace]) -> bool:
     return True
 
 
-class MeshSanitizer:
+def _purge_duplicate_faces(bm: bmesh.types.BMesh | None) -> int:
     """
-    Production-grade mesh sanitization and topology repair engine.
-    Strictly preserves UV seams, vertex deform groups, custom split normals, and material signatures.
+    Detects and removes exact duplicate coplanar faces sharing the same vertex set.
+    Purges only if face normals are collinear (dot > 0.999), preserving intentional
+    double-sided geometry (foliage cards, hair ribbons, cloth).
     """
+    if not bmesh or not bm or not bm.faces or len(bm.faces) == 0:
+        return 0
 
-    @classmethod
-    def _purge_duplicate_faces(cls, bm: bmesh.types.BMesh | None) -> int:
-        """
-        Detects and removes exact duplicate coplanar faces sharing the same vertex set.
-        Purges only if face normals are collinear (dot > 0.999), preserving intentional
-        double-sided geometry (foliage cards, hair ribbons, cloth).
-        """
-        if not bmesh or not bm or not bm.faces or len(bm.faces) == 0:
-            return 0
+    try:
+        bm.faces.ensure_lookup_table()
+        bm.normal_update()
+    except BMESH_OP_ERRORS as exc:
+        raise TopologyError(f"BMesh faces lookup table failed: {exc}. Verify BMesh instance is valid.") from exc
 
-        try:
-            bm.faces.ensure_lookup_table()
-            bm.normal_update()
-        except BMESH_OP_ERRORS as exc:
-            raise TopologyError(f"BMesh faces lookup table failed: {exc}. Verify BMesh instance is valid.") from exc
+    vert_set_to_faces: dict[frozenset[bmesh.types.BMVert], list[bmesh.types.BMFace]] = {}
+    for f in bm.faces:
+        if not f.is_valid:
+            continue
+        vert_set_to_faces.setdefault(frozenset(f.verts), []).append(f)
 
-        vert_set_to_faces: dict[frozenset[bmesh.types.BMVert], list[bmesh.types.BMFace]] = {}
-        for f in bm.faces:
-            if not f.is_valid:
-                continue
-            vert_set_to_faces.setdefault(frozenset(f.verts), []).append(f)
+    faces_to_delete: list[bmesh.types.BMVert | bmesh.types.BMEdge | bmesh.types.BMFace] = []
+    for face_list in vert_set_to_faces.values():
+        if len(face_list) > 1:
+            faces_to_delete.extend(_collect_duplicate_faces_in_group(face_list))
 
-        faces_to_delete: list[bmesh.types.BMVert | bmesh.types.BMEdge | bmesh.types.BMFace] = []
-        for face_list in vert_set_to_faces.values():
-            if len(face_list) > 1:
-                faces_to_delete.extend(_collect_duplicate_faces_in_group(face_list))
+    if not faces_to_delete:
+        return 0
 
-        if not faces_to_delete:
-            return 0
+    try:
+        bmesh.ops.delete(bm, geom=faces_to_delete, context="FACES_ONLY")
+        _refresh_bmesh_tables(bm, "_purge_duplicate_faces")
+        return len(faces_to_delete)
+    except BMESH_OP_ERRORS as exc:
+        raise TopologyError(f"Failed deleting duplicate faces: {exc}. Verify mesh topology is valid.") from exc
 
-        try:
-            bmesh.ops.delete(bm, geom=faces_to_delete, context="FACES_ONLY")
-            _refresh_bmesh_tables(bm, "_purge_duplicate_faces")
-            return len(faces_to_delete)
-        except BMESH_OP_ERRORS as exc:
-            raise TopologyError(f"Failed deleting duplicate faces: {exc}. Verify mesh topology is valid.") from exc
 
-    @classmethod
-    def execute_tier0_pure_hygiene(
-        cls, bm: bmesh.types.BMesh | None, min_edge_length: float = 1e-7, min_face_area: float = 1e-12
-    ) -> dict[str, int]:
-        """
-        Tier 0: Pure Geometric Hygiene (Uncritical, safe, always executed).
-        Executes multi-pass fixed-point iteration until complete convergence (max 3 passes).
-        """
-        total_stats = {
-            "zero_faces": 0,
-            "zero_edges": 0,
-            "wire_edges": 0,
-            "loose_verts": 0,
-            "duplicate_faces": 0,
-        }
-        if not bmesh or not bm or bm.verts is None:
-            return total_stats
-        if not math.isfinite(min_edge_length) or min_edge_length < 0.0:
-            raise TopologyError(
-                f"Invalid min_edge_length={min_edge_length!r} in Tier 0 hygiene. Provide a finite non-negative float."
-            )
-        if not math.isfinite(min_face_area) or min_face_area < 0.0:
-            raise TopologyError(
-                f"Invalid min_face_area={min_face_area!r} in Tier 0 hygiene. Provide a finite non-negative float."
-            )
-
-        _refresh_bmesh_tables(bm, "Tier 0 initialization")
-        area_thresh = max(1e-15, min_face_area)
-        edge_thresh = max(1e-12, min_edge_length)
-
-        for pass_idx in range(3):
-            dup_cnt = cls._purge_duplicate_faces(bm) if (pass_idx == 0 or total_stats["zero_edges"] > 0) else 0
-            zf_cnt = _purge_zero_area_faces(bm, area_thresh)
-            ze_cnt = _collapse_zero_length_edges(bm, edge_thresh)
-            we_cnt = _purge_wire_edges(bm)
-            lv_cnt = _purge_loose_verts(bm)
-
-            total_stats["duplicate_faces"] += dup_cnt
-            total_stats["zero_faces"] += zf_cnt
-            total_stats["zero_edges"] += ze_cnt
-            total_stats["wire_edges"] += we_cnt
-            total_stats["loose_verts"] += lv_cnt
-
-            if (dup_cnt + zf_cnt + ze_cnt + we_cnt + lv_cnt) == 0:
-                break
-
-        _refresh_bmesh_tables(bm, "Tier 0 completion")
+def execute_tier0_pure_hygiene(
+    bm: bmesh.types.BMesh | None, min_edge_length: float = 1e-7, min_face_area: float = 1e-12
+) -> dict[str, int]:
+    """
+    Tier 0: Pure Geometric Hygiene (Uncritical, safe, always executed).
+    Executes multi-pass fixed-point iteration until complete convergence (max 3 passes).
+    """
+    total_stats = {
+        "zero_faces": 0,
+        "zero_edges": 0,
+        "wire_edges": 0,
+        "loose_verts": 0,
+        "duplicate_faces": 0,
+    }
+    if not bmesh or not bm or bm.verts is None:
         return total_stats
-
-    @staticmethod
-    def merge_doubles_boundary_safe(bm: bmesh.types.BMesh | None, dist: float = 1e-5) -> int:
-        """
-        Merges coincident vertices within finite weld distance (>= 1e-8).
-        Safely validates vertex/edge/face tables and returns the count of merged vertices.
-        """
-        if not bmesh:
-            return 0
-        return merge_doubles_bmesh(bm, dist=dist, ops_remove_doubles=bmesh.ops.remove_doubles)
-
-    @classmethod
-    def execute_tier2_pipeline_guards(
-        cls, bm: bmesh.types.BMesh | None, normal_recalc_policy: str = "MANIFOLD_ONLY"
-    ) -> dict[str, int | bool]:
-        """
-        Tier 2: Pipeline & Normal/Material Guards.
-        - MANIFOLD_ONLY (Default): Recalculates outward normals ONLY on strictly closed 2-manifold shells.
-          Protects foliage cards, single-sided cloth, inverted outline shells, and open meshes.
-        - FORCE_ALL: Flood-fills outward normal recalculation across entire mesh.
-        - OFF: Keeps face winding untouched.
-        """
-        if normal_recalc_policy not in _VALID_NORMAL_POLICIES:
-            raise ValueError(
-                f"Invalid normal_recalc_policy {normal_recalc_policy!r}; expected one of {sorted(_VALID_NORMAL_POLICIES)}."
-            )
-        if not bmesh or not bm or not bm.faces or len(bm.faces) == 0 or normal_recalc_policy == "OFF":
-            return {"recalculated_normals": False}
-
-        try:
-            bm.faces.ensure_lookup_table()
-            bm.edges.ensure_lookup_table()
-        except BMESH_OP_ERRORS as exc:
-            raise TopologyError(
-                f"BMesh lookup table initialization failed in Tier 2: {exc}. Verify BMesh instance is valid."
-            ) from exc
-
-        if normal_recalc_policy == "FORCE_ALL":
-            try:
-                bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
-                return {"recalculated_normals": True, "forced_all_aligned": len(bm.faces)}
-            except BMESH_OP_ERRORS as exc:
-                raise TopologyError(
-                    f"Forced normal recalculation failed: {exc}. Verify mesh topology is valid."
-                ) from exc
-
-        islands = find_connected_face_islands(bm)
-        all_closed_faces = [f for shell in islands if _is_closed_manifold_shell(shell) for f in shell]
-        if not all_closed_faces:
-            return {"recalculated_normals": False}
-
-        try:
-            bmesh.ops.recalc_face_normals(bm, faces=all_closed_faces)
-            return {"recalculated_normals": True, "manifold_faces_aligned": len(all_closed_faces)}
-        except BMESH_OP_ERRORS as exc:
-            raise TopologyError(f"Manifold normal recalculation failed: {exc}. Verify mesh topology is valid.") from exc
-
-    @classmethod
-    def sanitize_mesh_full(
-        cls,
-        bm: bmesh.types.BMesh | None,
-        options: SanitizeOptions | None = None,
-    ) -> dict[str, int | bool]:
-        """
-        Coordinates full 3-tier mesh sanitation & repair pipeline.
-        Returns comprehensive summary statistics dictionary.
-        """
-        if not bmesh or not bm:
-            return {}
-
-        opts = options or SanitizeOptions()
-        stats: dict[str, int | bool] = {}
-
-        # Tier 0: Pure Geometric Hygiene (Uncritical, Always Active)
-        stats.update(cls.execute_tier0_pure_hygiene(bm))
-
-        actual_weld = bool(opts.enable_weld and math.isfinite(opts.epsilon_merge) and opts.epsilon_merge > 1e-6)
-        actual_cull = bool(opts.enable_cull_micro_islands and math.isfinite(opts.w_crit) and opts.w_crit > 1e-6)
-
-        # Tier 1: Topological Repair (Critical / Opt-in)
-        repair_opts = TopologyRepairOptions(
-            enable_weld=actual_weld,
-            weld_dist=opts.epsilon_merge,
-            enable_split_non_manifold=opts.enable_split_non_manifold,
-            enable_fill_holes=opts.enable_fill_holes,
-            hole_max_edges=opts.hole_max_edges,
-            enable_triangulate_ngons=opts.enable_triangulate_ngons,
-            enable_cull_micro_islands=actual_cull,
-            island_size_threshold=opts.w_crit,
-            world_matrix=opts.world_matrix,
+    if not math.isfinite(min_edge_length) or min_edge_length < 0.0:
+        raise TopologyError(
+            f"Invalid min_edge_length={min_edge_length!r} in Tier 0 hygiene. Provide a finite non-negative float."
         )
-        tier1_stats = TopologyRepairEngine.execute_tier1_topological_repair(bm, options=repair_opts)
-        stats.update(tier1_stats)
+    if not math.isfinite(min_face_area) or min_face_area < 0.0:
+        raise TopologyError(
+            f"Invalid min_face_area={min_face_area!r} in Tier 0 hygiene. Provide a finite non-negative float."
+        )
 
-        if tier1_stats.get("welded_verts", 0) > 0:
-            post_weld = cls.execute_tier0_pure_hygiene(bm)
-            for k, v in post_weld.items():
-                stats[k] = int(stats.get(k, 0)) + v
+    _refresh_bmesh_tables(bm, "Tier 0 initialization")
+    area_thresh = max(1e-15, min_face_area)
+    edge_thresh = max(1e-12, min_edge_length)
 
-        # Tier 2: Pipeline & Normal Guards
-        tier2_stats = cls.execute_tier2_pipeline_guards(bm, normal_recalc_policy=opts.normal_recalc_policy)
-        stats.update(tier2_stats)
+    for pass_idx in range(3):
+        dup_cnt = _purge_duplicate_faces(bm) if (pass_idx == 0 or total_stats["zero_edges"] > 0) else 0
+        zf_cnt = _purge_zero_area_faces(bm, area_thresh)
+        ze_cnt = _collapse_zero_length_edges(bm, edge_thresh)
+        we_cnt = _purge_wire_edges(bm)
+        lv_cnt = _purge_loose_verts(bm)
 
-        return stats
+        total_stats["duplicate_faces"] += dup_cnt
+        total_stats["zero_faces"] += zf_cnt
+        total_stats["zero_edges"] += ze_cnt
+        total_stats["wire_edges"] += we_cnt
+        total_stats["loose_verts"] += lv_cnt
+
+        if (dup_cnt + zf_cnt + ze_cnt + we_cnt + lv_cnt) == 0:
+            break
+
+    _refresh_bmesh_tables(bm, "Tier 0 completion")
+    return total_stats
+
+
+def merge_doubles_boundary_safe(bm: bmesh.types.BMesh | None, dist: float = 1e-5) -> int:
+    """
+    Merges coincident vertices within finite weld distance (>= 1e-8).
+    Safely validates vertex/edge/face tables and returns the count of merged vertices.
+    """
+    if not bmesh:
+        return 0
+    return merge_doubles_bmesh(bm, dist=dist, ops_remove_doubles=bmesh.ops.remove_doubles)
+
+
+def execute_tier2_pipeline_guards(
+    bm: bmesh.types.BMesh | None, normal_recalc_policy: str = "MANIFOLD_ONLY"
+) -> dict[str, int | bool]:
+    """
+    Tier 2: Pipeline & Normal/Material Guards.
+    - MANIFOLD_ONLY (Default): Recalculates outward normals ONLY on strictly closed 2-manifold shells.
+      Protects foliage cards, single-sided cloth, inverted outline shells, and open meshes.
+    - FORCE_ALL: Flood-fills outward normal recalculation across entire mesh.
+    - OFF: Keeps face winding untouched.
+    """
+    if normal_recalc_policy not in _VALID_NORMAL_POLICIES:
+        raise ValueError(
+            f"Invalid normal_recalc_policy {normal_recalc_policy!r}; expected one of {sorted(_VALID_NORMAL_POLICIES)}."
+        )
+    if not bmesh or not bm or not bm.faces or len(bm.faces) == 0 or normal_recalc_policy == "OFF":
+        return {"recalculated_normals": False}
+
+    try:
+        bm.faces.ensure_lookup_table()
+        bm.edges.ensure_lookup_table()
+    except BMESH_OP_ERRORS as exc:
+        raise TopologyError(
+            f"BMesh lookup table initialization failed in Tier 2: {exc}. Verify BMesh instance is valid."
+        ) from exc
+
+    if normal_recalc_policy == "FORCE_ALL":
+        try:
+            bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+            return {"recalculated_normals": True, "forced_all_aligned": len(bm.faces)}
+        except BMESH_OP_ERRORS as exc:
+            raise TopologyError(f"Forced normal recalculation failed: {exc}. Verify mesh topology is valid.") from exc
+
+    islands = find_connected_face_islands(bm)
+    all_closed_faces = [f for shell in islands if _is_closed_manifold_shell(shell) for f in shell]
+    if not all_closed_faces:
+        return {"recalculated_normals": False}
+
+    try:
+        bmesh.ops.recalc_face_normals(bm, faces=all_closed_faces)
+        return {"recalculated_normals": True, "manifold_faces_aligned": len(all_closed_faces)}
+    except BMESH_OP_ERRORS as exc:
+        raise TopologyError(f"Manifold normal recalculation failed: {exc}. Verify mesh topology is valid.") from exc
+
+
+def sanitize_mesh_full(
+    bm: bmesh.types.BMesh | None,
+    options: SanitizeOptions | None = None,
+) -> dict[str, int | bool]:
+    """
+    Coordinates full 3-tier mesh sanitation & repair pipeline.
+    Returns comprehensive summary statistics dictionary.
+    """
+    if not bmesh or not bm:
+        return {}
+
+    opts = options or SanitizeOptions()
+    stats: dict[str, int | bool] = {}
+
+    # Tier 0: Pure Geometric Hygiene (Uncritical, Always Active)
+    stats.update(execute_tier0_pure_hygiene(bm))
+
+    actual_weld = bool(opts.enable_weld and math.isfinite(opts.epsilon_merge) and opts.epsilon_merge > 1e-6)
+    actual_cull = bool(opts.enable_cull_micro_islands and math.isfinite(opts.w_crit) and opts.w_crit > 1e-6)
+
+    # Tier 1: Topological Repair (Critical / Opt-in)
+    repair_opts = TopologyRepairOptions(
+        enable_weld=actual_weld,
+        weld_dist=opts.epsilon_merge,
+        enable_split_non_manifold=opts.enable_split_non_manifold,
+        enable_fill_holes=opts.enable_fill_holes,
+        hole_max_edges=opts.hole_max_edges,
+        enable_triangulate_ngons=opts.enable_triangulate_ngons,
+        enable_cull_micro_islands=actual_cull,
+        island_size_threshold=opts.w_crit,
+        world_matrix=opts.world_matrix,
+    )
+    tier1_stats = execute_tier1_topological_repair(bm, options=repair_opts)
+    stats.update(tier1_stats)
+
+    if tier1_stats.get("welded_verts", 0) > 0:
+        post_weld = execute_tier0_pure_hygiene(bm)
+        for k, v in post_weld.items():
+            stats[k] = int(stats.get(k, 0)) + v
+
+    # Tier 2: Pipeline & Normal Guards
+    tier2_stats = execute_tier2_pipeline_guards(bm, normal_recalc_policy=opts.normal_recalc_policy)
+    stats.update(tier2_stats)
+
+    return stats

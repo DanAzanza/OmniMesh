@@ -6,11 +6,17 @@ import tempfile
 from typing import Any
 from unittest.mock import MagicMock, patch
 
-import pytest
 
 from core.texture_relinker import (
-    ProjectTextureRelinker,
     RelinkSummary,
+    _split_drive_portable,
+    build_texture_index,
+    find_matching_file,
+    is_image_valid,
+    make_relative_path,
+    relink_images,
+    resolve_absolute_image_path,
+    score_candidate,
 )
 
 
@@ -36,30 +42,27 @@ class MockImage:
 
 
 def test_is_image_valid_cases():
-    from tests.conftest import MockBlendData
-
-    bdata = MockBlendData()
     # 1. None image
-    assert not ProjectTextureRelinker.is_image_valid(None, blend_data=bdata)
+    assert not is_image_valid(None)
 
     # 2. Generated image
     gen_img = MockImage("Canvas", "", source="GENERATED")
-    assert ProjectTextureRelinker.is_image_valid(gen_img, blend_data=bdata)  # type: ignore
+    assert is_image_valid(gen_img)  # type: ignore
 
     # 3. Packed image
     packed_img = MockImage("Packed", "missing.png", source="FILE", packed_file=object())
-    assert ProjectTextureRelinker.is_image_valid(packed_img, blend_data=bdata)  # type: ignore
+    assert is_image_valid(packed_img)  # type: ignore
 
     # 4. Existing disk file
     with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
         tf_path = tf.name
     try:
         disk_img = MockImage("Disk", tf_path, source="FILE")
-        assert ProjectTextureRelinker.is_image_valid(disk_img, blend_data=bdata)  # type: ignore
+        assert is_image_valid(disk_img)  # type: ignore
 
         # 5. Non-existent disk file
         missing_img = MockImage("Missing", "C:/non/existent/path/tex.png", source="FILE")
-        assert not ProjectTextureRelinker.is_image_valid(missing_img, blend_data=bdata)  # type: ignore
+        assert not is_image_valid(missing_img)  # type: ignore
     finally:
         if os.path.exists(tf_path):
             os.remove(tf_path)
@@ -92,7 +95,7 @@ def test_build_texture_index_and_pruning():
         with open(cfg_file, "wb") as f:
             f.write(b"CFG")
 
-        index = ProjectTextureRelinker.build_texture_index([temp_dir])
+        index = build_texture_index([temp_dir])
 
         assert "simpleaircraft_fuselage_albd_000.png" in index
         assert len(index["simpleaircraft_fuselage_albd_000.png"]) == 1
@@ -113,14 +116,14 @@ def test_score_candidate_and_disambiguation():
 
     orig_path = "D:/Work/Cockpit/texture/decals.png"
 
-    score1 = ProjectTextureRelinker.score_candidate(cand1, orig_path)
-    score2 = ProjectTextureRelinker.score_candidate(cand2, orig_path)
+    score1 = score_candidate(cand1, orig_path)
+    score2 = score_candidate(cand2, orig_path)
 
     # cand2 shares 'cockpit' and 'texture', so it must have higher score
     assert score2 > score1
 
     index = {"decals.png": [cand1, cand2]}
-    match = ProjectTextureRelinker.find_matching_file("decals.png", orig_path, index)
+    match = find_matching_file("decals.png", orig_path, index)
     assert match == cand2
 
 
@@ -129,40 +132,40 @@ def test_find_matching_file_extension_alias():
     index = {"airframe.dds": [cand_dds]}
 
     # Original requested .png, candidate is .dds
-    match = ProjectTextureRelinker.find_matching_file("airframe.png", "airframe.png", index)
+    match = find_matching_file("airframe.png", "airframe.png", index)
     assert match == cand_dds
 
 
 def test_split_drive_portable():
-    assert ProjectTextureRelinker._split_drive_portable("C:/Project/file.png") == ("C:", "/Project/file.png")
-    assert ProjectTextureRelinker._split_drive_portable("D:\\Textures\\norm.png") == ("D:", "\\Textures\\norm.png")
-    assert ProjectTextureRelinker._split_drive_portable("/home/runner/work") == ("", "/home/runner/work")
-    assert ProjectTextureRelinker._split_drive_portable("textures/sub/file.png") == ("", "textures/sub/file.png")
-    assert ProjectTextureRelinker._split_drive_portable("") == ("", "")
+    assert _split_drive_portable("C:/Project/file.png") == ("C:", "/Project/file.png")
+    assert _split_drive_portable("D:\\Textures\\norm.png") == ("D:", "\\Textures\\norm.png")
+    assert _split_drive_portable("/home/runner/work") == ("", "/home/runner/work")
+    assert _split_drive_portable("textures/sub/file.png") == ("", "textures/sub/file.png")
+    assert _split_drive_portable("") == ("", "")
 
 
 def test_make_relative_path_safety():
     # 1. Unsaved blend file (None)
     target = Path("C:/Project/Textures/diffuse.png")
-    assert ProjectTextureRelinker.make_relative_path(target, None) == str(target)
+    assert make_relative_path(target, None) == str(target)
 
     # 2. Same drive
     blend_file = "C:/Project/Sources/Art/Blender/scene.blend"
-    rel_path = ProjectTextureRelinker.make_relative_path(target, blend_file)
+    rel_path = make_relative_path(target, blend_file)
     assert rel_path == "//../../Textures/diffuse.png" or rel_path.startswith("//")
 
     # 3. Cross drive (Windows)
     target_d = Path("D:/Textures/diffuse.png")
-    cross_rel = ProjectTextureRelinker.make_relative_path(target_d, blend_file)
+    cross_rel = make_relative_path(target_d, blend_file)
     assert cross_rel == str(target_d)
 
     # 4. Simulated POSIX runner cross-drive isolation
     with patch("core.texture_relinker.os.name", "posix"):
-        posix_cross = ProjectTextureRelinker.make_relative_path(target_d, blend_file)
+        posix_cross = make_relative_path(target_d, blend_file)
         assert posix_cross == str(target_d)
 
         # Same drive under POSIX simulation
-        posix_same = ProjectTextureRelinker.make_relative_path(target, blend_file)
+        posix_same = make_relative_path(target, blend_file)
         assert posix_same.startswith("//")
         assert "diffuse.png" in posix_same
 
@@ -196,14 +199,11 @@ def test_relink_images_end_to_end():
 
         images = [broken_img, valid_img, packed_img, missing_img]
 
-        from tests.conftest import MockBlendData
-
-        summary = ProjectTextureRelinker.relink_images(
+        summary = relink_images(
             images=images,  # type: ignore
             search_roots=[temp_dir],
             blend_filepath=blend_file,
             make_relative=True,
-            blend_data=MockBlendData(),
         )
 
         assert isinstance(summary, RelinkSummary)
@@ -230,28 +230,16 @@ def test_resolve_absolute_image_path_with_blend_data(tmp_path: Path):
     mock_bdata = MagicMock()
     mock_bdata.filepath = str(tmp_path / "Art" / "scene.blend")
 
-    resolved = ProjectTextureRelinker.resolve_absolute_image_path(
-        "//Textures/diffuse.png",
-        blend_data=mock_bdata,
-    )
+    with patch("core.texture_relinker.bpy", MagicMock(data=mock_bdata)):
+        resolved = resolve_absolute_image_path(
+            "//Textures/diffuse.png",
+        )
 
     expected = tmp_path / "Art" / "Textures" / "diffuse.png"
     assert os.path.normpath(resolved) == os.path.normpath(str(expected))
 
 
 def test_relinker_di_symlinks_depth_rollback_and_udim(tmp_path: Path):
-    from typing import Any, cast
-    from core.exceptions import DependencyInjectionError
-    from tests.conftest import MockBlendData
-
-    bdata = MockBlendData()
-    with pytest.raises(DependencyInjectionError):
-        ProjectTextureRelinker.is_image_valid(None, blend_data=cast(Any, None))
-    with pytest.raises(DependencyInjectionError):
-        ProjectTextureRelinker.resolve_absolute_image_path("//a.png", blend_data=cast(Any, None))
-    with pytest.raises(DependencyInjectionError):
-        ProjectTextureRelinker.relink_images([], [], blend_data=cast(Any, None))
-
     # max_depth=0 must index files at root depth, and deduplicate overlapping roots
     root = tmp_path / "proj"
     sub = root / "nested"
@@ -260,13 +248,13 @@ def test_relinker_di_symlinks_depth_rollback_and_udim(tmp_path: Path):
     f1 = sub / "deep.png"
     f0.write_bytes(b"png")
     f1.write_bytes(b"png")
-    idx0 = ProjectTextureRelinker.build_texture_index([root, str(root)], max_depth=0)
+    idx0 = build_texture_index([root, str(root)], max_depth=0)
     assert len(idx0.get("albedo.png", [])) == 1
     assert "deep.png" not in idx0
 
     # Double extension .png.dds reverse lookup
-    idx_dds = ProjectTextureRelinker.build_texture_index([root], max_depth=1)
-    assert ProjectTextureRelinker.find_matching_file("albedo.png.dds", "", idx_dds) == f0
+    idx_dds = build_texture_index([root], max_depth=1)
+    assert find_matching_file("albedo.png.dds", "", idx_dds) == f0
 
     # UDIM tile validation
     tile_file = sub / "diff_1001.png"
@@ -278,7 +266,7 @@ def test_relinker_di_symlinks_depth_rollback_and_udim(tmp_path: Path):
         filepath=str(sub / "diff_<UDIM>.png"),
         tiles=[MagicMock(number=1001)],
     )
-    assert ProjectTextureRelinker.is_image_valid(udim_img, blend_data=bdata) is True
+    assert is_image_valid(udim_img) is True
 
     # Rollback on reload failure + empty-name accounting + single-subdir Blender '//' relative path on Windows
     rel_img = MagicMock(source="FILE", packed_file=None, packed_files=[], filepath="//textures/albedo.png")
@@ -288,11 +276,11 @@ def test_relinker_di_symlinks_depth_rollback_and_udim(tmp_path: Path):
     unnamed = MagicMock(source="FILE", packed_file=None, packed_files=[], filepath="")
     unnamed.name = ""
     with patch("core.texture_relinker.reload_image_buffer", side_effect=RuntimeError("reload fail")):
-        summary = ProjectTextureRelinker.relink_images([bad_img, unnamed], [root], blend_data=bdata)
+        summary = relink_images([bad_img, unnamed], [root])
     assert summary.relinked == 0
     assert summary.missing_unresolved == 2
     assert bad_img.filepath == "orig/albedo.png"
 
     with patch("core.texture_relinker.reload_image_buffer", return_value=True):
-        ok_summary = ProjectTextureRelinker.relink_images([rel_img], [root], blend_data=bdata)
+        ok_summary = relink_images([rel_img], [root])
     assert ok_summary.relinked == 1

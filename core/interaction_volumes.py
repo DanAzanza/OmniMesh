@@ -18,22 +18,18 @@ logger = logging.getLogger(__name__)
 if TYPE_CHECKING:
     import bmesh
     import bpy
-    from bpy.types import BlendData
     from mathutils import Matrix
 else:
     try:
         import bmesh
         import bpy
-        from bpy.types import BlendData
         from mathutils import Matrix
     except ImportError:
         bpy = None
-        BlendData = object
         bmesh = None
         Matrix = None
 
 from .compat import invert_matrix_or_none, run_cleanup_step
-from .exceptions import DependencyInjectionError
 from .hierarchy import get_or_create_engine_import_collection
 from .material_presets import create_or_update_material_preset
 
@@ -136,7 +132,6 @@ def _tag_and_link_interaction_volume(
     clean_name: str,
     role_upper: str,
     shape_upper: str,
-    blend_data: BlendData,
 ) -> None:
     """Applies multi-engine metadata properties and links obj into {AssetName}_Interactions."""
     obj["_omnimesh_role"] = "INTERACTION_VOLUME"
@@ -147,7 +142,7 @@ def _tag_and_link_interaction_volume(
     obj["ue5_trigger_name"] = get_engine_interaction_name(clean_asset, role_upper, clean_name, "UNREAL")
     obj["unity_is_trigger"] = True
 
-    interact_col = get_or_create_engine_import_collection(context, clean_asset, "INTERACTIONS", blend_data=blend_data)
+    interact_col = get_or_create_engine_import_collection(context, clean_asset, "INTERACTIONS")
     if interact_col:
         interact_col.objects.link(obj)
     elif context and context.scene and context.scene.collection:
@@ -162,18 +157,14 @@ def create_interaction_volume(
     role: str = "BUTTON",
     size: Sequence[float] = (0.08, 0.08, 0.08),
     parent_obj: bpy.types.Object | None = None,
-    *,
-    blend_data: BlendData,
 ) -> bpy.types.Object | None:
     """Spawns a non-blocking interaction trigger volume (BOX, SPHERE, CYLINDER) into {AssetName}_Interactions."""
-    if blend_data is None:
-        raise DependencyInjectionError("create_interaction_volume requires explicit blend_data injection.")
     sx, sy, sz = _validate_interaction_size(size)
     if not bpy:
         return None
 
-    bdata_meshes = blend_data.meshes
-    bdata_objs = blend_data.objects
+    bdata_meshes = bpy.data.meshes
+    bdata_objs = bpy.data.objects
     if bdata_meshes is None or bdata_objs is None:
         return None
 
@@ -197,12 +188,11 @@ def create_interaction_volume(
         invis_mat = create_or_update_material_preset(
             material_name="Mat_OmniMesh_Invisible_Trigger",
             preset_type="INVISIBLE_COLLIDER",
-            blend_data=blend_data,
         )
         if invis_mat:
             mesh_data.materials.append(invis_mat)
 
-        _tag_and_link_interaction_volume(context, obj, clean_asset, clean_name, role_upper, shape_upper, blend_data)
+        _tag_and_link_interaction_volume(context, obj, clean_asset, clean_name, role_upper, shape_upper)
         if parent_obj is not None:
             _parent_interaction_volume(obj, parent_obj)
     except (RuntimeError, ValueError, TypeError, AttributeError, ReferenceError, OSError):

@@ -254,7 +254,6 @@ def _make_context(mock_bpy: _MockBpy, props: _MockSceneProps) -> Any:
     )
     return SimpleNamespace(
         scene=scene,
-        blend_data=mock_bpy.data,
         active_object=None,
         active_pose_bone=None,
         evaluated_depsgraph_get=lambda: object(),
@@ -372,9 +371,9 @@ def test_vehicle_lighting_collection_import_export_and_negative_paths(tmp_path: 
 
         # Parse failure and write failure branches
         props.msfs_systems_cfg_path = str(systems_cfg)
-        with patch.object(vehicle_lighting_ops.MSFSCSTParser, "parse_file", side_effect=OSError("bad cfg")):
+        with patch.object(vehicle_lighting_ops, "parse_file", side_effect=OSError("bad cfg")):
             assert exp_op.execute(ctx) == {"CANCELLED"}
-        with patch.object(vehicle_lighting_ops.MSFSCSTParser, "serialize_and_save", side_effect=OSError("disk full")):
+        with patch.object(vehicle_lighting_ops, "serialize_and_save", side_effect=OSError("disk full")):
             assert exp_op.execute(ctx) == {"CANCELLED"}
 
         # Register / unregister idempotency
@@ -439,15 +438,13 @@ def test_vehicle_attachments_import_export_add_and_socket_resolution(tmp_path: P
         empty_att.write_text("[OTHER]\nkey=1\n", encoding="utf-8")
         props.msfs_configs.attached_objects_cfg_path = str(empty_att)
         assert imp_op.execute(ctx) == {"FINISHED"}
-        with patch.object(
-            vehicle_attachment_ops.MSFSAttachmentsCST, "parse_attachments_file", side_effect=OSError("bad")
-        ):
+        with patch.object(vehicle_attachment_ops, "parse_attachments_file", side_effect=OSError("bad")):
             assert imp_op.execute(ctx) == {"CANCELLED"}
             assert "ERROR" in imp_reports[-1][0]
 
         # Valid import creates exterior + interior collections & parents bone/socket
         props.msfs_configs.attached_objects_cfg_path = str(att_cfg)
-        with patch("ui.utils.bpy", mock_bpy):
+        with patch("ui.utils.bpy", mock_bpy), patch("core.hierarchy.bpy", mock_bpy):
             assert imp_op.execute(ctx) == {"FINISHED"}
             assert "Imported 2 attachments" in props.msfs_configs.attachment_status
 
@@ -459,7 +456,7 @@ def test_vehicle_attachments_import_export_add_and_socket_resolution(tmp_path: P
         # Add attachment via active ATTACH_ object, pose bone, and cursor fallback
         add_cls = vehicle_attachment_ops.OMNIMESH_OT_add_vehicle_attachment
         add_op, _ = _new_op(add_cls)
-        with patch("ui.utils.bpy", mock_bpy):
+        with patch("ui.utils.bpy", mock_bpy), patch("core.hierarchy.bpy", mock_bpy):
             ctx.active_object = attach_empty
             add_op.alias = "NewGauge"
             add_op.attach_to_model = "Exterior"
@@ -491,14 +488,10 @@ def test_vehicle_attachments_import_export_add_and_socket_resolution(tmp_path: P
 
         # Negative export error paths
         exp_op.filepath = str(att_cfg)
-        with patch.object(
-            vehicle_attachment_ops.MSFSAttachmentsCST, "parse_attachments_file", side_effect=OSError("corrupt")
-        ):
+        with patch.object(vehicle_attachment_ops, "parse_attachments_file", side_effect=OSError("corrupt")):
             assert exp_op.execute(ctx) == {"CANCELLED"}
             assert "ERROR" in exp_reports[-1][0]
-        with patch.object(
-            vehicle_attachment_ops.MSFSAttachmentsCST, "serialize_and_save", side_effect=OSError("readonly")
-        ):
+        with patch.object(vehicle_attachment_ops, "serialize_and_save_attachments", side_effect=OSError("readonly")):
             assert exp_op.execute(ctx) == {"CANCELLED"}
 
         vehicle_attachment_ops.register()

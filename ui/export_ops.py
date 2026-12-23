@@ -24,14 +24,14 @@ else:
         Operator = object
 
 try:
-    from ..core.animations import AnimationRigSanitizer
+    from ..core.animations import bake_deform_animation, setup_clean_nla_export
     from ..core.exceptions import OmniMeshError
     from ..core.impostor import resolve_impostor_export_dir
     from ..core.impostor_math import normalize_impostor_grid_size, resolve_effective_impostor_mode
-    from ..core.impostor_repacker import ImpostorTextureRepacker, find_canonical_impostor_sources
+    from ..core.impostor_repacker import find_canonical_impostor_sources, repack_impostor_textures
     from ..core.io_utils import sanitize_filename
     from ..core.pbr_presets import PBRExportPresetManager
-    from ..core.textures import TextureChannelPacker, TexturePoolManager
+    from ..core.textures import TexturePoolManager, pack_material_preset
     from ..exporters.engine_export import AssetMeshResolver, PreFlightValidator, resolve_export_asset_name
     from ..exporters.manager import ExporterManager
     from ..exporters.shaders import export_octahedral_companion_bundle, resolve_shader_engine_for_preset
@@ -40,21 +40,20 @@ try:
         get_lod0_mesh_objects,
         parse_sphere_center,
         resolve_active_pbr_preset,
-        resolve_blend_data,
         resolve_effective_asset_name,
         resolve_lod_context,
         resolve_ui_path,
         safe_report,
     )
 except (ImportError, ValueError):
-    from core.animations import AnimationRigSanitizer
+    from core.animations import bake_deform_animation, setup_clean_nla_export
     from core.exceptions import OmniMeshError
     from core.impostor import resolve_impostor_export_dir
     from core.impostor_math import normalize_impostor_grid_size, resolve_effective_impostor_mode
-    from core.impostor_repacker import ImpostorTextureRepacker, find_canonical_impostor_sources
+    from core.impostor_repacker import find_canonical_impostor_sources, repack_impostor_textures
     from core.io_utils import sanitize_filename
     from core.pbr_presets import PBRExportPresetManager
-    from core.textures import TextureChannelPacker, TexturePoolManager
+    from core.textures import TexturePoolManager, pack_material_preset
     from exporters.engine_export import AssetMeshResolver, PreFlightValidator, resolve_export_asset_name
     from exporters.manager import ExporterManager
     from exporters.shaders import export_octahedral_companion_bundle, resolve_shader_engine_for_preset
@@ -63,7 +62,6 @@ except (ImportError, ValueError):
         get_lod0_mesh_objects,
         parse_sphere_center,
         resolve_active_pbr_preset,
-        resolve_blend_data,
         resolve_effective_asset_name,
         resolve_lod_context,
         resolve_ui_path,
@@ -101,7 +99,6 @@ def _pack_materials_batch(
     target_size: tuple[int, int],
     props: Any,
     context: Any,
-    bdata: Any,
 ) -> tuple[int, int, int]:
     """Submits material packing jobs and waits for disk compression barrier."""
     strategy = getattr(props, "pbr_export_texture_strategy", "CONVERT_PNG")
@@ -115,7 +112,7 @@ def _pack_materials_batch(
     error_count = 0
     for mat in materials:
         try:
-            futs = TextureChannelPacker.pack_material_preset(
+            futs = pack_material_preset(
                 material=mat,
                 preset=preset,
                 export_dir=tex_dir,
@@ -125,7 +122,6 @@ def _pack_materials_batch(
                 strategy=strategy,
                 naming_pattern=naming_pattern,
                 context=context,
-                blend_data=bdata,
             )
             if futs:
                 all_futures.extend(futs)
@@ -161,7 +157,6 @@ def _run_repack_impostor_safe(
     tex_dir: str,
     preset_id: str,
     preset: dict[str, Any],
-    bdata: Any,
     context: Any,
 ) -> tuple[int, int]:
     try:
@@ -173,7 +168,6 @@ def _run_repack_impostor_safe(
                 tex_dir=tex_dir,
                 preset_id=preset_id,
                 preset=preset,
-                bdata=bdata,
                 context=context,
             ),
             0,
@@ -213,7 +207,7 @@ class LOD_OT_pack_pbr_textures(Operator):
         except OSError as exc:
             safe_report(self, {"ERROR"}, f"Could not create texture export directory '{tex_dir}': {exc}")
             return {"CANCELLED"}
-        bdata = resolve_blend_data(context)
+        bdata = bpy.data if bpy is not None else None
         if bdata is None:
             safe_report(self, {"ERROR"}, "BlendData is not available for texture packing.")
             return {"CANCELLED"}
@@ -222,7 +216,7 @@ class LOD_OT_pack_pbr_textures(Operator):
         raw_eff = resolve_effective_asset_name(context, props) or ""
         asset_name = sanitize_filename((props.export_base_name or "").strip() or raw_eff, fallback="SM_Asset")
         eff_base = sanitize_filename(raw_eff, fallback=asset_name)
-        imp_obj = _find_impostor_object(bdata, objs_to_check, [eff_base, asset_name])
+        imp_obj = _find_impostor_object(objs_to_check, [eff_base, asset_name])
         if not materials and imp_obj is None:
             safe_report(self, {"WARNING"}, "No materials found on selected or LOD objects.")
             return {"CANCELLED"}
@@ -236,10 +230,9 @@ class LOD_OT_pack_pbr_textures(Operator):
             target_size=_resolve_target_size(props),
             props=props,
             context=context,
-            bdata=bdata,
         )
         imp_packed, imp_err = _run_repack_impostor_safe(
-            props, imp_obj, [eff_base, asset_name], tex_dir, preset_id, preset, bdata, context
+            props, imp_obj, [eff_base, asset_name], tex_dir, preset_id, preset, context
         )
         packed += imp_packed
         errors += imp_err
@@ -268,14 +261,14 @@ def _is_impostor_flagged(obj: Any) -> bool:
     return bool(getter and getter("_is_impostor", False) in (True, 1))
 
 
-def _find_impostor_object(bdata: Any, objs_to_check: list[Any], candidate_names: list[str]) -> Any:
+def _find_impostor_object(objs_to_check: list[Any], candidate_names: list[str]) -> Any:
     """Finds an associated Impostor object from active objects or BlendData."""
     for obj in objs_to_check:
         if _is_impostor_flagged(obj):
             return obj
 
     exact_names = {f"{name}_LOD_Impostor" for name in candidate_names if name}
-    all_objs = list(getattr(bdata, "objects", None) or ())
+    all_objs = list(getattr(bpy.data, "objects", None) or ())
     for obj in all_objs:
         if obj.name in exact_names:
             return obj
@@ -375,7 +368,6 @@ def _repack_asset_impostor_if_present(
     tex_dir: str,
     preset_id: str,
     preset: dict[str, Any],
-    bdata: Any,
     context: Any = None,
 ) -> int:
     """Repacks baked canonical Impostor textures and companion Octahedral files for the active preset."""
@@ -384,8 +376,8 @@ def _repack_asset_impostor_if_present(
         return 0
     mat_paths = _extract_impostor_material_paths(imp_obj, context)
     default_imp_dir = (
-        resolve_impostor_export_dir(props.export_directory, blend_data=bdata)
-        if isinstance(getattr(bdata, "filepath", None), str)
+        resolve_impostor_export_dir(props.export_directory)
+        if isinstance(getattr(bpy.data, "filepath", None), str)
         else tex_dir
     )
     search_dirs = list(dict.fromkeys(d for d in (tex_dir, default_imp_dir) if d))
@@ -401,7 +393,7 @@ def _repack_asset_impostor_if_present(
             break
     if sources is None:
         return 0
-    repacked = ImpostorTextureRepacker.repack_impostor_textures(
+    repacked = repack_impostor_textures(
         sources=sources,
         output_dir=tex_dir,
         target_engine=props.target_engine,
@@ -437,16 +429,14 @@ class LOD_OT_bake_rig_animation(Operator):
         if not armature or not armature.animation_data or not armature.animation_data.action:
             safe_report(self, {"WARNING"}, "No active Action found on Armature.")
             return {"CANCELLED"}
-        bdata = resolve_blend_data(context)
+        bdata = bpy.data if bpy is not None else None
         if bdata is None:
             safe_report(self, {"ERROR"}, "BlendData is not available for animation baking.")
             return {"CANCELLED"}
         try:
-            baked = AnimationRigSanitizer.bake_deform_animation(
-                context, armature, armature.animation_data.action, blend_data=bdata
-            )
+            baked = bake_deform_animation(context, armature, armature.animation_data.action)
             if baked:
-                AnimationRigSanitizer.setup_clean_nla_export(armature, baked)
+                setup_clean_nla_export(armature, baked)
                 safe_report(
                     self, {"INFO"}, f"Successfully baked deform Action '{baked.name}' and assigned to solo NLA track."
                 )
@@ -516,7 +506,7 @@ class LOD_OT_export_engine_package(Operator):
         if not props:
             safe_report(self, {"ERROR"}, "LOD configuration context could not be resolved.")
             return {"CANCELLED"}
-        bdata = resolve_blend_data(context)
+        bdata = bpy.data if bpy is not None else None
         if bdata is None:
             safe_report(self, {"ERROR"}, "BlendData is not available for export.")
             return {"CANCELLED"}
@@ -525,7 +515,7 @@ class LOD_OT_export_engine_package(Operator):
             safe_report(self, {"ERROR"}, "Save the .blend file or set an explicit Export Directory first.")
             return {"CANCELLED"}
 
-        errors = PreFlightValidator.run_checks(context, blend_data=bdata)
+        errors = PreFlightValidator.run_checks(context)
         if errors:
             for err in errors:
                 safe_report(self, {"ERROR"}, f"[Pre-Flight Gate] {err}")
@@ -538,7 +528,7 @@ class LOD_OT_export_engine_package(Operator):
         pkg_base = asset_name
         full_pkg = bool(getattr(props, "msfs_export_full_package", True))
         if target == "MSFS_2024" and full_pkg:
-            payload = AssetMeshResolver.resolve_payload(context, asset_name, blend_data=bdata)
+            payload = AssetMeshResolver.resolve_payload(context, asset_name)
             pkg_base = (
                 payload.parent_asset_name
                 if (payload and payload.parent_asset_name)
@@ -550,7 +540,6 @@ class LOD_OT_export_engine_package(Operator):
             target,
             export_dir,
             asset_name,
-            blend_data=bdata,
             full_package=full_pkg,
             package_name=pkg_base,
             enable_nanite=_is_ue5_nanite_enabled(props),

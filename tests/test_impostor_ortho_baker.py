@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import numpy as np
@@ -91,20 +91,23 @@ def test_apply_and_restore_override_materials_shared_mesh_and_cleanup() -> None:
     obj1 = SimpleNamespace(name="Wing_L", data=shared_mesh)
     obj2 = SimpleNamespace(name="Wing_R", data=shared_mesh)
 
-    with patch("core.impostor_harness.bpy", MagicMock()):
+    with (
+        patch("core.impostor_harness.bpy", MagicMock(data=bdata)),
+        patch.object(ortho_baker, "bpy", MagicMock(data=bdata)),
+    ):
         saved = ortho_baker.apply_override_materials(
             [obj1, obj2],  # type: ignore[list-item]
             channel_layer="BASE_COLOR",
             target_engine="UE5",
             radius=2.0,
             cam_distance=10.0,
-            blend_data=bdata,  # type: ignore[arg-type]
+            # type: ignore[arg-type]
         )
         assert len(saved) == 1
         assert len(shared_mesh.materials) == 1
         assert shared_mesh.materials[0].name.startswith("OM_Bake_BASE_COLOR")
 
-        ortho_baker.restore_override_materials(saved, bdata)  # type: ignore[arg-type]
+        ortho_baker.restore_override_materials(saved)
 
     assert list(shared_mesh.materials) == [real_mat]
     assert "OM_Bake_BASE_COLOR" not in bdata.materials
@@ -161,35 +164,14 @@ def test_bake_ortho_quads_atlas_empty_mock_bdata_and_render_failure_rollback(tmp
     mesh_obj.data.materials = [real_mat]  # type: ignore[assignment]
     imp_obj = _make_six_face_quad_mesh()
 
-    from core.exceptions import DependencyInjectionError
-
-    # Negative guard: blend_data is None -> DependencyInjectionError
-    with patch.object(ortho_baker, "bpy", MagicMock()):
-        with pytest.raises(DependencyInjectionError, match="blend_data"):
-            ortho_baker.bake_ortho_quads_atlas(
-                mesh_objs=[mesh_obj],  # type: ignore[list-item]
-                target_impostor=imp_obj,  # type: ignore[arg-type]
-                base_name="Asset",
-                output_dir=str(tmp_path),
-                res=64,
-                max_span=2.0,
-                target_engine="UE5",
-                dilation_iterations=1,
-                configure_cycles_fn=lambda _s, _c: ("CYCLES", []),
-                set_view_transform_fn=lambda _s, _v: None,
-                render_still_fn=lambda _s, _c: None,
-                context=None,
-                blend_data=cast("Any", None),
-            )
-
     # Render exception rolls back materials, removes OM_Bake_* and OrthoCam datablocks
     def _failing_render(_scene: object, _ctx: object) -> None:
         raise RuntimeError("GPU OOM")
 
     with (
-        patch.object(ortho_baker, "bpy", MagicMock()),
-        patch("core.impostor_harness.bpy", MagicMock()),
-        patch("core.impostor_rig.bpy", MagicMock()),
+        patch.object(ortho_baker, "bpy", MagicMock(data=bdata)),
+        patch("core.impostor_harness.bpy", MagicMock(data=bdata)),
+        patch("core.impostor_rig.bpy", MagicMock(data=bdata)),
         patch.object(ortho_baker, "Matrix") as mock_mat_cls,
     ):
         mock_mat_cls.return_value.transposed.return_value.to_euler.return_value = (1.57, 0.0, 0.0)
@@ -207,7 +189,7 @@ def test_bake_ortho_quads_atlas_empty_mock_bdata_and_render_failure_rollback(tmp
                 set_view_transform_fn=lambda _s, _v: None,
                 render_still_fn=_failing_render,
                 context=None,
-                blend_data=bdata,  # type: ignore[arg-type]
+                # type: ignore[arg-type]
             )
 
     assert list(mesh_obj.data.materials) == [real_mat]
@@ -235,9 +217,9 @@ def test_bake_ortho_quads_atlas_writes_unity6_and_ue5_pngs_with_mock_bdata(tmp_p
         bdata.images._items[os.path.basename(filepath)] = mock_img
 
     with (
-        patch.object(ortho_baker, "bpy", MagicMock()),
-        patch("core.impostor_harness.bpy", MagicMock()),
-        patch("core.impostor_rig.bpy", MagicMock()),
+        patch.object(ortho_baker, "bpy", MagicMock(data=bdata)),
+        patch("core.impostor_harness.bpy", MagicMock(data=bdata)),
+        patch("core.impostor_rig.bpy", MagicMock(data=bdata)),
         patch.object(ortho_baker, "Matrix") as mock_mat_cls,
     ):
         mock_mat_cls.return_value.transposed.return_value.to_euler.return_value = (1.57, 0.0, 0.0)
@@ -254,7 +236,7 @@ def test_bake_ortho_quads_atlas_writes_unity6_and_ue5_pngs_with_mock_bdata(tmp_p
             set_view_transform_fn=lambda _s, _v: None,
             render_still_fn=_fake_render,  # type: ignore[arg-type]
             context=None,
-            blend_data=bdata,  # type: ignore[arg-type]
+            # type: ignore[arg-type]
         )
 
     assert set(res.keys()) == {"BaseColor", "Normal", "ORM"}
@@ -280,8 +262,9 @@ def test_apply_override_materials_rolls_back_midloop_failure() -> None:
         created_overrides.append(ov)
         return ov
 
-    with patch(
-        "core.impostor_harness.ImpostorShaderHarness.create_unlit_override_material", side_effect=_create_side_effect
+    with (
+        patch.object(ortho_baker, "bpy", MagicMock(data=bdata)),
+        patch("core.impostor_ortho_baker.create_unlit_override_material", side_effect=_create_side_effect),
     ):
         with pytest.raises(RuntimeError, match="override build boom"):
             ortho_baker.apply_override_materials(
@@ -290,7 +273,7 @@ def test_apply_override_materials_rolls_back_midloop_failure() -> None:
                 target_engine="UE5",
                 radius=1.0,
                 cam_distance=5.0,
-                blend_data=bdata,  # type: ignore[arg-type]
+                # type: ignore[arg-type]
             )
 
     assert list(mesh_a.materials) == [mat_a]
@@ -346,9 +329,9 @@ def test_bake_ortho_quads_atlas_raises_on_empty_tiles_and_png_write_failure(tmp_
     imp_obj = _make_six_face_quad_mesh()
 
     with (
-        patch.object(ortho_baker, "bpy", MagicMock()),
-        patch("core.impostor_harness.bpy", MagicMock()),
-        patch("core.impostor_rig.bpy", MagicMock()),
+        patch.object(ortho_baker, "bpy", MagicMock(data=bdata)),
+        patch("core.impostor_harness.bpy", MagicMock(data=bdata)),
+        patch("core.impostor_rig.bpy", MagicMock(data=bdata)),
         patch.object(ortho_baker, "Matrix") as mock_mat_cls,
     ):
         mock_mat_cls.return_value.transposed.return_value.to_euler.return_value = (1.57, 0.0, 0.0)
@@ -366,7 +349,7 @@ def test_bake_ortho_quads_atlas_raises_on_empty_tiles_and_png_write_failure(tmp_
                 set_view_transform_fn=lambda _s, _v: None,
                 render_still_fn=lambda _s, _c: None,
                 context=None,
-                blend_data=bdata,  # type: ignore[arg-type]
+                # type: ignore[arg-type]
             )
 
     with patch.object(ortho_baker, "write_png_direct", return_value=False):

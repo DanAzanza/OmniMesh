@@ -21,11 +21,11 @@ else:
         in_blender_sandbox = None  # type: ignore
 
 try:
-    from core.chunking import MeshChunkSlicer, SpatialGridSpec
-    from core.recursive_hlod import RecursiveHLODManager
+    from core.chunking import SpatialGridSpec, slice_and_partition
+    from core.recursive_hlod import apply_voxel_proxy_shell, build_hierarchical_tier, group_chunks_quadtree
 except (ImportError, ValueError):
-    from ...core.chunking import MeshChunkSlicer, SpatialGridSpec
-    from ...core.recursive_hlod import RecursiveHLODManager
+    from ...core.chunking import SpatialGridSpec, slice_and_partition
+    from ...core.recursive_hlod import apply_voxel_proxy_shell, build_hierarchical_tier, group_chunks_quadtree
 
 
 class TestChunkAndHLODOpsPipeline(unittest.TestCase):
@@ -97,14 +97,13 @@ class TestChunkAndHLODOpsPipeline(unittest.TestCase):
             target_col = bpy.data.collections.new("Test_Direct_Chunks")
             scene.collection.children.link(target_col)
 
-            chunks = MeshChunkSlicer.slice_and_partition(
+            chunks = slice_and_partition(
                 source_obj=source_obj,
                 grid_spec=grid_spec,
                 base_name="TerrainChunk",
                 target_collection=target_col,
                 partitioning_mode="UNIFORM_GRID",
                 target_cluster_polys=500,
-                blend_data=bpy.data,
             )
             self.assertIsInstance(chunks, list)
             self.assertGreaterEqual(len(chunks), 1)
@@ -122,44 +121,41 @@ class TestChunkAndHLODOpsPipeline(unittest.TestCase):
             target_col = bpy.data.collections.new("HLOD_LOD0")
             scene.collection.children.link(target_col)
 
-            chunks = MeshChunkSlicer.slice_and_partition(
+            chunks = slice_and_partition(
                 source_obj=source_obj,
                 grid_spec=grid_spec,
                 base_name="HLODBlock",
                 target_collection=target_col,
                 partitioning_mode="UNIFORM_GRID",
                 target_cluster_polys=500,
-                blend_data=bpy.data,
             )
             self.assertGreaterEqual(len(chunks), 1)
 
             # Group chunks into quadtree / octree clusters
-            clusters = RecursiveHLODManager.group_chunks_quadtree(chunks, stride=2)
+            clusters = group_chunks_quadtree(chunks, stride=2)
             self.assertIsInstance(clusters, dict)
 
             # Build recursive hierarchical tier (e.g. LOD2 / HLOD)
             hlod_col = bpy.data.collections.new("HLOD_LOD2")
             scene.collection.children.link(hlod_col)
 
-            hlod_nodes = RecursiveHLODManager.build_hierarchical_tier(
+            hlod_nodes = build_hierarchical_tier(
                 parent_clusters=clusters,
                 base_name="HLODBlock",
                 tier_index=2,
                 target_collection=hlod_col,
                 target_ratio=0.2,
                 context=bpy.context,
-                blend_data=bpy.data,
             )
             self.assertIsInstance(hlod_nodes, list)
             self.assertGreaterEqual(len(hlod_nodes), 1)
 
             # Test applying voxel proxy shell on the first cluster mesh
             if hlod_nodes:
-                shell_applied = RecursiveHLODManager.apply_voxel_proxy_shell(
+                shell_applied = apply_voxel_proxy_shell(
                     obj=hlod_nodes[0],
                     voxel_size_m=0.1,
                     context=bpy.context,
-                    blend_data=bpy.data,
                 )
                 self.assertTrue(shell_applied)
 
@@ -204,17 +200,16 @@ class TestChunkAndHLODOpsPipeline(unittest.TestCase):
             empty_col = bpy.data.collections.new("Empty_Col")
             scene.collection.children.link(empty_col)
 
-            empty_chunks = MeshChunkSlicer.slice_and_partition(
+            empty_chunks = slice_and_partition(
                 source_obj=None,
                 grid_spec=grid_spec,
                 base_name="Empty",
                 target_collection=empty_col,
-                blend_data=bpy.data,
             )
             self.assertEqual(empty_chunks, [])
 
             # 2. Quadtree grouping on empty objects
-            clusters = RecursiveHLODManager.group_chunks_quadtree([])
+            clusters = group_chunks_quadtree([])
             self.assertEqual(clusters, {})
 
 

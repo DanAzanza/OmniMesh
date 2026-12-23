@@ -15,8 +15,22 @@ import pytest
 
 from core.compat import Vector
 from core.exceptions import TopologyError
-from core.sanitizer import MeshSanitizer, SanitizeOptions
-from core.topology_repair import TopologyRepairEngine, TopologyRepairOptions
+from core.sanitizer import (
+    SanitizeOptions,
+    _purge_duplicate_faces,
+    execute_tier0_pure_hygiene,
+    execute_tier2_pipeline_guards,
+    merge_doubles_boundary_safe,
+    sanitize_mesh_full,
+)
+from core.topology_repair import (
+    TopologyRepairOptions,
+    cull_subpixel_islands,
+    execute_tier1_topological_repair,
+    fill_small_boundary_holes,
+    split_bowtie_vertices,
+    split_non_manifold_edges,
+)
 
 
 from tests.conftest import MockEdge, MockFace, MockUVLoop, MockVert
@@ -28,7 +42,7 @@ MockSanitizerFace = MockFace
 
 
 def test_tier0_pure_hygiene_null():
-    stats = MeshSanitizer.execute_tier0_pure_hygiene(None)
+    stats = execute_tier0_pure_hygiene(None)
     assert stats == {
         "zero_faces": 0,
         "zero_edges": 0,
@@ -39,30 +53,30 @@ def test_tier0_pure_hygiene_null():
 
 
 def test_merge_doubles_boundary_safe_null():
-    assert MeshSanitizer.merge_doubles_boundary_safe(None) == 0
-    assert MeshSanitizer.merge_doubles_boundary_safe(None, dist=0.0) == 0
+    assert merge_doubles_boundary_safe(None) == 0
+    assert merge_doubles_boundary_safe(None, dist=0.0) == 0
 
 
 def test_split_bowtie_vertices_null():
-    assert TopologyRepairEngine.split_bowtie_vertices(None) == 0
+    assert split_bowtie_vertices(None) == 0
 
 
 def test_split_non_manifold_edges_null():
-    assert TopologyRepairEngine.split_non_manifold_edges(None) == 0
+    assert split_non_manifold_edges(None) == 0
 
 
 def test_fill_small_boundary_holes_null():
-    assert TopologyRepairEngine.fill_small_boundary_holes(None, max_edges=4) == 0
-    assert TopologyRepairEngine.fill_small_boundary_holes(None, max_edges=2) == 0
+    assert fill_small_boundary_holes(None, max_edges=4) == 0
+    assert fill_small_boundary_holes(None, max_edges=2) == 0
 
 
 def test_cull_subpixel_islands_null():
-    assert TopologyRepairEngine.cull_subpixel_islands(None, 0.1) == 0
-    assert TopologyRepairEngine.cull_subpixel_islands(None, 0.0) == 0
+    assert cull_subpixel_islands(None, 0.1) == 0
+    assert cull_subpixel_islands(None, 0.0) == 0
 
 
 def test_tier1_topological_repair_null():
-    stats = TopologyRepairEngine.execute_tier1_topological_repair(
+    stats = execute_tier1_topological_repair(
         None,
         options=TopologyRepairOptions(
             enable_weld=True,
@@ -83,18 +97,18 @@ def test_tier1_topological_repair_null():
 
 
 def test_tier2_pipeline_guards_null():
-    stats_manifold = MeshSanitizer.execute_tier2_pipeline_guards(None, normal_recalc_policy="MANIFOLD_ONLY")
+    stats_manifold = execute_tier2_pipeline_guards(None, normal_recalc_policy="MANIFOLD_ONLY")
     assert stats_manifold == {"recalculated_normals": False}
 
-    stats_force = MeshSanitizer.execute_tier2_pipeline_guards(None, normal_recalc_policy="FORCE_ALL")
+    stats_force = execute_tier2_pipeline_guards(None, normal_recalc_policy="FORCE_ALL")
     assert stats_force == {"recalculated_normals": False}
 
-    stats_off = MeshSanitizer.execute_tier2_pipeline_guards(None, normal_recalc_policy="OFF")
+    stats_off = execute_tier2_pipeline_guards(None, normal_recalc_policy="OFF")
     assert stats_off == {"recalculated_normals": False}
 
 
 def test_sanitize_mesh_full_null():
-    assert MeshSanitizer.sanitize_mesh_full(None, options=SanitizeOptions(epsilon_merge=1e-5, w_crit=0.01)) == {}
+    assert sanitize_mesh_full(None, options=SanitizeOptions(epsilon_merge=1e-5, w_crit=0.01)) == {}
 
 
 def test_fallback_vector_operations():
@@ -112,15 +126,17 @@ def test_fallback_vector_operations():
 
 
 def test_purge_duplicate_faces_empty_and_null():
-    assert MeshSanitizer._purge_duplicate_faces(None) == 0
+    assert _purge_duplicate_faces(None) == 0
     mock_bm = MagicMock()
     mock_bm.faces = []
-    assert MeshSanitizer._purge_duplicate_faces(mock_bm) == 0
+    assert _purge_duplicate_faces(mock_bm) == 0
 
 
 def test_split_non_manifold_edges_raises_topology_error_on_corrupted_rollback():
     from core.exceptions import TopologyError
-    from core.topology_repair import TopologyRepairEngine
+    from core.topology_repair import (
+        split_non_manifold_edges,
+    )
 
     mock_bm = MagicMock()
     mock_edge = MagicMock()
@@ -146,11 +162,13 @@ def test_split_non_manifold_edges_raises_topology_error_on_corrupted_rollback():
     mock_bm.faces.new.side_effect = RuntimeError("BMesh internal failure")
 
     with pytest.raises(TopologyError, match="Catastrophic topology corruption"):
-        TopologyRepairEngine.split_non_manifold_edges(mock_bm)
+        split_non_manifold_edges(mock_bm)
 
 
 def test_split_non_manifold_edges_rollback_recovery_succeeds():
-    from core.topology_repair import TopologyRepairEngine
+    from core.topology_repair import (
+        split_non_manifold_edges,
+    )
 
     mock_bm = MagicMock()
     mock_edge = MagicMock()
@@ -176,7 +194,7 @@ def test_split_non_manifold_edges_rollback_recovery_succeeds():
     restored_face = MagicMock()
     mock_bm.faces.new.side_effect = [RuntimeError("New face failed"), restored_face]
 
-    splits = TopologyRepairEngine.split_non_manifold_edges(mock_bm)
+    splits = split_non_manifold_edges(mock_bm)
     assert splits == 0
     assert mock_bm.faces.new.call_count == 2
 
@@ -211,11 +229,11 @@ def test_sanitizer_fail_fast_raises_topology_error_on_bmesh_failures():
     mock_bmesh = MagicMock()
     with patch("core.sanitizer.bmesh", mock_bmesh):
         with pytest.raises(TopologyError):
-            MeshSanitizer._purge_duplicate_faces(mock_bm)
+            _purge_duplicate_faces(mock_bm)
         with pytest.raises(TopologyError):
-            MeshSanitizer.execute_tier0_pure_hygiene(mock_bm)
+            execute_tier0_pure_hygiene(mock_bm)
         with pytest.raises(TopologyError):
-            MeshSanitizer.execute_tier2_pipeline_guards(mock_bm)
+            execute_tier2_pipeline_guards(mock_bm)
 
         mock_bm_weld = MagicMock()
         mock_bm_weld.verts = [MagicMock(), MagicMock()]
@@ -223,7 +241,7 @@ def test_sanitizer_fail_fast_raises_topology_error_on_bmesh_failures():
         mock_bm_weld.verts.__len__.return_value = 2
         mock_bmesh.ops.remove_doubles.side_effect = RuntimeError("remove_doubles failed")
         with pytest.raises(TopologyError):
-            MeshSanitizer.merge_doubles_boundary_safe(mock_bm_weld, dist=0.01)
+            merge_doubles_boundary_safe(mock_bm_weld, dist=0.01)
 
         mock_bm_t2 = MagicMock()
         mock_bm_t2.faces = [MagicMock()]
@@ -232,12 +250,12 @@ def test_sanitizer_fail_fast_raises_topology_error_on_bmesh_failures():
         mock_bm_t2.faces.__iter__.return_value = []
         mock_bmesh.ops.recalc_face_normals.side_effect = RuntimeError("recalc failed")
         with pytest.raises(TopologyError):
-            MeshSanitizer.execute_tier2_pipeline_guards(mock_bm_t2, normal_recalc_policy="FORCE_ALL")
+            execute_tier2_pipeline_guards(mock_bm_t2, normal_recalc_policy="FORCE_ALL")
 
 
 def test_tier2_invalid_policy_raises_value_error():
     with pytest.raises(ValueError, match="Invalid normal_recalc_policy"):
-        MeshSanitizer.execute_tier2_pipeline_guards(None, normal_recalc_policy="INVALID_POLICY")
+        execute_tier2_pipeline_guards(None, normal_recalc_policy="INVALID_POLICY")
 
 
 def test_tier0_rejects_non_finite_or_negative_thresholds():
@@ -247,9 +265,9 @@ def test_tier0_rejects_non_finite_or_negative_thresholds():
     with patch("core.sanitizer.bmesh", MagicMock()):
         for bad in (float("nan"), float("inf"), -1e-4):
             with pytest.raises(TopologyError, match="Invalid min_edge_length"):
-                MeshSanitizer.execute_tier0_pure_hygiene(mock_bm, min_edge_length=bad)
+                execute_tier0_pure_hygiene(mock_bm, min_edge_length=bad)
             with pytest.raises(TopologyError, match="Invalid min_face_area"):
-                MeshSanitizer.execute_tier0_pure_hygiene(mock_bm, min_face_area=bad)
+                execute_tier0_pure_hygiene(mock_bm, min_face_area=bad)
 
 
 def test_merge_doubles_boundary_safe_boundaries():
@@ -259,14 +277,14 @@ def test_merge_doubles_boundary_safe_boundaries():
     mock_bm.verts = MagicMock()
     mock_bm.verts.__len__.return_value = 2
     with patch("core.sanitizer.bmesh", MagicMock()) as mock_bmesh:
-        assert MeshSanitizer.merge_doubles_boundary_safe(mock_bm, dist=float("nan")) == 0
-        assert MeshSanitizer.merge_doubles_boundary_safe(mock_bm, dist=float("inf")) == 0
-        assert MeshSanitizer.merge_doubles_boundary_safe(mock_bm, dist=-0.01) == 0
-        assert MeshSanitizer.merge_doubles_boundary_safe(mock_bm, dist=5e-9) == 0
+        assert merge_doubles_boundary_safe(mock_bm, dist=float("nan")) == 0
+        assert merge_doubles_boundary_safe(mock_bm, dist=float("inf")) == 0
+        assert merge_doubles_boundary_safe(mock_bm, dist=-0.01) == 0
+        assert merge_doubles_boundary_safe(mock_bm, dist=5e-9) == 0
         mock_bmesh.ops.remove_doubles.assert_not_called()
 
         mock_bm_single = MagicMock()
         mock_bm_single.verts = MagicMock()
         mock_bm_single.verts.__len__.return_value = 1
-        assert MeshSanitizer.merge_doubles_boundary_safe(mock_bm_single, dist=0.01) == 0
+        assert merge_doubles_boundary_safe(mock_bm_single, dist=0.01) == 0
         mock_bmesh.ops.remove_doubles.assert_not_called()

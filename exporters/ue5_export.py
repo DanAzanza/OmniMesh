@@ -7,7 +7,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import logging
 import os
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 try:
     from ..core.exceptions import ExportPipelineError, OmniMeshError
@@ -30,7 +30,6 @@ from .engine_export import AssetExportPayload, AssetMeshResolver, is_impostor_ob
 
 if TYPE_CHECKING:
     import bpy
-    from bpy.types import BlendData
     import mathutils
 else:
     try:
@@ -39,7 +38,6 @@ else:
     except ImportError:
         bpy = None
         mathutils = None
-    BlendData = object
 
 logger = logging.getLogger(__name__)
 
@@ -283,14 +281,13 @@ class UE5Exporter(EngineExporterBase):
     def _acquire_lod_group_empty(
         cls,
         context: bpy.types.Context,
-        bdata: BlendData | None,
         clean_name: str,
         prep_warnings: list[str],
     ) -> tuple[bpy.types.Object | None, bpy.types.Object | None, _ReusedEmptyState | None]:
         """Retrieves or creates ``LODGroup_<name>`` empty, capturing rollback state if pre-existing."""
         scene = _safe_scene(context)
         scene_col = scene.collection if scene is not None else None
-        bdata_objs = bdata.objects if bdata is not None else None
+        bdata_objs = bpy.data.objects if bpy is not None else None
         vl = context.view_layer
         lod_group_empty, empty_name = _get_existing_empty(bdata_objs, f"LODGroup_{clean_name}")
 
@@ -327,7 +324,6 @@ class UE5Exporter(EngineExporterBase):
     def _prepare_ue5_lod_group(
         cls,
         context: bpy.types.Context,
-        bdata: BlendData | None,
         clean_name: str,
         export_objects: list[bpy.types.Object],
         collider_objects: list[bpy.types.Object],
@@ -337,7 +333,7 @@ class UE5Exporter(EngineExporterBase):
         """Acquires and parents static LOD meshes under an FBX LodGroup empty for UE5 export."""
         vl = context.view_layer
         lod_group_empty, created_empty, reused_empty_state = cls._acquire_lod_group_empty(
-            context, bdata, clean_name, prep_warnings
+            context, clean_name, prep_warnings
         )
         if lod_group_empty is None:
             return None, None, None
@@ -423,7 +419,6 @@ class UE5Exporter(EngineExporterBase):
     def _select_and_run_fbx(
         cls,
         context: bpy.types.Context,
-        bdata: BlendData | None,
         clean_name: str,
         export_dir: str,
         export_objects: list[bpy.types.Object],
@@ -454,7 +449,7 @@ class UE5Exporter(EngineExporterBase):
                 vl.objects.active = export_objects[0]
         else:
             lod_group_empty, created_empty, reused_empty_state = cls._prepare_ue5_lod_group(
-                context, bdata, clean_name, export_objects, collider_objects, orig_matrices, prep_warnings
+                context, clean_name, export_objects, collider_objects, orig_matrices, prep_warnings
             )
             tx_state.created_empty = created_empty
             tx_state.reused_empty_state = reused_empty_state
@@ -506,7 +501,6 @@ class UE5Exporter(EngineExporterBase):
     def _execute_export_transaction(
         cls,
         context: bpy.types.Context,
-        bdata: BlendData | None,
         clean_name: str,
         resolved_dir: str,
         payload: AssetExportPayload,
@@ -516,7 +510,7 @@ class UE5Exporter(EngineExporterBase):
         enable_nanite: bool = False,
     ) -> str:
         """Runs scoped visibility, collider renaming, FBX export, and transactional rollback."""
-        bdata_objs = bdata.objects if bdata is not None else None
+        bdata_objs = bpy.data.objects if bpy is not None else None
         collider_objects = list(payload.collider_objects)
         armature_obj = payload.armature_obj
         all_items = export_objects + collider_objects + ([armature_obj] if armature_obj is not None else [])
@@ -550,7 +544,6 @@ class UE5Exporter(EngineExporterBase):
                     )
                     return cls._select_and_run_fbx(
                         context,
-                        bdata,
                         clean_name,
                         resolved_dir,
                         export_objects,
@@ -599,9 +592,7 @@ class UE5Exporter(EngineExporterBase):
         if is_non_meter_scene(unit_scale):
             logger.info("UE5 export: unit_scale=%.6f; applying apply_unit_scale=True with FBX_SCALE_ALL.", unit_scale)
 
-        bdata_in = kwargs.get("blend_data")
-        bdata = cast("BlendData | None", bdata_in) if bdata_in is not None else context.blend_data
-        payload = AssetMeshResolver.resolve_payload(context, clean_name, blend_data=bdata)
+        payload = AssetMeshResolver.resolve_payload(context, clean_name)
         requested_nanite = bool(kwargs.get("enable_nanite", False))
         if requested_nanite and payload.armature_obj is not None:
             logger.info(
@@ -621,7 +612,6 @@ class UE5Exporter(EngineExporterBase):
         try:
             fbx_path = cls._execute_export_transaction(
                 context,
-                bdata,
                 clean_name,
                 resolved_dir,
                 payload,

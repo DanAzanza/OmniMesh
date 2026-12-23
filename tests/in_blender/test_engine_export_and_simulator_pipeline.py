@@ -100,7 +100,6 @@ class TestEngineExportAndSimulatorPipeline(unittest.TestCase):
                     bpy.context,
                     export_dir=tmp_dir,
                     asset_name=asset_name,
-                    blend_data=bpy.data,
                 )
 
                 self.assertTrue(success, f"UE5 export failed: {msg}")
@@ -121,7 +120,6 @@ class TestEngineExportAndSimulatorPipeline(unittest.TestCase):
                     bpy.context,
                     export_dir=tmp_dir,
                     asset_name=asset_name,
-                    blend_data=bpy.data,
                 )
 
                 self.assertTrue(success, f"Unity export failed: {msg}")
@@ -169,7 +167,7 @@ class TestEngineExportAndSimulatorPipeline(unittest.TestCase):
                 radius=1.0,
             )
             self.assertGreater(dist, 0.0)
-            scrub_res = LODSimulatorEngine.evaluate_distance_scrub(bpy.context, distance_m=10.0, blend_data=bpy.data)
+            scrub_res = LODSimulatorEngine.evaluate_distance_scrub(bpy.context, distance_m=10.0)
             self.assertIsInstance(scrub_res, dict)
 
             ops: Any = cast(Any, bpy.ops).omnimesh
@@ -193,7 +191,6 @@ class TestEngineExportAndSimulatorPipeline(unittest.TestCase):
                     bpy.context,
                     export_dir=tmp_dir,
                     asset_name="NonExistentAsset",
-                    blend_data=bpy.data,
                 )
                 self.assertFalse(ok_ue5)
                 self.assertIn("No generated LOD objects found", msg_ue5)
@@ -202,7 +199,6 @@ class TestEngineExportAndSimulatorPipeline(unittest.TestCase):
                     bpy.context,
                     export_dir=tmp_dir,
                     asset_name="NonExistentAsset",
-                    blend_data=bpy.data,
                 )
                 self.assertFalse(ok_uni)
                 self.assertIn("No generated LOD objects found", msg_uni)
@@ -232,30 +228,24 @@ class TestEngineExportAndSimulatorPipeline(unittest.TestCase):
             cast(Any, mod1).object = arm_obj
             lod1_col.objects.link(obj1)
 
-            payload = AssetMeshResolver.resolve_payload(bpy.context, asset_name, blend_data=bpy.data)
+            payload = AssetMeshResolver.resolve_payload(bpy.context, asset_name)
             self.assertTrue(payload.is_skeletal)
             self.assertEqual(payload.armature_obj, arm_obj)
 
             with tempfile.TemporaryDirectory() as tmp_dir:
                 tmp_path = Path(tmp_dir)
 
-                ok_ue5, msg_ue5 = UE5Exporter.export_asset(
-                    bpy.context, export_dir=tmp_dir, asset_name=asset_name, blend_data=bpy.data
-                )
+                ok_ue5, msg_ue5 = UE5Exporter.export_asset(bpy.context, export_dir=tmp_dir, asset_name=asset_name)
                 self.assertTrue(ok_ue5, f"UE5 skeletal export failed: {msg_ue5}")
                 ue5_py = tmp_path / f"{asset_name}_ue5_import.py"
                 self.assertTrue(ue5_py.is_file())
                 self.assertIn("IS_SKELETAL = True", ue5_py.read_text(encoding="utf-8"))
 
-                ok_uni, msg_uni = UnityExporter.export_asset(
-                    bpy.context, export_dir=tmp_dir, asset_name=asset_name, blend_data=bpy.data
-                )
+                ok_uni, msg_uni = UnityExporter.export_asset(bpy.context, export_dir=tmp_dir, asset_name=asset_name)
                 self.assertTrue(ok_uni, f"Unity skeletal export failed: {msg_uni}")
                 self.assertTrue((tmp_path / "Editor" / "OmniMeshPostprocessor.cs").is_file())
 
-                ok_msfs, msg_msfs = MSFSExporter.export_asset(
-                    bpy.context, export_dir=tmp_dir, asset_name=asset_name, blend_data=bpy.data
-                )
+                ok_msfs, msg_msfs = MSFSExporter.export_asset(bpy.context, export_dir=tmp_dir, asset_name=asset_name)
                 self.assertTrue(ok_msfs, f"MSFS skeletal export failed: {msg_msfs}")
                 self.assertTrue((tmp_path / f"{asset_name}.xml").is_file())
                 self.assertTrue((tmp_path / f"{asset_name}_LOD0.gltf").is_file())
@@ -313,9 +303,7 @@ class TestEngineExportAndSimulatorPipeline(unittest.TestCase):
             vl.objects.active = obj0
 
             with tempfile.TemporaryDirectory() as tmp_dir:
-                ok_ue5, msg_ue5 = UE5Exporter.export_asset(
-                    bpy.context, export_dir=tmp_dir, asset_name=asset_name, blend_data=bpy.data
-                )
+                ok_ue5, msg_ue5 = UE5Exporter.export_asset(bpy.context, export_dir=tmp_dir, asset_name=asset_name)
                 self.assertTrue(ok_ue5, f"UE5 export failed: {msg_ue5}")
 
                 # Verify UE5 rollback invariants
@@ -329,9 +317,7 @@ class TestEngineExportAndSimulatorPipeline(unittest.TestCase):
                 self.assertAlmostEqual(imp_obj.rotation_euler[0], 0.25, places=4)
                 self.assertEqual(vl.objects.active, obj0)
 
-                ok_uni, msg_uni = UnityExporter.export_asset(
-                    bpy.context, export_dir=tmp_dir, asset_name=asset_name, blend_data=bpy.data
-                )
+                ok_uni, msg_uni = UnityExporter.export_asset(bpy.context, export_dir=tmp_dir, asset_name=asset_name)
                 self.assertTrue(ok_uni, f"Unity export failed: {msg_uni}")
                 self.assertEqual(col_obj.name, "RawHullBox")
                 self.assertEqual(imp_obj.name, "CustomImpName")
@@ -363,18 +349,18 @@ class TestEngineExportAndSimulatorPipeline(unittest.TestCase):
                 t1.generated_obj = obj1
 
                 # 1. Valid clean asset passes
-                self.assertEqual(PreFlightValidator.run_checks(bpy.context, blend_data=bpy.data), [])
+                self.assertEqual(PreFlightValidator.run_checks(bpy.context), [])
 
                 # 2. Unapplied scale triggers error
                 obj0.scale = (2.0, 1.0, 1.0)
-                errs_scale = PreFlightValidator.run_checks(bpy.context, blend_data=bpy.data)
+                errs_scale = PreFlightValidator.run_checks(bpy.context)
                 self.assertTrue(any("unapplied scale" in e for e in errs_scale), f"Got: {errs_scale}")
                 obj0.scale = (1.0, 1.0, 1.0)
 
                 # 3. Origin mismatch between LOD0 and LOD1 triggers error
                 obj1.location = (1.5, 0.0, 0.0)
                 bpy.context.view_layer.update()
-                errs_origin = PreFlightValidator.run_checks(bpy.context, blend_data=bpy.data)
+                errs_origin = PreFlightValidator.run_checks(bpy.context)
                 self.assertTrue(
                     any("origin does not match LOD0 pivot" in e for e in errs_origin), f"Got: {errs_origin}"
                 )
@@ -383,14 +369,14 @@ class TestEngineExportAndSimulatorPipeline(unittest.TestCase):
 
                 # 4. Unassigned material slot triggers error
                 cast(Any, obj0.data).materials.append(None)
-                errs_mat = PreFlightValidator.run_checks(bpy.context, blend_data=bpy.data)
+                errs_mat = PreFlightValidator.run_checks(bpy.context)
                 self.assertTrue(any("unassigned material" in e for e in errs_mat), f"Got: {errs_mat}")
                 cast(Any, obj0.data).materials.clear()
 
                 # 5. Empty polygon mesh triggers error
                 empty_mesh = bpy.data.meshes.new("EmptyPolyMesh")
                 obj1.data = empty_mesh
-                errs_empty = PreFlightValidator.run_checks(bpy.context, blend_data=bpy.data)
+                errs_empty = PreFlightValidator.run_checks(bpy.context)
                 self.assertTrue(any("0 polygons" in e for e in errs_empty), f"Got: {errs_empty}")
 
     def test_impostor_as_lodn_discovery_simulator_and_per_engine_export(self) -> None:
@@ -432,14 +418,14 @@ class TestEngineExportAndSimulatorPipeline(unittest.TestCase):
 
             # 2. Simulator indexes LOD2 as tier 2
             LODSimulatorEngine._tracked_assets.clear()
-            count = LODSimulatorEngine.index_scene_assets(scene, blend_data=bpy.data)
+            count = LODSimulatorEngine.index_scene_assets(scene)
             self.assertEqual(count, 1)
             rec = LODSimulatorEngine.get_tracked_assets()[asset_name]
             self.assertEqual(sorted(rec.tier_objects.keys()), [0, 1, 2])
             self.assertIn(imp_obj, rec.tier_objects[2])
 
             # 3. Resolver marks impostor as LOD2
-            payload = AssetMeshResolver.resolve_payload(bpy.context, asset_name, blend_data=bpy.data)
+            payload = AssetMeshResolver.resolve_payload(bpy.context, asset_name)
             self.assertTrue(payload.has_impostor_tier)
             self.assertEqual(payload.impostor_object, imp_obj)
             self.assertEqual(payload.lod_tiers[2], [imp_obj])
@@ -448,18 +434,18 @@ class TestEngineExportAndSimulatorPipeline(unittest.TestCase):
             with tempfile.TemporaryDirectory() as tmp_dir:
                 msfs_dir = Path(tmp_dir) / "msfs"
                 ok_msfs, msg_msfs = MSFSExporter.export_asset(
-                    bpy.context, export_dir=str(msfs_dir), asset_name=asset_name, blend_data=bpy.data
+                    bpy.context, export_dir=str(msfs_dir), asset_name=asset_name
                 )
                 self.assertTrue(ok_msfs, msg_msfs)
                 self.assertTrue((msfs_dir / f"{asset_name}_LOD2.gltf").is_file())
 
                 ok_ue5, msg_ue5 = UE5Exporter.export_asset(
-                    bpy.context, export_dir=str(Path(tmp_dir) / "ue5"), asset_name=asset_name, blend_data=bpy.data
+                    bpy.context, export_dir=str(Path(tmp_dir) / "ue5"), asset_name=asset_name
                 )
                 self.assertTrue(ok_ue5, msg_ue5)
 
                 ok_uni, msg_uni = UnityExporter.export_asset(
-                    bpy.context, export_dir=str(Path(tmp_dir) / "unity"), asset_name=asset_name, blend_data=bpy.data
+                    bpy.context, export_dir=str(Path(tmp_dir) / "unity"), asset_name=asset_name
                 )
                 self.assertTrue(ok_uni, msg_uni)
 
@@ -487,18 +473,14 @@ class TestEngineExportAndSimulatorPipeline(unittest.TestCase):
             try:
                 with tempfile.TemporaryDirectory() as tmp_dir:
                     ue5_dir = Path(tmp_dir) / "ue5"
-                    ok_ue5, msg_ue5 = ExporterManager.export_asset(
-                        bpy.context, "UE5", str(ue5_dir), asset_name, blend_data=bpy.data
-                    )
+                    ok_ue5, msg_ue5 = ExporterManager.export_asset(bpy.context, "UE5", str(ue5_dir), asset_name)
                     self.assertTrue(ok_ue5, msg_ue5)
                     self.assertTrue((ue5_dir / f"{asset_name}.fbx").is_file())
                     self.assertTrue(root_col.hide_viewport)
                     self.assertTrue(reused.hide_viewport)
 
                     uni_dir = Path(tmp_dir) / "unity"
-                    ok_uni, msg_uni = ExporterManager.export_asset(
-                        bpy.context, "UNITY_6", str(uni_dir), asset_name, blend_data=bpy.data
-                    )
+                    ok_uni, msg_uni = ExporterManager.export_asset(bpy.context, "UNITY_6", str(uni_dir), asset_name)
                     self.assertTrue(ok_uni, msg_uni)
                     self.assertTrue((uni_dir / f"{asset_name}.fbx").is_file())
                     self.assertTrue((uni_dir / "Editor" / "OmniMeshPostprocessor.cs").is_file())

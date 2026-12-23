@@ -233,254 +233,250 @@ def _parse_legacy_light_line(
     )
 
 
-class MSFSSpatialParsers:
-    """Specialized parsers for spatial entries in MSFS aircraft config files."""
-
-    @staticmethod
-    def parse_weight_and_balance_line(
-        key: str,
-        val_part: str,
-        record: CFGLineRecord,
-        config: AircraftSpatialConfig,
-        line_idx: int,
-    ) -> None:
-        """Parses Reference Datum, Empty Weight CG, and station_load.N entries."""
-        key_upper = key.upper()
-        if key_upper in ("REFERENCE_DATUM_POSITION", "EMPTY_WEIGHT_CG_POSITION"):
-            tokens = [t.strip() for t in val_part.split(",")]
-            coords = parse_float_triple(tokens, f"WEIGHT_AND_BALANCE:{key}", warnings=config.parse_warnings)
-            if coords is None:
-                return
-            record.coordinates = coords
-            record.is_spatial = True
-            if key_upper == "REFERENCE_DATUM_POSITION":
-                config.reference_datum_ft = coords
-            else:
-                config.empty_weight_cg_ft = coords
-            return
-
-        if key.lower().startswith("station_load."):
-            _parse_station_load(key, val_part, record, config, line_idx)
-
-    @staticmethod
-    def parse_contact_point_line(
-        key: str,
-        val_part: str,
-        record: CFGLineRecord,
-        config: AircraftSpatialConfig,
-        line_idx: int,
-    ) -> None:
-        """Parses contact points (point.N) supporting MSFS 2020 & 2024 #Properties format."""
-        if not key.lower().startswith("point."):
-            return
-
-        prefix_metadata = ""
-        prop_str = val_part
-        parts = _PROPERTIES_SPLIT_RE.split(val_part, maxsplit=1)
-        if len(parts) == 3:
-            prefix_metadata = parts[0] + parts[1]
-            prop_str = parts[2]
-
-        tokens = [t.strip() for t in prop_str.split(",")]
-        if len(tokens) < 4:
-            return
-        try:
-            class_f, long_ft, lat_ft, vert_ft = _parse_finite_floats(tokens, 4)
-            point_class = int(class_f)
-        except (ValueError, IndexError, OverflowError) as exc:
-            msg = f"Failed parsing contact point {key}: {exc}"
-            logger.warning(msg)
-            config.parse_warnings.append(msg)
-            return
-
-        suffix = tokens[4:]
-        record.prefix_metadata = prefix_metadata
-        record.coordinates = (long_ft, lat_ft, vert_ft)
-        record.suffix_tokens = [tokens[0], *suffix]
-        record.is_spatial = True
-
-        name_match = re.search(r"Name:([^#;]+)", prefix_metadata, re.IGNORECASE)
-        name_tag = name_match.group(1) if name_match else ""
-        config.points.append(
-            SpatialPoint(
-                point_id=f"CONTACT_POINTS:{key}",
-                section="CONTACT_POINTS",
-                key=key,
-                point_type="CONTACT_POINT",
-                name_tag=name_tag or key,
-                point_class=point_class,
-                coords_msfs_rel_ft=(long_ft, lat_ft, vert_ft),
-                raw_properties=suffix,
-                line_index=line_idx,
-            )
-        )
-
-    @staticmethod
-    def parse_fuel_line(
-        key: str,
-        val_part: str,
-        record: CFGLineRecord,
-        config: AircraftSpatialConfig,
-        line_idx: int,
-    ) -> None:
-        """Parses fuel tank locations."""
-        if key.lower() in _FUEL_SCALAR_KEYS:
-            return
-
+def parse_weight_and_balance_line(
+    key: str,
+    val_part: str,
+    record: CFGLineRecord,
+    config: AircraftSpatialConfig,
+    line_idx: int,
+) -> None:
+    """Parses Reference Datum, Empty Weight CG, and station_load.N entries."""
+    key_upper = key.upper()
+    if key_upper in ("REFERENCE_DATUM_POSITION", "EMPTY_WEIGHT_CG_POSITION"):
         tokens = [t.strip() for t in val_part.split(",")]
-        coords = parse_float_triple(tokens, f"FUEL:{key}", warnings=config.parse_warnings)
+        coords = parse_float_triple(tokens, f"WEIGHT_AND_BALANCE:{key}", warnings=config.parse_warnings)
         if coords is None:
             return
-
-        suffix = tokens[3:]
         record.coordinates = coords
-        record.suffix_tokens = suffix
         record.is_spatial = True
-        config.points.append(
-            SpatialPoint(
-                point_id=f"FUEL:{key}",
-                section="FUEL",
-                key=key,
-                point_type="FUEL_TANK",
-                name_tag=key,
-                coords_msfs_rel_ft=coords,
-                raw_properties=suffix,
-                line_index=line_idx,
-            )
-        )
-
-    @staticmethod
-    def parse_lights_line(
-        key: str,
-        val_part: str,
-        record: CFGLineRecord,
-        config: AircraftSpatialConfig,
-        line_idx: int,
-    ) -> None:
-        """Parses light definitions in both MSFS 2020 classic and MSFS 2024 tagged format."""
-        if not key.lower().startswith(("lightdef.", "light.")):
-            return
-        if "#" in val_part:
-            _parse_tagged_light_line(key, val_part, record, config, line_idx)
+        if key_upper == "REFERENCE_DATUM_POSITION":
+            config.reference_datum_ft = coords
         else:
-            _parse_legacy_light_line(key, val_part, record, config, line_idx)
+            config.empty_weight_cg_ft = coords
+        return
 
-    @staticmethod
-    def parse_exits_line(
-        key: str,
-        val_part: str,
-        record: CFGLineRecord,
-        config: AircraftSpatialConfig,
-        line_idx: int,
-    ) -> None:
-        """Parses exit definitions (exit.N = open_rate, long, lat, vert, type)."""
-        if not key.lower().startswith("exit."):
-            return
+    if key.lower().startswith("station_load."):
+        _parse_station_load(key, val_part, record, config, line_idx)
 
-        tokens = [t.strip() for t in val_part.split(",")]
-        if len(tokens) < 4:
-            return
-        try:
-            open_rate, long_ft, lat_ft, vert_ft = _parse_finite_floats(tokens, 4)
-            exit_type = (
-                parse_int_field(tokens[4], f"EXITS:{key}.type", warnings=config.parse_warnings)
-                if len(tokens) >= 5 and tokens[4]
-                else 0
-            )
-        except (ValueError, IndexError, OverflowError) as exc:
-            msg = f"Failed parsing exit {key}: {exc}"
-            logger.warning(msg)
-            config.parse_warnings.append(msg)
-            return
 
-        record.coordinates = (long_ft, lat_ft, vert_ft)
-        record.prefix_tokens = [tokens[0]]
-        record.suffix_tokens = tokens[4:]
-        record.is_spatial = True
-        config.exits.append(
-            ExitPoint(
-                point_id=f"EXITS:{key}",
-                section="EXITS",
-                key=key,
-                point_type="EXIT",
-                name_tag=f"Exit_{key[5:]}",
-                coords_msfs_rel_ft=(long_ft, lat_ft, vert_ft),
-                exit_type=exit_type,
-                open_rate=open_rate,
-                raw_properties=tokens[5:],
-                line_index=line_idx,
-            )
+def parse_contact_point_line(
+    key: str,
+    val_part: str,
+    record: CFGLineRecord,
+    config: AircraftSpatialConfig,
+    line_idx: int,
+) -> None:
+    """Parses contact points (point.N) supporting MSFS 2020 & 2024 #Properties format."""
+    if not key.lower().startswith("point."):
+        return
+
+    prefix_metadata = ""
+    prop_str = val_part
+    parts = _PROPERTIES_SPLIT_RE.split(val_part, maxsplit=1)
+    if len(parts) == 3:
+        prefix_metadata = parts[0] + parts[1]
+        prop_str = parts[2]
+
+    tokens = [t.strip() for t in prop_str.split(",")]
+    if len(tokens) < 4:
+        return
+    try:
+        class_f, long_ft, lat_ft, vert_ft = _parse_finite_floats(tokens, 4)
+        point_class = int(class_f)
+    except (ValueError, IndexError, OverflowError) as exc:
+        msg = f"Failed parsing contact point {key}: {exc}"
+        logger.warning(msg)
+        config.parse_warnings.append(msg)
+        return
+
+    suffix = tokens[4:]
+    record.prefix_metadata = prefix_metadata
+    record.coordinates = (long_ft, lat_ft, vert_ft)
+    record.suffix_tokens = [tokens[0], *suffix]
+    record.is_spatial = True
+
+    name_match = re.search(r"Name:([^#;]+)", prefix_metadata, re.IGNORECASE)
+    name_tag = name_match.group(1) if name_match else ""
+    config.points.append(
+        SpatialPoint(
+            point_id=f"CONTACT_POINTS:{key}",
+            section="CONTACT_POINTS",
+            key=key,
+            point_type="CONTACT_POINT",
+            name_tag=name_tag or key,
+            point_class=point_class,
+            coords_msfs_rel_ft=(long_ft, lat_ft, vert_ft),
+            raw_properties=suffix,
+            line_index=line_idx,
         )
+    )
 
-    @staticmethod
-    def parse_engine_line(
-        key: str,
-        val_part: str,
-        record: CFGLineRecord,
-        config: AircraftSpatialConfig,
-        line_idx: int,
-        section: str = "GENERALENGINEDATA",
-    ) -> None:
-        """Parses engine positions (Engine.N = long, lat, vert)."""
-        key_lower = key.lower()
-        if not key_lower.startswith("engine."):
-            return
 
-        tokens = [t.strip() for t in val_part.split(",")]
-        if len(tokens) < 3:
-            return
-        try:
-            long_ft, lat_ft, vert_ft = _parse_finite_floats(tokens, 3)
-            eng_idx = int(float(key_lower[len("engine.") :]))
-        except (ValueError, IndexError, OverflowError) as exc:
-            msg = f"Failed parsing engine {key}: {exc}"
-            logger.warning(msg)
-            config.parse_warnings.append(msg)
-            return
+def parse_fuel_line(
+    key: str,
+    val_part: str,
+    record: CFGLineRecord,
+    config: AircraftSpatialConfig,
+    line_idx: int,
+) -> None:
+    """Parses fuel tank locations."""
+    if key.lower() in _FUEL_SCALAR_KEYS:
+        return
 
-        suffix = tokens[3:]
-        record.coordinates = (long_ft, lat_ft, vert_ft)
-        record.suffix_tokens = suffix
-        record.is_spatial = True
-        config.engines.append(
-            EnginePoint(
-                point_id=f"{section}:{key}",
-                section=section,
-                key=key,
-                point_type="ENGINE",
-                name_tag=f"Engine_{eng_idx}",
-                engine_index=eng_idx,
-                coords_msfs_rel_ft=(long_ft, lat_ft, vert_ft),
-                raw_properties=suffix,
-                line_index=line_idx,
-            )
+    tokens = [t.strip() for t in val_part.split(",")]
+    coords = parse_float_triple(tokens, f"FUEL:{key}", warnings=config.parse_warnings)
+    if coords is None:
+        return
+
+    suffix = tokens[3:]
+    record.coordinates = coords
+    record.suffix_tokens = suffix
+    record.is_spatial = True
+    config.points.append(
+        SpatialPoint(
+            point_id=f"FUEL:{key}",
+            section="FUEL",
+            key=key,
+            point_type="FUEL_TANK",
+            name_tag=key,
+            coords_msfs_rel_ft=coords,
+            raw_properties=suffix,
+            line_index=line_idx,
         )
+    )
 
-    @staticmethod
-    def parse_aerodynamics_line(
-        key: str,
-        val_part: str,
-        record: CFGLineRecord,
-        config: AircraftSpatialConfig,
-        line_idx: int,
-    ) -> None:
-        """Parses wing apex or aerodynamic center coordinates."""
-        if key.upper() not in ("WING_APEX_POS", "AERO_CENTER_LIFT"):
-            return
-        tokens = [t.strip() for t in val_part.split(",")]
-        coords = parse_float_triple(tokens, f"AERODYNAMICS:{key}", warnings=config.parse_warnings)
-        if coords is None:
-            return
-        record.coordinates = coords
-        record.is_spatial = True
-        config.points.append(
-            AerodynamicPoint(
-                point_id=f"AERODYNAMICS:{key}",
-                section="AERODYNAMICS",
-                key=key,
-                point_type="AERO",
-                name_tag=key,
-                coords_msfs_rel_ft=coords,
-                line_index=line_idx,
-            )
+
+def parse_lights_line(
+    key: str,
+    val_part: str,
+    record: CFGLineRecord,
+    config: AircraftSpatialConfig,
+    line_idx: int,
+) -> None:
+    """Parses light definitions in both MSFS 2020 classic and MSFS 2024 tagged format."""
+    if not key.lower().startswith(("lightdef.", "light.")):
+        return
+    if "#" in val_part:
+        _parse_tagged_light_line(key, val_part, record, config, line_idx)
+    else:
+        _parse_legacy_light_line(key, val_part, record, config, line_idx)
+
+
+def parse_exits_line(
+    key: str,
+    val_part: str,
+    record: CFGLineRecord,
+    config: AircraftSpatialConfig,
+    line_idx: int,
+) -> None:
+    """Parses exit definitions (exit.N = open_rate, long, lat, vert, type)."""
+    if not key.lower().startswith("exit."):
+        return
+
+    tokens = [t.strip() for t in val_part.split(",")]
+    if len(tokens) < 4:
+        return
+    try:
+        open_rate, long_ft, lat_ft, vert_ft = _parse_finite_floats(tokens, 4)
+        exit_type = (
+            parse_int_field(tokens[4], f"EXITS:{key}.type", warnings=config.parse_warnings)
+            if len(tokens) >= 5 and tokens[4]
+            else 0
         )
+    except (ValueError, IndexError, OverflowError) as exc:
+        msg = f"Failed parsing exit {key}: {exc}"
+        logger.warning(msg)
+        config.parse_warnings.append(msg)
+        return
+
+    record.coordinates = (long_ft, lat_ft, vert_ft)
+    record.prefix_tokens = [tokens[0]]
+    record.suffix_tokens = tokens[4:]
+    record.is_spatial = True
+    config.exits.append(
+        ExitPoint(
+            point_id=f"EXITS:{key}",
+            section="EXITS",
+            key=key,
+            point_type="EXIT",
+            name_tag=f"Exit_{key[5:]}",
+            coords_msfs_rel_ft=(long_ft, lat_ft, vert_ft),
+            exit_type=exit_type,
+            open_rate=open_rate,
+            raw_properties=tokens[5:],
+            line_index=line_idx,
+        )
+    )
+
+
+def parse_engine_line(
+    key: str,
+    val_part: str,
+    record: CFGLineRecord,
+    config: AircraftSpatialConfig,
+    line_idx: int,
+    section: str = "GENERALENGINEDATA",
+) -> None:
+    """Parses engine positions (Engine.N = long, lat, vert)."""
+    key_lower = key.lower()
+    if not key_lower.startswith("engine."):
+        return
+
+    tokens = [t.strip() for t in val_part.split(",")]
+    if len(tokens) < 3:
+        return
+    try:
+        long_ft, lat_ft, vert_ft = _parse_finite_floats(tokens, 3)
+        eng_idx = int(float(key_lower[len("engine.") :]))
+    except (ValueError, IndexError, OverflowError) as exc:
+        msg = f"Failed parsing engine {key}: {exc}"
+        logger.warning(msg)
+        config.parse_warnings.append(msg)
+        return
+
+    suffix = tokens[3:]
+    record.coordinates = (long_ft, lat_ft, vert_ft)
+    record.suffix_tokens = suffix
+    record.is_spatial = True
+    config.engines.append(
+        EnginePoint(
+            point_id=f"{section}:{key}",
+            section=section,
+            key=key,
+            point_type="ENGINE",
+            name_tag=f"Engine_{eng_idx}",
+            engine_index=eng_idx,
+            coords_msfs_rel_ft=(long_ft, lat_ft, vert_ft),
+            raw_properties=suffix,
+            line_index=line_idx,
+        )
+    )
+
+
+def parse_aerodynamics_line(
+    key: str,
+    val_part: str,
+    record: CFGLineRecord,
+    config: AircraftSpatialConfig,
+    line_idx: int,
+) -> None:
+    """Parses wing apex or aerodynamic center coordinates."""
+    if key.upper() not in ("WING_APEX_POS", "AERO_CENTER_LIFT"):
+        return
+    tokens = [t.strip() for t in val_part.split(",")]
+    coords = parse_float_triple(tokens, f"AERODYNAMICS:{key}", warnings=config.parse_warnings)
+    if coords is None:
+        return
+    record.coordinates = coords
+    record.is_spatial = True
+    config.points.append(
+        AerodynamicPoint(
+            point_id=f"AERODYNAMICS:{key}",
+            section="AERODYNAMICS",
+            key=key,
+            point_type="AERO",
+            name_tag=key,
+            coords_msfs_rel_ft=coords,
+            line_index=line_idx,
+        )
+    )

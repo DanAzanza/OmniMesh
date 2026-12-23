@@ -175,7 +175,7 @@ def test_resolve_export_asset_name_priority_and_all_sentinel() -> None:
     props.active_asset = "AUTO"
     assert resolve_export_asset_name(None, props) == "Wasm_Aircraft"
     props.active_asset = "ALL"
-    ctx = SimpleNamespace(scene=SimpleNamespace(lod_tool=props), blend_data=None)
+    ctx = SimpleNamespace(scene=SimpleNamespace(lod_tool=props))
     assert resolve_export_asset_name(cast("object", ctx), props) == "Wasm_Aircraft"  # type: ignore[arg-type]
 
 
@@ -213,7 +213,7 @@ def test_msfs_export_package_oserror_boundaries(tmp_path: Path) -> None:
         patch.object(MSFSExporter, "export_asset", return_value=(True, "ok")),
         patch("exporters.msfs_export.atomic_write_text", side_effect=OSError("Disk full")),
     ):
-        ok, msg = MSFSExporter.export_project_package(ctx, str(tmp_path / "Pkg1"), "Airframe", blend_data=bdata)
+        ok, msg = MSFSExporter.export_project_package(ctx, str(tmp_path / "Pkg1"), "Airframe")
     assert ok is False
     assert "Failed writing model.cfg for package 'Airframe'" in msg
 
@@ -229,16 +229,16 @@ def test_msfs_export_package_oserror_boundaries(tmp_path: Path) -> None:
         return atomic_write_text(target_path, content, **kwargs)  # type: ignore[arg-type]
 
     with (
-        patch("exporters.msfs_export.bpy", MagicMock()),
+        patch("exporters.msfs_export.bpy", MagicMock(data=bdata_var)),
         patch.object(MSFSExporter, "export_asset", return_value=(True, "ok")),
         patch("exporters.msfs_export.atomic_write_text", side_effect=_selective_fail),
     ):
-        ok_v, msg_v = MSFSExporter.export_project_package(ctx, str(tmp_path / "Pkg2"), "Airframe", blend_data=bdata_var)
+        ok_v, msg_v = MSFSExporter.export_project_package(ctx, str(tmp_path / "Pkg2"), "Airframe")
     assert ok_v is False
     assert "Failed writing variant model.cfg for 'Airframe_Floats'" in msg_v
 
     with (
-        patch("exporters.msfs_export.bpy", MagicMock()),
+        patch("exporters.msfs_export.bpy", MagicMock(data=bdata_var)),
         patch("exporters.msfs_export.os.makedirs", side_effect=OSError("disk full")),
     ):
         ok_mk, msg_mk = MSFSExporter.export_project_package(ctx, str(tmp_path / "nope"), "Craft")
@@ -265,14 +265,18 @@ def test_msfs_export_package_oserror_boundaries(tmp_path: Path) -> None:
     bdata_p = SimpleNamespace(
         collections=SimpleNamespace(get=lambda n, d=None: col_map.get(n, d), __iter__=lambda _s: iter(col_map.values()))
     )
-    ctx_p = SimpleNamespace(scene=SimpleNamespace(unit_settings=SimpleNamespace(scale_length=1.0)), blend_data=bdata_p)
+    ctx_p = SimpleNamespace(scene=SimpleNamespace(unit_settings=SimpleNamespace(scale_length=1.0)))
     pkg_p = tmp_path / "Pkg_Partial"
-    with patch("exporters.msfs_cfg_export._export_flight_model_cfg", side_effect=OSError("locked fm")):
+    with (
+        patch("exporters.msfs_cfg_export.bpy", MagicMock(data=bdata_p)),
+        patch("exporters._msfs_cfg_helpers.bpy", MagicMock(data=bdata_p)),
+        patch("exporters.msfs_cfg_export._export_flight_model_cfg", side_effect=OSError("locked fm")),
+    ):
         written, warnings = export_msfs_package_configs(
             ctx_p,  # type: ignore[arg-type]
             str(pkg_p),
             "Airframe",
-            blend_data=bdata_p,  # type: ignore[arg-type]
+            # type: ignore[arg-type]
         )
     assert "flight_model.cfg" not in written
     assert "systems.cfg" in written
@@ -323,7 +327,6 @@ def test_unity_and_ue5_export_failure_and_dead_rna_rollback(tmp_path: Path) -> N
         mode="OBJECT",
         view_layer=SimpleNamespace(objects=SimpleNamespace(active=None)),
         selected_objects=[],
-        blend_data=None,
     )
     dead_payload = SimpleNamespace(
         lod_tiers={0: [_DeadOnRestoreObj("Plane")], 1: [_DeadOnRestoreObj("Plane_LOD1")]},
@@ -333,9 +336,10 @@ def test_unity_and_ue5_export_failure_and_dead_rna_rollback(tmp_path: Path) -> N
         impostor_object=None,
     )
     fake_bpy_ok = SimpleNamespace(
+        data=SimpleNamespace(objects={}),
         ops=SimpleNamespace(
             object=SimpleNamespace(select_all=MagicMock()), export_scene=SimpleNamespace(fbx=MagicMock())
-        )
+        ),
     )
     with (
         patch.object(unity_export, "bpy", fake_bpy_ok),
@@ -369,10 +373,11 @@ def test_unity_and_ue5_export_failure_and_dead_rna_rollback(tmp_path: Path) -> N
         impostor_object=None,
     )
     fake_bpy_fail = SimpleNamespace(
+        data=SimpleNamespace(objects={}),
         ops=SimpleNamespace(
             object=SimpleNamespace(select_all=MagicMock()),
             export_scene=SimpleNamespace(fbx=MagicMock(side_effect=RuntimeError("fbx write error"))),
-        )
+        ),
     )
     fail_unity = tmp_path / "unity_fail"
     with (

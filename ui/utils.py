@@ -53,14 +53,6 @@ def is_object_valid(obj: Any) -> bool:
         return False
 
 
-def resolve_blend_data(context: Any) -> Any | None:
-    """Resolves explicit context.blend_data with fallback to bpy.data."""
-    bdata = getattr(context, "blend_data", None) if context is not None else None
-    if bdata is not None:
-        return bdata
-    return bpy.data if bpy is not None else None
-
-
 def resolve_ui_path(
     raw_path: str,
     context: Any = None,
@@ -70,7 +62,7 @@ def resolve_ui_path(
     """Resolves a Blender relative (``//``) or absolute UI path without Windows UNC stalls."""
     if not raw_path:
         return ""
-    bdata = resolve_blend_data(context)
+    bdata = bpy.data if bpy is not None else None
     blend_fp = getattr(bdata, "filepath", None) if bdata is not None else None
     blend_filepath = blend_fp if isinstance(blend_fp, str) and blend_fp else None
     bpy_path = getattr(bpy, "path", None) if bpy is not None else None
@@ -603,10 +595,10 @@ def get_or_create_engine_import_collection(
     except ImportError:
         from core.hierarchy import get_or_create_engine_import_collection as _impl
 
-    bdata = resolve_blend_data(context)
+    bdata = bpy.data if bpy is not None else None
     if bdata is None:
         return None
-    return _impl(context, asset_name, role, use_lod0_suffix, blend_data=bdata)
+    return _impl(context, asset_name, role, use_lod0_suffix)
 
 
 def _tag_screen_view3d(screen: Any) -> None:
@@ -687,7 +679,6 @@ __all__ = [
     "parse_sphere_center",
     "resolve_active_pbr_preset",
     "resolve_asset_base_name",
-    "resolve_blend_data",
     "resolve_effective_asset_name",
     "resolve_lod_context",
     "safe_report",

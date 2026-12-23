@@ -13,13 +13,27 @@ import unittest
 if TYPE_CHECKING:
     import bmesh
     import bpy
-    from core.decimator import MeshDecimator
+    from core.decimator import (
+        apply_planar_limited_dissolve,
+        execute_decimate_qem,
+        inject_curvature_weights,
+        lock_chunk_boundaries,
+        purge_all_shape_keys,
+        tag_boundaries_and_uv_seams,
+    )
     from tests.in_blender.fixtures import in_blender_sandbox
 else:
     try:
         import bmesh
         import bpy
-        from core.decimator import MeshDecimator
+        from core.decimator import (
+            apply_planar_limited_dissolve,
+            execute_decimate_qem,
+            inject_curvature_weights,
+            lock_chunk_boundaries,
+            purge_all_shape_keys,
+            tag_boundaries_and_uv_seams,
+        )
         from tests.in_blender.fixtures import in_blender_sandbox
     except ImportError:
         bmesh = None  # type: ignore
@@ -49,9 +63,7 @@ class TestDecimatorPipeline(unittest.TestCase):
         interior_edge = interior_edges[0]
         interior_edge.smooth = False
 
-        pinned = MeshDecimator.tag_boundaries_and_uv_seams(
-            bm, pin_uv_seams=True, pin_material_borders=True, pin_sharp_edges=True
-        )
+        pinned = tag_boundaries_and_uv_seams(bm, pin_uv_seams=True, pin_material_borders=True, pin_sharp_edges=True)
 
         # Boundary vertices must be in pinned set
         boundary_verts = {v.index for v in bm.verts if v.is_boundary}
@@ -84,7 +96,7 @@ class TestDecimatorPipeline(unittest.TestCase):
             self.assertGreater(initial_poly_count, 100)
 
             pinned = {0, 1, 2, 3}  # Pin pole vertices
-            MeshDecimator.inject_curvature_weights(obj, bm, pinned, group_name="OmniMesh_Protection")
+            inject_curvature_weights(obj, bm, pinned, group_name="OmniMesh_Protection")
             bm.to_mesh(mesh_data)
             mesh_data.update()
             bm.free()
@@ -96,7 +108,7 @@ class TestDecimatorPipeline(unittest.TestCase):
             self.assertTrue(any(g.group == vg_idx and g.weight > 0.99 for g in mesh_data.vertices[0].groups))
 
             # Decimate by 50%
-            MeshDecimator.execute_decimate_qem(
+            execute_decimate_qem(
                 obj,
                 target_ratio=0.5,
                 use_curvature_weight=True,
@@ -117,7 +129,7 @@ class TestDecimatorPipeline(unittest.TestCase):
         bmesh.ops.create_grid(bm, x_segments=4, y_segments=4, size=2.0)
         self.assertEqual(len(bm.faces), 16)
 
-        MeshDecimator.apply_planar_limited_dissolve(bm, angle_limit_rad=math.radians(5.0))
+        apply_planar_limited_dissolve(bm, angle_limit_rad=math.radians(5.0))
         # Dissolve should collapse coplanar faces into a single face
         self.assertEqual(len(bm.faces), 1, "Coplanar flat grid should dissolve down to 1 face.")
         bm.free()
@@ -142,8 +154,8 @@ class TestDecimatorPipeline(unittest.TestCase):
             obj = bpy.data.objects.new("SM_DenseGrid", mesh_data)
             scene.collection.objects.link(obj)
 
-            pinned = MeshDecimator.tag_boundaries_and_uv_seams(bm)
-            MeshDecimator.inject_curvature_weights(obj, bm, pinned, group_name="OmniMesh_Protection")
+            pinned = tag_boundaries_and_uv_seams(bm)
+            inject_curvature_weights(obj, bm, pinned, group_name="OmniMesh_Protection")
             bm.to_mesh(mesh_data)
             bm.free()
 
@@ -169,7 +181,7 @@ class TestDecimatorPipeline(unittest.TestCase):
 
             grid_obj = bpy.data.objects.new("Chunk_Open", grid_mesh)
             scene.collection.objects.link(grid_obj)
-            pinned = MeshDecimator.lock_chunk_boundaries(grid_obj)
+            pinned = lock_chunk_boundaries(grid_obj)
             self.assertEqual(len(pinned), 8)
             self.assertIn("OMNIMESH_SEAM_LOCKED", grid_obj.vertex_groups)
 
@@ -177,7 +189,7 @@ class TestDecimatorPipeline(unittest.TestCase):
             bmesh.ops.create_cube(bm_cube, size=1.0)
             bm_cube.to_mesh(grid_mesh)
             bm_cube.free()
-            self.assertEqual(MeshDecimator.lock_chunk_boundaries(grid_obj), set())
+            self.assertEqual(lock_chunk_boundaries(grid_obj), set())
             self.assertNotIn("OMNIMESH_SEAM_LOCKED", grid_obj.vertex_groups)
 
             # Two objects share one mesh with shape keys; purging one preserves the sibling's shape keys
@@ -195,7 +207,7 @@ class TestDecimatorPipeline(unittest.TestCase):
             sk_smile = obj_a.shape_key_add(name="Smile")
             sk_smile.value = 0.8
 
-            MeshDecimator.purge_all_shape_keys(obj_a)
+            purge_all_shape_keys(obj_a)
             mesh_a_data: Any = obj_a.data
             mesh_b_data: Any = obj_b.data
             self.assertIsNot(mesh_a_data, mesh_b_data)

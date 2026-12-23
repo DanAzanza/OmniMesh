@@ -13,7 +13,11 @@ from typing import TYPE_CHECKING, Any, Optional
 
 try:
     from ..core.exceptions import OmniMeshError
-    from ..core.msfs.attachments_cst import MSFSAttachmentsCST
+    from ..core.msfs.attachments_cst import (
+        build_new_config,
+        parse_attachments_file,
+        serialize_and_save_attachments,
+    )
     from ..core.msfs.models import SimAttachmentPoint
     from ..core.msfs.transforms import (
         blender_empty_rotation_to_msfs_pbh,
@@ -25,7 +29,6 @@ try:
     from .rna_helpers import mock_prop, register_classes, unregister_classes
     from .utils import (
         get_or_create_engine_import_collection,
-        resolve_blend_data,
         resolve_effective_asset_name,
         safe_report,
     )
@@ -38,7 +41,11 @@ try:
     )
 except (ImportError, ValueError):
     from core.exceptions import OmniMeshError
-    from core.msfs.attachments_cst import MSFSAttachmentsCST
+    from core.msfs.attachments_cst import (
+        build_new_config,
+        parse_attachments_file,
+        serialize_and_save_attachments,
+    )
     from core.msfs.models import SimAttachmentPoint
     from core.msfs.transforms import (
         blender_empty_rotation_to_msfs_pbh,
@@ -50,7 +57,6 @@ except (ImportError, ValueError):
     from ui.rna_helpers import mock_prop, register_classes, unregister_classes
     from ui.utils import (
         get_or_create_engine_import_collection,
-        resolve_blend_data,
         resolve_effective_asset_name,
         safe_report,
     )
@@ -85,7 +91,7 @@ def find_attachments_collection(context: Any, asset_name: str = "", is_interior:
     """Finds existing attachments collection scoped by asset name and role."""
     if not bpy:
         return None
-    bdata = resolve_blend_data(context)
+    bdata = bpy.data
     if bdata is None:
         return None
     props = get_lod_tool_props(context)
@@ -130,7 +136,7 @@ def find_mounting_socket_node(
     """Searches for an attachment socket node (Empty or Armature Bone) by name."""
     if not bpy or not socket_name:
         return None, None
-    bdata = resolve_blend_data(context)
+    bdata = bpy.data
     if bdata is None:
         return None, None
     clean_socket = socket_name.strip()
@@ -150,7 +156,6 @@ def find_mounting_socket_node(
 
 def _upsert_attachment_empty(
     context: Any,
-    bdata: Any,
     target_col: Any,
     att: Any,
     idx: int,
@@ -166,7 +171,7 @@ def _upsert_attachment_empty(
         empty = existing
         empty.name = empty_name
     else:
-        empty = bdata.objects.new(empty_name, None)
+        empty = bpy.data.objects.new(empty_name, None)
         target_col.objects.link(empty)
 
     empty.empty_display_type = "ARROWS"
@@ -200,12 +205,9 @@ def import_msfs_attachments_file(context: Any, cfg_path: str) -> int:
     """Parse ``attached_objects.cfg`` and create/update Blender attachment hotspot empties."""
     if not bpy or not context or not cfg_path or not os.path.isfile(cfg_path):
         return 0
-    bdata = resolve_blend_data(context)
-    if bdata is None:
-        return 0
     props = get_lod_tool_props(context)
     msfs_cfg = getattr(props, "msfs_configs", None) if props is not None else None
-    config = MSFSAttachmentsCST.parse_attachments_file(cfg_path)
+    config = parse_attachments_file(cfg_path)
     asset_name = resolve_effective_asset_name(context, props)
     ext_col = get_or_create_attachments_collection(context, asset_name, is_interior=False)
     inte_col = get_or_create_attachments_collection(context, asset_name, is_interior=True)
@@ -219,7 +221,7 @@ def import_msfs_attachments_file(context: Any, cfg_path: str) -> int:
         if target_col is None:
             continue
         _upsert_attachment_empty(
-            context, bdata, target_col, att, imported_count, asset_name, unit_scale, auto_parent=auto_parent
+            context, target_col, att, imported_count, asset_name, unit_scale, auto_parent=auto_parent
         )
         imported_count += 1
     if msfs_cfg is not None:
@@ -393,7 +395,7 @@ class OMNIMESH_OT_export_msfs_attachments(Operator):
         if not cfg_path:
             safe_report(self, {"ERROR"}, "No target attached_objects.cfg path specified.")
             return {"CANCELLED"}
-        bdata = resolve_blend_data(context)
+        bdata = bpy.data
         if bdata is None:
             safe_report(self, {"ERROR"}, "BlendData is not available for exporting attachments.")
             return {"CANCELLED"}
@@ -420,12 +422,12 @@ class OMNIMESH_OT_export_msfs_attachments(Operator):
         synthesized_attachments = [att for _, att in synth_pairs]
         try:
             config = (
-                MSFSAttachmentsCST.parse_attachments_file(cfg_path)
+                parse_attachments_file(cfg_path)
                 if os.path.isfile(cfg_path)
-                else MSFSAttachmentsCST.build_new_config(attachments=synthesized_attachments)
+                else build_new_config(attachments=synthesized_attachments)
             )
             _assign_sequential_attachment_indices(config, synth_pairs, updated_points, updated_rotations)
-            backup_file = MSFSAttachmentsCST.serialize_and_save(
+            backup_file = serialize_and_save_attachments(
                 config=config,
                 updated_points=updated_points,
                 updated_rotations=updated_rotations,
@@ -460,7 +462,7 @@ class OMNIMESH_OT_add_vehicle_attachment(Operator):
     def execute(self, context: Any) -> set[Any]:
         if not bpy or not context:
             return {"CANCELLED"}
-        bdata = resolve_blend_data(context)
+        bdata = bpy.data
         if bdata is None:
             safe_report(self, {"ERROR"}, "BlendData is not available for creating attachment hotspot.")
             return {"CANCELLED"}

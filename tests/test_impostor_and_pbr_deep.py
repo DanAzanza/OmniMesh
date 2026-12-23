@@ -15,8 +15,21 @@ import core.impostor_baker as baker_mod
 import core.impostor_preview as prev_mod
 import core.pbr_importer as pbr_mod
 from core.exceptions import ImpostorBakeError
-from core.impostor import ImpostorManager, ImpostorMeshBuilder, resolve_impostor_export_dir
-from core.impostor_baker import ImpostorAtlasBaker
+from core.impostor import (
+    resolve_impostor_export_dir,
+    bind_baked_textures_to_material,
+    create_impostor_material,
+    generate_impostor_for_objects,
+    build_intersecting_quads,
+    build_octahedral_cutout_polygon,
+)
+from core.impostor_baker import (
+    bake_impostor_textures,
+    compose_atlas_array,
+    configure_cycles_compute_device,
+    get_grid_dimensions,
+    get_view_angles_for_mode,
+)
 from core.impostor_math import Vector
 from core.impostor_preview import (
     create_octahedral_preview_material,
@@ -26,7 +39,7 @@ from core.impostor_preview import (
     setup_preview_turntable,
     teardown_impostor_preview_rig,
 )
-from core.pbr_importer import BatchMaterialSlotMatcher, OCIOColorSpaceResolver, ShaderGraphBuilder
+from core.pbr_importer import match_directory_to_slots, apply_colorspace, build_pbr_graph, resolve_texture_path
 
 
 # =========================================================================
@@ -39,15 +52,15 @@ def test_resolve_impostor_export_dir_and_impostor_manager(tmp_path: Path) -> Non
     bdata = MagicMock()
     bdata.filepath = str(tmp_path / "scene.blend")
 
-    out_dir = resolve_impostor_export_dir("//ImpostorOut", blend_data=bdata)
+    out_dir = resolve_impostor_export_dir("//ImpostorOut")
     assert os.path.isdir(out_dir)
 
     bdata.filepath = ""
-    out_unsaved = resolve_impostor_export_dir("", blend_data=bdata)
+    out_unsaved = resolve_impostor_export_dir("")
     assert "Textures" in out_unsaved
 
     bdata.filepath = str(tmp_path / "scene.blend")
-    out_rel = resolve_impostor_export_dir("SubOut", blend_data=bdata)
+    out_rel = resolve_impostor_export_dir("SubOut")
     assert os.path.isdir(out_rel)
 
     fake_bmesh_mod = MagicMock()
@@ -72,13 +85,12 @@ def test_resolve_impostor_export_dir_and_impostor_manager(tmp_path: Path) -> Non
         patch.object(imp_mod, "bmesh", fake_bmesh_mod),
         patch.object(imp_mod, "bpy", fake_bpy),
     ):
-        bm_quads = ImpostorMeshBuilder.build_intersecting_quads(
-            min_coords=(-1.0, -1.0, 0.0), max_coords=(1.0, 1.0, 3.0)
-        )
+        fake_bpy.data = bdata
+        bm_quads = build_intersecting_quads(min_coords=(-1.0, -1.0, 0.0), max_coords=(1.0, 1.0, 3.0))
         assert bm_quads is not None
-        bm_oct = ImpostorMeshBuilder.build_octahedral_cutout_polygon(bevel_pct=0.25)
+        bm_oct = build_octahedral_cutout_polygon(bevel_pct=0.25)
         assert bm_oct is not None
-        bm_oct_flat = ImpostorMeshBuilder.build_octahedral_cutout_polygon(bevel_pct=0.0)
+        bm_oct_flat = build_octahedral_cutout_polygon(bevel_pct=0.0)
         assert bm_oct_flat is not None
 
         mat_mock = MagicMock()
@@ -86,7 +98,7 @@ def test_resolve_impostor_export_dir_and_impostor_manager(tmp_path: Path) -> Non
         bdata.materials.get.return_value = None
         bdata.materials.new.return_value = mat_mock
         for eng in ("UE5", "UNITY_6"):
-            m = ImpostorManager.create_impostor_material("Tree", target_engine=eng, blend_data=bdata)
+            m = create_impostor_material("Tree", target_engine=eng)
             assert m is mat_mock
 
         base_f = tmp_path / "base.png"
@@ -98,9 +110,7 @@ def test_resolve_impostor_export_dir_and_impostor_manager(tmp_path: Path) -> Non
         tex_node = MagicMock()
         tex_node.type = "TEX_IMAGE"
         mat_mock.node_tree.nodes.get.return_value = tex_node
-        ImpostorManager.bind_baked_textures_to_material(
-            mat_mock, str(base_f), str(norm_f), str(orm_f), blend_data=bdata
-        )
+        bind_baked_textures_to_material(mat_mock, str(base_f), str(norm_f), str(orm_f))
         assert tex_node.mute is False
 
         mesh_obj = MagicMock()
@@ -113,12 +123,11 @@ def test_resolve_impostor_export_dir_and_impostor_manager(tmp_path: Path) -> Non
         bdata.objects.new.return_value = new_obj
         ctx = MagicMock()
 
-        imp_res = ImpostorManager.generate_impostor_for_objects(
+        imp_res = generate_impostor_for_objects(
             [mesh_obj],
             "Tree",
             mode="ORTHO_3_AXES",
             context=ctx,
-            blend_data=bdata,
         )
         assert imp_res is new_obj
 
@@ -126,15 +135,15 @@ def test_resolve_impostor_export_dir_and_impostor_manager(tmp_path: Path) -> Non
 def test_impostor_atlas_baker_angles_compose_and_cycles_config(tmp_path: Path) -> None:
     """Verify ImpostorAtlasBaker angle tables, atlas composition, Cycles GPU probing, and Selected-to-Active bake."""
     for mode in ("STAR_QUADS", "ORTHO_3_AXES", "OCTAHEDRAL_HEMI", "OCTAHEDRAL_SPHERE", "14_PLANES"):
-        angles = ImpostorAtlasBaker.get_view_angles_for_mode(mode)
-        cols, rows = ImpostorAtlasBaker.get_grid_dimensions(mode)
+        angles = get_view_angles_for_mode(mode)
+        cols, rows = get_grid_dimensions(mode)
         assert len(angles) >= 2
         assert cols >= 2 and rows >= 1
 
     tile0 = np.zeros((8, 8, 4), dtype=np.uint8)
     tile0[2:6, 2:6] = [200, 100, 50, 255]
     tile1 = np.ones((8, 8, 4), dtype=np.uint8) * 128
-    atlas = ImpostorAtlasBaker.compose_atlas_array(
+    atlas = compose_atlas_array(
         [(tile0, (0, 0)), (tile1, (1, 0))],
         grid_cols=2,
         grid_rows=1,
@@ -158,18 +167,19 @@ def test_impostor_atlas_baker_angles_compose_and_cycles_config(tmp_path: Path) -
     ctx.preferences.addons.get.return_value = cycles_addon
 
     with patch.object(baker_mod, "bpy", fake_bpy):
-        backend, names = ImpostorAtlasBaker.configure_cycles_compute_device(scene, context=ctx)
+        backend, names = configure_cycles_compute_device(scene, context=ctx)
         assert backend == "OPTIX"
         assert "RTX 4090" in names
         assert scene.cycles.device == "GPU"
 
         cpref.get_device_types.return_value = []
-        backend_cpu, _ = ImpostorAtlasBaker.configure_cycles_compute_device(scene, context=ctx)
+        backend_cpu, _ = configure_cycles_compute_device(scene, context=ctx)
         assert backend_cpu == "CPU"
         assert scene.cycles.device == "CPU"
 
         bdata = MagicMock()
         bdata.filepath = str(tmp_path / "bake.blend")
+        fake_bpy.data = bdata
         mesh_obj = MagicMock()
         mesh_obj.bound_box = [(-1.0, -1.0, -1.0), (1.0, 1.0, 1.0)]
         mesh_obj.matrix_world = MagicMock()
@@ -212,16 +222,16 @@ def test_impostor_atlas_baker_angles_compose_and_cycles_config(tmp_path: Path) -
         scene.objects = [mesh_obj, imp_obj]
         ctx.scene = scene
 
-        res = ImpostorAtlasBaker.bake_impostor_textures(
-            [mesh_obj],
-            "Pine",
-            str(tmp_path),
-            mode="14_PLANES",
-            atlas_resolution=16,
-            impostor_obj=imp_obj,
-            context=ctx,
-            blend_data=bdata,
-        )
+        with patch("core.impostor_selected_baker.bpy", fake_bpy):
+            res = bake_impostor_textures(
+                [mesh_obj],
+                "Pine",
+                str(tmp_path),
+                mode="14_PLANES",
+                atlas_resolution=16,
+                impostor_obj=imp_obj,
+                context=ctx,
+            )
         assert "BaseColor" in res
         assert "Normal" in res
         assert "ORM" in res
@@ -248,8 +258,11 @@ def test_impostor_atlas_baker_angles_compose_and_cycles_config(tmp_path: Path) -
         bdata.images.new.side_effect = _make_failing_orm_img
         mesh_obj.select_set.side_effect = [None, RuntimeError("ViewLayer excluded")]
 
-        with pytest.raises(ImpostorBakeError, match="disk full"):
-            ImpostorAtlasBaker.bake_impostor_textures(
+        with (
+            patch("core.impostor_selected_baker.bpy", fake_bpy),
+            pytest.raises(ImpostorBakeError, match="disk full"),
+        ):
+            bake_impostor_textures(
                 [mesh_obj],
                 "PineFail",
                 str(tmp_path),
@@ -257,7 +270,6 @@ def test_impostor_atlas_baker_angles_compose_and_cycles_config(tmp_path: Path) -
                 atlas_resolution=16,
                 impostor_obj=imp_obj,
                 context=ctx,
-                blend_data=bdata,
             )
 
         assert bdata.images.remove.call_count == len(created_imgs) == 5
@@ -295,15 +307,9 @@ def test_impostor_preview_material_rig_turntable_and_teardown(tmp_path: Path) ->
 
     import core.impostor_preview_material as prev_mat_mod
 
-    from core.exceptions import DependencyInjectionError
-
     with patch.object(prev_mod, "bpy", fake_bpy), patch.object(prev_mat_mod, "bpy", fake_bpy):
-        with pytest.raises(DependencyInjectionError, match="blend_data"):
-            safe_load_image(str(base_tex), blend_data=None)  # type: ignore[arg-type]
-        with pytest.raises(DependencyInjectionError, match="blend_data"):
-            create_octahedral_preview_material("M", str(base_tex), blend_data=None)  # type: ignore[arg-type]
-
-        loaded_img = safe_load_image(str(base_tex), blend_data=bdata)
+        fake_bpy.data = bdata
+        loaded_img = safe_load_image(str(base_tex))
         assert loaded_img is not None
 
         created_mat = create_octahedral_preview_material(
@@ -312,7 +318,6 @@ def test_impostor_preview_material_rig_turntable_and_teardown(tmp_path: Path) ->
             normal_path=str(norm_tex),
             orm_path=str(orm_tex),
             target_engine="UNITY_6",
-            blend_data=bdata,
         )
         assert created_mat is mat
 
@@ -325,7 +330,7 @@ def test_impostor_preview_material_rig_turntable_and_teardown(tmp_path: Path) ->
         track_con = MagicMock()
         constraints_mock.new.return_value = track_con
         proxy_obj.constraints = constraints_mock
-        assert setup_impostor_tracking(proxy_obj, cam_obj, blend_data=bdata) is track_con
+        assert setup_impostor_tracking(proxy_obj, cam_obj) is track_con
         assert track_con.target is cam_obj
 
         ctx = MagicMock()
@@ -341,7 +346,6 @@ def test_impostor_preview_material_rig_turntable_and_teardown(tmp_path: Path) ->
                 height=2.0,
                 num_frames=8,
                 context=ctx,
-                blend_data=bdata,
             )
             is True
         )
@@ -366,11 +370,10 @@ def test_impostor_preview_material_rig_turntable_and_teardown(tmp_path: Path) ->
             str(tmp_path),
             mode="SIDE_BY_SIDE",
             create_turntable=True,
-            blend_data=bdata,
         )
         assert rig_info["collection"] == "Oak_Preview_Rig"
 
-        torn_down = teardown_impostor_preview_rig(ctx, "Oak", blend_data=bdata)
+        torn_down = teardown_impostor_preview_rig(ctx, "Oak")
         assert torn_down is True
         bdata.collections.remove.assert_called_once_with(rig_coll)
 
@@ -382,7 +385,7 @@ def test_impostor_preview_material_rig_turntable_and_teardown(tmp_path: Path) ->
 
 def test_ocio_resolver_shader_graph_builder_and_slot_matcher(tmp_path: Path) -> None:
     """Verify OCIOColorSpaceResolver, ShaderGraphBuilder.build_pbr_graph, and BatchMaterialSlotMatcher."""
-    OCIOColorSpaceResolver.apply_colorspace(None, is_data=True)
+    apply_colorspace(None, is_data=True)
     img = MagicMock()
     img.name = "T_Hero_ORM.png"
     enum_item = MagicMock()
@@ -390,7 +393,7 @@ def test_ocio_resolver_shader_graph_builder_and_slot_matcher(tmp_path: Path) -> 
     prop = MagicMock()
     prop.enum_items = [enum_item]
     img.colorspace_settings.bl_rna.properties.get.return_value = prop
-    OCIOColorSpaceResolver.apply_colorspace(img, is_data=True)
+    apply_colorspace(img, is_data=True)
     assert img.colorspace_settings.name == "Non-Color"
 
     fake_bpy = MagicMock()
@@ -517,11 +520,12 @@ def test_ocio_resolver_shader_graph_builder_and_slot_matcher(tmp_path: Path) -> 
     }
 
     with patch.object(pbr_mod, "bpy", fake_bpy):
-        rel_p, is_rel = ShaderGraphBuilder.resolve_texture_path(str(albedo_file), mode="RELATIVE", blend_data=bdata)
+        fake_bpy.data = bdata
+        rel_p, is_rel = resolve_texture_path(str(albedo_file), mode="RELATIVE")
         assert is_rel is True
         assert rel_p.startswith("//")
 
-        ok = ShaderGraphBuilder.build_pbr_graph(
+        ok = build_pbr_graph(
             mat,
             {
                 "base_color": str(albedo_file),
@@ -533,7 +537,6 @@ def test_ocio_resolver_shader_graph_builder_and_slot_matcher(tmp_path: Path) -> 
             preserve_existing=False,
             ao_blend_mode="MULTIPLY",
             path_mode="RELATIVE",
-            blend_data=bdata,
         )
         assert ok is True
 
@@ -542,6 +545,6 @@ def test_ocio_resolver_shader_graph_builder_and_slot_matcher(tmp_path: Path) -> 
         slot_wood = MagicMock()
         slot_wood.name = "Wood"
         obj_mesh.material_slots = [slot_wood]
-        matched = BatchMaterialSlotMatcher.match_directory_to_slots(obj_mesh, str(tmp_path), preset=preset)
+        matched = match_directory_to_slots(obj_mesh, str(tmp_path), preset=preset)
         assert "Wood" in matched
         assert "base_color" in matched["Wood"]

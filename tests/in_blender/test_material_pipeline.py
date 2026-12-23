@@ -1,5 +1,5 @@
 """
-In-Blender Integration Tests for Material AST Hashing, Compaction & Deduplication.
+In-Blender Integration Tests for Material AST Signatures, Compaction & Deduplication.
 Blender 4.2+ and 5.2 LTS Compatible.
 """
 
@@ -20,26 +20,22 @@ else:
         bpy = None
         bmesh = None
 
-from core.material_analyzer import MSFSMaterialAnalyzer, MSFSMaterialKind
-from core.material_hasher import DeepMaterialHasher
+from core.material_analyzer import MSFSMaterialKind, classify_material
+from core.material_hasher import build_material_signature
 from core.material_presets import create_or_update_material_preset
-from core.materials import (
-    HeadlessSlotCompactor,
-    MaterialOptimizer,
-    SemanticTextureAuditor,
-)
+from core.materials import compact_slots, merge_duplicate_materials_scene, repair_missing_textures_in_material
 from tests.in_blender.fixtures import in_blender_sandbox
 
 
 class TestMaterialPipeline(unittest.TestCase):
-    """Verify cryptographic shader graph hashing, slot compaction, and scene material deduplication."""
+    """Verify structural shader graph signatures, slot compaction, and scene material deduplication."""
 
     def setUp(self) -> None:
         if not bpy:
             self.skipTest("Blender bpy runtime not available.")
 
-    def test_deep_material_hasher_invariance_and_distinction(self) -> None:
-        """Verify AST hasher is invariant to cosmetic UI node coordinates but sensitive to shader inputs."""
+    def test_material_signature_invariance_and_distinction(self) -> None:
+        """Verify signature builder is invariant to cosmetic UI node coordinates but sensitive to shader inputs."""
         with in_blender_sandbox():
             if bpy is None:
                 return
@@ -67,9 +63,10 @@ class TestMaterialPipeline(unittest.TestCase):
             if "Roughness" in bsdf_b.inputs:
                 bsdf_b.inputs["Roughness"].default_value = 0.3
 
-            hash_a = DeepMaterialHasher.hash_material(mat_a)
-            hash_b = DeepMaterialHasher.hash_material(mat_b)
-            self.assertEqual(hash_a, hash_b, "Identical shader graphs must produce identical hashes.")
+            sig_a = build_material_signature(mat_a)
+            sig_b = build_material_signature(mat_b)
+            self.assertEqual(sig_a, sig_b, "Identical shader graphs must produce identical signatures.")
+            self.assertEqual(hash(sig_a), hash(sig_b), "Material signatures must be hashable.")
 
             # Material C (Different roughness value)
             mat_c = bpy.data.materials.new("M_Shader_C")
@@ -82,8 +79,8 @@ class TestMaterialPipeline(unittest.TestCase):
             if "Roughness" in bsdf_c.inputs:
                 bsdf_c.inputs["Roughness"].default_value = 0.85  # Changed
 
-            hash_c = DeepMaterialHasher.hash_material(mat_c)
-            self.assertNotEqual(hash_a, hash_c, "Differing shader input values must yield distinct hashes.")
+            sig_c = build_material_signature(mat_c)
+            self.assertNotEqual(sig_a, sig_c, "Differing shader input values must yield distinct signatures.")
 
     def test_merge_duplicate_materials_scene(self) -> None:
         """Verify merge_duplicate_materials_scene collapses duplicate datablocks and remaps slots."""
@@ -116,7 +113,7 @@ class TestMaterialPipeline(unittest.TestCase):
             mesh.materials.append(mat_dup)
             self.assertEqual(obj.material_slots[0].material, mat_dup)
 
-            merged = MaterialOptimizer.merge_duplicate_materials_scene(blend_data=bpy.context.blend_data)
+            merged = merge_duplicate_materials_scene()
             self.assertGreaterEqual(merged, 1, "At least 1 duplicate material must be merged.")
 
             # Slot must now point to the canonical master material
@@ -162,7 +159,7 @@ class TestMaterialPipeline(unittest.TestCase):
             scene.collection.objects.link(obj2)
             mesh2.materials.append(m_dup1)
 
-            merged = MaterialOptimizer.merge_duplicate_materials_scene(blend_data=bpy.context.blend_data)
+            merged = merge_duplicate_materials_scene()
             self.assertEqual(merged, 2, "Both .002 and .001 duplicates must be merged.")
 
             # Both objects must now point strictly to canonical m_root, NOT None
@@ -195,7 +192,7 @@ class TestMaterialPipeline(unittest.TestCase):
             mesh.materials.append(mat)
             self.assertEqual(len(obj.material_slots), 3)
 
-            res = HeadlessSlotCompactor.compact_slots(obj, purge_empty=True, deduplicate_identical=True)
+            res = compact_slots(obj, purge_empty=True, deduplicate_identical=True)
             self.assertEqual(res.get("slots_removed", 0), 2)
             self.assertEqual(len(obj.material_slots), 1, "Redundant material slots must be compacted to 1.")
 
@@ -234,7 +231,7 @@ class TestMaterialPipeline(unittest.TestCase):
 
                 m1 = _make_swapped("M_Swap1", img_a, img_b)
                 m2 = _make_swapped("M_Swap2", img_b, img_a)
-                self.assertNotEqual(DeepMaterialHasher.hash_material(m1), DeepMaterialHasher.hash_material(m2))
+                self.assertNotEqual(build_material_signature(m1), build_material_signature(m2))
 
                 # Repair broken texture node on a material while preserving valid node
                 img_missing = bpy.data.images.new("ImgMissing", width=2, height=2)
@@ -247,15 +244,15 @@ class TestMaterialPipeline(unittest.TestCase):
                 bad_t: Any = m_rep.node_tree.nodes.new(type="ShaderNodeTexImage")
                 bad_t.image = None
                 m_rep.node_tree.links.new(bad_t.outputs["Color"], bsdf_r.inputs["Roughness"])
-                self.assertEqual(SemanticTextureAuditor.repair_missing_textures_in_material(m_rep), 1)
+                self.assertEqual(repair_missing_textures_in_material(m_rep), 1)
                 self.assertAlmostEqual(float(cast(Any, bsdf_r.inputs["Roughness"]).default_value), 0.5, places=3)
 
             # Live material preset creation -> switching resets stale tags -> analyzer roundtrip
-            p_mat = create_or_update_material_preset("M_PresetLive", "GLASS_TRANSPARENT", blend_data=bpy.data)
+            p_mat = create_or_update_material_preset("M_PresetLive", "GLASS_TRANSPARENT")
             self.assertIsNotNone(p_mat)
             assert p_mat is not None
-            self.assertEqual(MSFSMaterialAnalyzer.classify_material(p_mat).kind, MSFSMaterialKind.WINDSHIELD)
+            self.assertEqual(classify_material(p_mat).kind, MSFSMaterialKind.WINDSHIELD)
 
-            create_or_update_material_preset("M_PresetLive", "PBR_STANDARD", blend_data=bpy.data)
+            create_or_update_material_preset("M_PresetLive", "PBR_STANDARD")
             self.assertNotIn("_omnimesh_translucent", list(p_mat.keys()))
-            self.assertEqual(MSFSMaterialAnalyzer.classify_material(p_mat).kind, MSFSMaterialKind.STANDARD)
+            self.assertEqual(classify_material(p_mat).kind, MSFSMaterialKind.STANDARD)

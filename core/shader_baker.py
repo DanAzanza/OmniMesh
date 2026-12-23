@@ -21,19 +21,17 @@ from .compat import (
     set_colorspace_name,
     set_render_engine,
 )
-from .exceptions import DependencyInjectionError, MaterialError
+from .exceptions import MaterialError
 from .lod_protocols import CyclesSettingsProtocol
 from .material_hasher import find_active_output_node
 
 if TYPE_CHECKING:
     import bpy
-    from bpy.types import BlendData
 else:
     try:
         import bpy
     except ImportError:
         bpy = None
-    BlendData = object
 
 logger = logging.getLogger(__name__)
 
@@ -46,10 +44,6 @@ _CANONICAL_SOCKET_ALIASES: dict[str, list[str]] = {
     "Metallic": ["Metallic", "metallic"],
     "Alpha": ["Alpha", "Opacity", "alpha"],
 }
-
-
-class _HideRenderProto(Protocol):
-    hide_render: bool
 
 
 class _BakeOpsProto(Protocol):
@@ -119,9 +113,8 @@ def _resolve_bake_target(
     context: bpy.types.Context | None,
     active_obj: bpy.types.Object | None,
     scene: bpy.types.Scene | None,
-    blend_data: BlendData,
 ) -> tuple[bpy.types.Scene, bpy.types.Object, bpy.types.NodeSocket, bpy.types.NodeSocket] | None:
-    bdata = cast("bpy.types.BlendData", blend_data)
+    bdata = bpy.data
     sc = scene or (context.scene if context else None) or (bdata.scenes[0] if bdata.scenes else None)
     if not sc:
         return None
@@ -182,7 +175,7 @@ def _capture_bake_snapshot(
     except AttributeError:
         old_denoising = None
     try:
-        old_hide_render: bool | None = bool(cast(_HideRenderProto, act_obj).hide_render)
+        old_hide_render: bool | None = bool(act_obj.hide_render)
     except AttributeError:
         old_hide_render = None
 
@@ -350,19 +343,16 @@ def bake_material_socket(
     active_obj: bpy.types.Object | None = None,
     scene: bpy.types.Scene | None = None,
     *,
-    blend_data: BlendData,
     bpy_runtime: object | None = None,
 ) -> np.ndarray | None:
     """Bakes an evaluated shader socket to a bottom-up RGB image array using Cycles Emission bake."""
-    if blend_data is None:
-        raise DependencyInjectionError("blend_data is required for bake_material_socket.")
     active_bpy = bpy if bpy_runtime is None else bpy_runtime
     if not active_bpy or not material or not material.use_nodes or not material.node_tree:
         return None
 
     node_tree = material.node_tree
-    resolved = _resolve_bake_target(material, node_tree, socket_name, context, active_obj, scene, blend_data)
-    bdata_images = cast("bpy.types.BlendData", blend_data).images
+    resolved = _resolve_bake_target(material, node_tree, socket_name, context, active_obj, scene)
+    bdata_images = bpy.data.images
     if resolved is None or not bdata_images:
         return None
     sc, act_obj, sock, surf_sock = resolved
@@ -373,7 +363,7 @@ def bake_material_socket(
         temp_img = _setup_temp_bake_nodes(snap, sock, bdata_images, target_w, target_h, bit_depth)
         act_obj.hide_viewport = False
         if snap.orig_hide_render is not None:
-            cast(_HideRenderProto, act_obj).hide_render = False
+            act_obj.hide_render = False
         _isolate_bake_selection(sc, snap.vl, act_obj)
 
         set_render_engine(sc.render, "CYCLES")

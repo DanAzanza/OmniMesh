@@ -31,7 +31,7 @@ class TestRiggingPipeline(unittest.TestCase):
 
     def test_weight_sanitizer_normalizes_and_clamps(self) -> None:
         """Verify WeightSanitizer clamps influences to max 4 and normalizes vertex group weights."""
-        from core.rigging import WeightSanitizer
+        from core.rigging import normalize_and_clamp_weights
 
         with in_blender_sandbox() as scene:
             if scene is None or bpy is None:
@@ -39,7 +39,7 @@ class TestRiggingPipeline(unittest.TestCase):
             mesh_obj, _ = create_skinned_mesh("SM_SkinTest")
 
             # Initially each vertex has 6 weights of 1/6
-            res = WeightSanitizer.normalize_and_clamp_weights(mesh_obj, max_influences=4)
+            res = normalize_and_clamp_weights(mesh_obj, max_influences=4)
             self.assertTrue(res.get("normalized", 0) > 0)
 
             # Check that vertex weights on any vertex sum to ~1.0 and influences <= 4
@@ -51,8 +51,8 @@ class TestRiggingPipeline(unittest.TestCase):
 
     def test_kinematic_bone_pruning_and_bake_nla(self) -> None:
         """Verify KinematicBonePruner and AnimationRigSanitizer bake deform action and setup clean NLA."""
-        from core.animations import AnimationRigSanitizer
-        from core.rigging import KinematicBonePruner
+        from core.animations import bake_deform_animation, setup_clean_nla_export
+        from core.rigging import prune_kinematic_subtrees
 
         with in_blender_sandbox() as scene:
             if scene is None or bpy is None:
@@ -71,7 +71,7 @@ class TestRiggingPipeline(unittest.TestCase):
             arm_obj.keyframe_insert(data_path="location", frame=10)
 
             # Prune kinematic subtrees for distant tier
-            pruned = KinematicBonePruner.prune_kinematic_subtrees(
+            pruned = prune_kinematic_subtrees(
                 lod_obj=mesh_obj,
                 armature_obj=arm_obj,
                 screen_distance_m=50.0,
@@ -82,15 +82,14 @@ class TestRiggingPipeline(unittest.TestCase):
             self.assertIsInstance(pruned, int)
 
             # Bake deform animation
-            baked = AnimationRigSanitizer.bake_deform_animation(
+            baked = bake_deform_animation(
                 context=bpy.context,
                 source_armature=arm_obj,
                 action=action,
-                blend_data=bpy.data,
             )
             self.assertIsNotNone(baked)
             if baked:
-                AnimationRigSanitizer.setup_clean_nla_export(arm_obj, baked)
+                setup_clean_nla_export(arm_obj, baked)
                 assert arm_obj.animation_data is not None
                 self.assertIsNotNone(arm_obj.animation_data.nla_tracks)
 
@@ -104,8 +103,8 @@ class TestRiggingPipeline(unittest.TestCase):
     def test_prune_distal_leaf_bone_and_non_unit_start_nla(self) -> None:
         """Verify small distal leaf bones collapse into their parent and NLA strip keeps non-1 start frame."""
         import bmesh
-        from core.animations import AnimationRigSanitizer
-        from core.rigging import KinematicBonePruner
+        from core.animations import bake_deform_animation, setup_clean_nla_export
+        from core.rigging import prune_kinematic_subtrees
 
         with in_blender_sandbox() as scene:
             if scene is None or bpy is None:
@@ -145,7 +144,7 @@ class TestRiggingPipeline(unittest.TestCase):
                 else:
                     vg_tip.add([idx], 1.0, "REPLACE")
 
-            pruned = KinematicBonePruner.prune_kinematic_subtrees(
+            pruned = prune_kinematic_subtrees(
                 mesh_obj, arm_obj, screen_distance_m=50.0, fov_v_rad=math.radians(60.0), resolution_y=1080
             )
             self.assertEqual(pruned, 1)
@@ -161,10 +160,10 @@ class TestRiggingPipeline(unittest.TestCase):
             arm_obj.pose.bones["Root"].location = (1.0, 0.0, 0.0)
             arm_obj.pose.bones["Root"].keyframe_insert("location", frame=12)
 
-            baked = AnimationRigSanitizer.bake_deform_animation(bpy.context, arm_obj, act, blend_data=bpy.data)
+            baked = bake_deform_animation(bpy.context, arm_obj, act)
             self.assertIsNotNone(baked)
             assert baked is not None
-            self.assertTrue(AnimationRigSanitizer.setup_clean_nla_export(arm_obj, baked))
+            self.assertTrue(setup_clean_nla_export(arm_obj, baked))
             nla_tracks = arm_obj.animation_data.nla_tracks
             self.assertEqual(len(nla_tracks), 1)
             self.assertEqual(int(round(nla_tracks[0].strips[0].frame_start)), 5)

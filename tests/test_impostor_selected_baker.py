@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from core.exceptions import DependencyInjectionError, ImpostorBakeError
+from core.exceptions import ImpostorBakeError
 from core.impostor_selected_baker import (
     _BakeRenderSnapshot,
     _activate_bake_selection,
@@ -50,23 +50,6 @@ def _make_scene_for_selected_bake(
     return scene, cycles, bk
 
 
-def test_selected_bake_requires_explicit_blend_data(tmp_path: Path) -> None:
-    """Rejects None blend_data immediately before touching bpy."""
-    with pytest.raises(DependencyInjectionError, match="blend_data"):
-        bake_selected_to_active_impostor(
-            mesh_objs=[],
-            target_impostor=MagicMock(),
-            base_name="Asset",
-            output_dir=str(tmp_path),
-            atlas_resolution=64,
-            max_span=2.0,
-            configure_cycles_fn=lambda *_a, **_k: ("CYCLES", []),
-            set_render_engine_fn=lambda *_a: None,
-            context=None,
-            blend_data=None,  # type: ignore[arg-type]
-        )
-
-
 def test_selected_bake_snapshot_restores_cycles_device_clear_and_hide_render_on_failure(tmp_path: Path) -> None:
     """Restores cycles.device, bk.use_clear, and mesh hide_render even on ValueError (res <= 0) or RuntimeError."""
     scene, cycles, bk = _make_scene_for_selected_bake(device="GPU", use_clear=False)
@@ -103,7 +86,6 @@ def test_selected_bake_snapshot_restores_cycles_device_clear_and_hide_render_on_
                 configure_cycles_fn=lambda *_a, **_k: setattr(cycles, "device", "CPU") or ("CYCLES", ["CPU"]),
                 set_render_engine_fn=_set_engine,
                 context=ctx,
-                blend_data=bdata,
             )
 
     assert scene.render.engine == "BLENDER_WORKBENCH"
@@ -181,14 +163,11 @@ def test_prepare_target_impostor_bake_node_reuses_empty_slot_zero_and_mutes_unbo
     imp_mesh = SimpleNamespace(materials=[None])
     imp_obj = SimpleNamespace(data=imp_mesh)
 
-    with pytest.raises(DependencyInjectionError, match="blend_data"):
-        _prepare_target_impostor_bake_node(imp_obj, "Imp", blend_data=None)  # type: ignore[arg-type]
-
-    _nodes, slot, _orig_active, muted = _prepare_target_impostor_bake_node(
-        imp_obj,  # type: ignore[arg-type]
-        "Imp",
-        blend_data=bdata,
-    )
+    with patch("core.impostor_selected_baker.bpy", MagicMock(data=bdata)):
+        _nodes, slot, _orig_active, muted = _prepare_target_impostor_bake_node(
+            imp_obj,  # type: ignore[arg-type]
+            "Imp",
+        )
     assert slot is bake_slot
     assert imp_mesh.materials == [new_mat]
     assert len(imp_mesh.materials) == 1

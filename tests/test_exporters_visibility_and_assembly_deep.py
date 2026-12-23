@@ -140,13 +140,11 @@ def _make_visibility_context() -> tuple[Any, Any, Any, Any, Any]:
             _ = do_unlink
             self.pop(obj.name, None)
 
-    bdata = SimpleNamespace(objects=_ObjsDict(), collections=[])
     ctx = SimpleNamespace(
         mode="OBJECT",
         selected_objects=[lod0],
         view_layer=vl,
         scene=scene,
-        blend_data=bdata,
     )
     return ctx, lod1_col, lc_lod1, lod0, lod1
 
@@ -278,12 +276,7 @@ def test_gltf_assembly_classification_and_isolation(tmp_path: Path) -> None:
 
     # Non-existent file returns empty list safely
     bdata: Any = SimpleNamespace(objects=[lod0], collections=[lod1_col])
-    assert (
-        gltf_assembly.GLTFAssemblyEngine.import_gltf_into_collection(
-            ctx, tmp_path / "missing.gltf", lod1_col, blend_data=bdata
-        )
-        == []
-    )
+    assert gltf_assembly.import_gltf_into_collection(ctx, tmp_path / "missing.gltf", lod1_col) == []
 
     gltf_file = tmp_path / "plane.gltf"
     gltf_file.write_text('{"asset":{"version":"2.0"}}', encoding="utf-8")
@@ -302,7 +295,7 @@ def test_gltf_assembly_classification_and_isolation(tmp_path: Path) -> None:
         _ = filepath
         bdata.objects = created_objs
 
-    fake_bpy = MagicMock()
+    fake_bpy = MagicMock(data=bdata)
     fake_bpy.ops.import_scene.gltf.side_effect = _fake_import_gltf
 
     with (
@@ -313,9 +306,7 @@ def test_gltf_assembly_classification_and_isolation(tmp_path: Path) -> None:
             side_effect=lambda _c, _a, role, **_kw: interact_col if role == "INTERACTIONS" else coll_col,
         ),
     ):
-        imported = gltf_assembly.GLTFAssemblyEngine.import_gltf_into_collection(
-            ctx, gltf_file, lod1_col, asset_name="Plane", blend_data=bdata
-        )
+        imported = gltf_assembly.import_gltf_into_collection(ctx, gltf_file, lod1_col, asset_name="Plane")
 
     assert len(imported) == 3
     assert new_render in lod1_col.objects
@@ -365,10 +356,10 @@ def test_asset_mesh_resolver_ignores_other_scene_objects() -> None:
             objects=scene_objs,
             lod_tool=SimpleNamespace(lods=[]),
         ),
-        blend_data=bdata,
     )
 
-    payload = AssetMeshResolver.resolve_payload(ctx, "Asset", blend_data=bdata)
+    with patch("exporters.engine_export.bpy", MagicMock(data=bdata)):
+        payload = AssetMeshResolver.resolve_payload(ctx, "Asset")
     assert payload.impostor_object is None
     assert payload.has_impostor_tier is False
     assert payload.lod_tiers == {0: [lod0_mesh]}
@@ -387,11 +378,11 @@ def test_import_gltf_into_collection_raises_on_blender_import_failure(tmp_path: 
             active_layer_collection=None,
         )
     )
-    fake_bpy = MagicMock()
+    fake_bpy = MagicMock(data=bdata)
     fake_bpy.ops.import_scene.gltf.side_effect = RuntimeError("corrupt glb")
 
     with (
         patch.object(gltf_assembly, "bpy", fake_bpy),
         pytest.raises(ImportPipelineError, match="Failed importing glTF"),
     ):
-        gltf_assembly.GLTFAssemblyEngine.import_gltf_into_collection(ctx, gltf_file, target_col, blend_data=bdata)
+        gltf_assembly.import_gltf_into_collection(ctx, gltf_file, target_col)

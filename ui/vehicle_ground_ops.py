@@ -28,7 +28,7 @@ else:
 
 try:
     from ..core.exceptions import OmniMeshError
-    from ..core.msfs.cst_parser import MSFSCSTParser
+    from ..core.msfs.cst_parser import parse_file, update_scalar_param
     from ..core.msfs.transforms import METERS_TO_FEET
     from ..core.units import get_scene_unit_scale, vec_bu_to_meters, vec_meters_to_bu
     from ..core.vehicle_geometry import (
@@ -40,7 +40,7 @@ try:
         format_class_2_scrape_tokens,
     )
     from .rna_helpers import register_classes, unregister_classes
-    from .utils import resolve_blend_data, safe_report
+    from .utils import safe_report
     from .vehicle_helpers import (
         acquire_updated_depsgraph,
         apply_object_parent,
@@ -55,7 +55,7 @@ try:
     )
 except (ImportError, ValueError):
     from core.exceptions import OmniMeshError
-    from core.msfs.cst_parser import MSFSCSTParser
+    from core.msfs.cst_parser import parse_file, update_scalar_param
     from core.msfs.transforms import METERS_TO_FEET
     from core.units import get_scene_unit_scale, vec_bu_to_meters, vec_meters_to_bu
     from core.vehicle_geometry import (
@@ -67,7 +67,7 @@ except (ImportError, ValueError):
         format_class_2_scrape_tokens,
     )
     from ui.rna_helpers import register_classes, unregister_classes
-    from ui.utils import resolve_blend_data, safe_report
+    from ui.utils import safe_report
     from ui.vehicle_helpers import (
         acquire_updated_depsgraph,
         apply_object_parent,
@@ -119,7 +119,6 @@ def _next_contact_point_index(col: Any) -> int:
 
 
 def _upsert_scrape_empty(
-    bdata: Any,
     col: Any,
     datum_empty: Any,
     name_tag: str,
@@ -136,7 +135,7 @@ def _upsert_scrape_empty(
     if target_empty is None:
         point_key = f"point.{next_idx}"
         next_idx += 1
-        target_empty = bdata.objects.new(f"MSFS_CONT_{name_tag}", None)
+        target_empty = bpy.data.objects.new(f"MSFS_CONT_{name_tag}", None)
         col.objects.link(target_empty)
         if datum_empty is not None:
             apply_object_parent(target_empty, datum_empty)
@@ -175,7 +174,7 @@ class OMNIMESH_OT_generate_vehicle_scrape_points(Operator):
     def execute(self, context: Any) -> set[Any]:
         if not bpy or not context:
             return {"CANCELLED"}
-        bdata = resolve_blend_data(context)
+        bdata = bpy.data if bpy is not None else None
         if bdata is None:
             safe_report(self, {"ERROR"}, "BlendData is not available for generating scrape points.")
             return {"CANCELLED"}
@@ -207,11 +206,10 @@ class OMNIMESH_OT_generate_vehicle_scrape_points(Operator):
         if not col:
             safe_report(self, {"ERROR"}, "Could not access spatial markers collection.")
             return {"CANCELLED"}
-        datum_empty = find_scene_datum(context, bdata, preferred_col=col)
+        datum_empty = find_scene_datum(context, preferred_col=col)
         next_idx = _next_contact_point_index(col)
         for name_tag, world_pos_m in extrema.items():
             next_idx = _upsert_scrape_empty(
-                bdata,
                 col,
                 datum_empty,
                 name_tag,
@@ -261,9 +259,9 @@ def _persist_static_cg_height(
         safe_report(op, {"INFO"}, f"Aligned wheels to ground. Calculated static_cg_height = {cg_height_ft:.2f} ft.")
         return
     try:
-        config = MSFSCSTParser.parse_file(cfg_path)
+        config = parse_file(cfg_path)
         val_str = f"{cg_height_ft:.2f}"
-        backup_path = MSFSCSTParser.update_scalar_param(
+        backup_path = update_scalar_param(
             config=config, section="CONTACT_POINTS", key="static_cg_height", value_str=val_str
         )
         backup_name = os.path.basename(str(backup_path))
@@ -290,7 +288,7 @@ class OMNIMESH_OT_align_gear_ground_level(Operator):
     def execute(self, context: Any) -> set[Any]:
         if not bpy or not context:
             return {"CANCELLED"}
-        bdata = resolve_blend_data(context)
+        bdata = bpy.data if bpy is not None else None
         props = get_lod_tool_props(context)
         cfg_path = resolve_cfg_filepath("", props.msfs_spatial_cfg_path if props else "", context)
         gear_state = str(getattr(props, "msfs_gear_state", "STATIC_COMPRESSED") if props else "STATIC_COMPRESSED")

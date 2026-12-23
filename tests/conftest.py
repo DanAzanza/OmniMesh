@@ -714,6 +714,9 @@ class MockBlendData(_MockBase):
         return 0
 
 
+from tests.bpy_data_helpers import mock_bpy_data as mock_bpy_data, patch_bpy_data as patch_bpy_data
+
+
 @pytest.fixture
 def mock_scene_context() -> MagicMock:
     """Provides a cleanly initialized mock Blender context."""
@@ -723,7 +726,6 @@ def mock_scene_context() -> MagicMock:
     ctx.view_layer.objects.active = None
     ctx.selected_objects = []
     ctx.active_object = None
-    ctx.blend_data = MockBlendData()
     return ctx
 
 

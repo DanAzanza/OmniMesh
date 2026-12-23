@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from core.exceptions import DependencyInjectionError, ExportPipelineError
+from core.exceptions import ExportPipelineError
 from exporters import ue5_export, unity_export
 from exporters.base import (
     resolve_export_directory,
@@ -165,7 +165,7 @@ def test_exporter_base_visibility_selection_and_manager_boundaries(
     # resolve_export_directory + ExporterManager error handling
     with pytest.raises(ExportPipelineError):
         resolve_export_directory("   ", ctx)
-    ctx_unsaved: Any = SimpleNamespace(blend_data=SimpleNamespace(filepath=""))
+    ctx_unsaved: Any = SimpleNamespace()
     with pytest.raises(ExportPipelineError):
         resolve_export_directory("//Export", ctx_unsaved)
 
@@ -175,7 +175,7 @@ def test_exporter_base_visibility_selection_and_manager_boundaries(
     ok_bad_dir, _ = ExporterManager.export_asset(None, "UE5", "   ", "Asset")
     assert ok_bad_dir is False
 
-    with patch.object(ue5_export.UE5Exporter, "export_asset", side_effect=DependencyInjectionError("missing data")):
+    with patch.object(ue5_export.UE5Exporter, "export_asset", side_effect=ExportPipelineError("missing data")):
         ok_di, msg_di = ExporterManager.export_asset(ctx_unsaved, "UE5", str(tmp_path), "Asset")
         assert ok_di is False and "missing data" in msg_di
 
@@ -193,6 +193,7 @@ def test_resolver_cross_asset_isolation_and_preflight_nan_checks(tmp_path: Path)
 
     m0 = MockMeshObject("Fuselage_LOD0")
     lod0_col.objects.link(m0)
+    bdata.objects._items[m0.name] = m0
 
     # Empty named UCX_ must NOT be picked up as collider; sibling interior impostor/collider must NOT be stolen
     ucx_empty = SimpleNamespace(name="UCX_Airplane_Fake", type="EMPTY", get=lambda _k, d=None: d)
@@ -208,26 +209,26 @@ def test_resolver_cross_asset_isolation_and_preflight_nan_checks(tmp_path: Path)
     att_col.objects.link(sock)
     bdata.objects._items[sock.name] = sock
 
-    payload = AssetMeshResolver.resolve_payload(None, "Airplane", blend_data=bdata)
-    assert payload.impostor_object is None
-    assert payload.collider_objects == []
-    assert sock in payload.attachment_nodes
+    with patch("exporters.engine_export.bpy", MagicMock(data=bdata)):
+        payload = AssetMeshResolver.resolve_payload(None, "Airplane")
+        assert payload.impostor_object is None
+        assert payload.collider_objects == []
+        assert sock in payload.attachment_nodes
 
-    # PreFlightValidator rejects NaN scale, unsaved // export_directory, and invalid active_asset
-    m0.scale = MockVector(1.0, float("nan"), 1.0)
-    m0.matrix_world.translation = MockVector(0.0, 0.0, 0.0)
-    bdata.filepath = ""
-    props = SimpleNamespace(
-        lods=[SimpleNamespace(generated_obj=m0)],
-        active_asset="Bad<Asset>",
-        export_base_name="",
-        export_directory="//Export",
-    )
-    ctx: Any = SimpleNamespace(
-        scene=SimpleNamespace(lod_tool=props, objects=None, unit_settings=SimpleNamespace(scale_length=1.0)),
-        blend_data=bdata,
-    )
-    errors = PreFlightValidator.run_checks(ctx, blend_data=bdata)
+        # PreFlightValidator rejects NaN scale, unsaved // export_directory, and invalid active_asset
+        m0.scale = MockVector(1.0, float("nan"), 1.0)
+        m0.matrix_world.translation = MockVector(0.0, 0.0, 0.0)
+        bdata.filepath = ""
+        props = SimpleNamespace(
+            lods=[SimpleNamespace(generated_obj=m0)],
+            active_asset="Bad<Asset>",
+            export_base_name="",
+            export_directory="//Export",
+        )
+        ctx: Any = SimpleNamespace(
+            scene=SimpleNamespace(lod_tool=props, objects=None, unit_settings=SimpleNamespace(scale_length=1.0)),
+        )
+        errors = PreFlightValidator.run_checks(ctx)
     assert any("unapplied scale" in e for e in errors)
     assert any("invalid characters" in e for e in errors)
     assert any("saving the .blend file" in e for e in errors)

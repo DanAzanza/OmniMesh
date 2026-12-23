@@ -19,17 +19,15 @@ logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     import bpy
-    from bpy.types import BlendData
 else:
     try:
         import bpy
     except ImportError:
         bpy = None
-    BlendData = object
 
 
 from .compat import get_socket_default_value, remove_datablock_safe, set_node_prop, set_socket_default_value
-from .exceptions import DependencyInjectionError, ImpostorBakeError
+from .exceptions import ImpostorBakeError
 
 _NODE_TYPE_TO_IDNAME: dict[str, str] = {
     "TEX_IMAGE": "ShaderNodeTexImage",
@@ -203,320 +201,299 @@ def _read_scalar_socket(bsdf: bpy.types.Node | None, sock_name: str, default: fl
     return default
 
 
-class ImpostorShaderHarness:
-    """
-    Constructs unlit emission shader overrides for isolated impostor baking passes.
-    Supports Alpha cutout preservation across all passes so foliage/leaf cards render with
-    exact silhouette matching.
-    """
+def _wire_base_color_pass(
+    src_bsdf: bpy.types.Node | None,
+    emit_node: bpy.types.Node,
+    nodes: bpy.types.Nodes,
+    links: bpy.types.NodeLinks,
+) -> None:
+    """Wires BaseColor source link or fallback color into the unlit emission shader."""
+    base_sock = src_bsdf.inputs["Base Color"] if src_bsdf and "Base Color" in src_bsdf.inputs else None
+    if base_sock is not None and base_sock.is_linked and base_sock.links:
+        _duplicate_link_to_target(base_sock.links[0], nodes, links, emit_node.inputs["Color"])
+    elif base_sock is not None:
+        set_socket_default_value(
+            emit_node.inputs["Color"], get_socket_default_value(base_sock, fallback=(0.8, 0.8, 0.8, 1.0))
+        )
+    else:
+        set_socket_default_value(emit_node.inputs["Color"], (0.8, 0.8, 0.8, 1.0))
 
-    @classmethod
-    def _wire_base_color_pass(
-        cls,
-        src_bsdf: bpy.types.Node | None,
-        emit_node: bpy.types.Node,
-        nodes: bpy.types.Nodes,
-        links: bpy.types.NodeLinks,
-    ) -> None:
-        """Wires BaseColor source link or fallback color into the unlit emission shader."""
-        base_sock = src_bsdf.inputs["Base Color"] if src_bsdf and "Base Color" in src_bsdf.inputs else None
-        if base_sock is not None and base_sock.is_linked and base_sock.links:
-            cls._duplicate_link_to_target(base_sock.links[0], nodes, links, emit_node.inputs["Color"])
-        elif base_sock is not None:
-            set_socket_default_value(
-                emit_node.inputs["Color"], get_socket_default_value(base_sock, fallback=(0.8, 0.8, 0.8, 1.0))
+
+def _wire_normal_pass(
+    emit_node: bpy.types.Node,
+    target_engine: str,
+    nodes: bpy.types.Nodes,
+    links: bpy.types.NodeLinks,
+) -> None:
+    """Wires world-to-camera tangent normal conversion into the unlit emission shader."""
+    geom_node = nodes.new(type="ShaderNodeNewGeometry")
+    geom_node.location = (-350, 0)
+    vec_trans = nodes.new(type="ShaderNodeVectorTransform")
+    set_node_prop(vec_trans, "vector_type", "NORMAL")
+    set_node_prop(vec_trans, "convert_from", "WORLD")
+    set_node_prop(vec_trans, "convert_to", "CAMERA")
+    vec_trans.location = (-180, 0)
+    links.new(geom_node.outputs["Normal"], vec_trans.inputs["Vector"])
+
+    vec_math = nodes.new(type="ShaderNodeVectorMath")
+    set_node_prop(vec_math, "operation", "MULTIPLY_ADD")
+    vec_math.location = (0, 0)
+    eng_upper = target_engine.upper()
+    if eng_upper in {"UE5", "MSFS_2024"}:
+        set_socket_default_value(vec_math.inputs[1], (0.5, -0.5, -0.5))
+    else:
+        set_socket_default_value(vec_math.inputs[1], (0.5, 0.5, -0.5))
+
+    set_socket_default_value(vec_math.inputs[2], (0.5, 0.5, 0.5))
+    links.new(vec_trans.outputs["Vector"], vec_math.inputs[0])
+    links.new(vec_math.outputs["Vector"], emit_node.inputs["Color"])
+
+
+def _wire_depth_pass(
+    emit_node: bpy.types.Node,
+    radius: float,
+    cam_distance: float,
+    nodes: bpy.types.Nodes,
+    links: bpy.types.NodeLinks,
+) -> None:
+    """Wires orthographic planar Z-depth remapped across the bounding sphere."""
+    cam_data = nodes.new(type="ShaderNodeCameraData")
+    cam_data.location = (-350, 0)
+
+    map_range = nodes.new(type="ShaderNodeMapRange")
+    map_range.location = (-100, 0)
+    set_node_prop(map_range, "clamp", True)
+
+    safe_radius = max(1e-4, float(radius))
+    from_min = max(0.01, float(cam_distance) - safe_radius)
+    from_max = max(from_min + 1e-4, float(cam_distance) + safe_radius)
+
+    set_socket_default_value(map_range.inputs["From Min"], from_min)
+    set_socket_default_value(map_range.inputs["From Max"], from_max)
+    set_socket_default_value(map_range.inputs["To Min"], 0.0)
+    set_socket_default_value(map_range.inputs["To Max"], 1.0)
+    links.new(cam_data.outputs["View Z Depth"], map_range.inputs["Value"])
+    links.new(map_range.outputs["Result"], emit_node.inputs["Color"])
+
+
+def _wire_orm_pass(
+    src_bsdf: bpy.types.Node | None,
+    emit_node: bpy.types.Node,
+    target_engine: str,
+    nodes: bpy.types.Nodes,
+    links: bpy.types.NodeLinks,
+) -> None:
+    """Wires packed AO/Roughness/Metallic or Unity MaskMap into the unlit emission shader."""
+    comb_node = nodes.new(type="ShaderNodeCombineColor")
+    comb_node.location = (-50, 0)
+    cloned: dict[int, bpy.types.Node] = {}
+
+    if target_engine.upper() in {"UNITY", "UNITY_6"}:
+        _wire_orm_channel(src_bsdf, "Metallic", 0.0, comb_node.inputs["Red"], nodes, links, cloned)
+        set_socket_default_value(comb_node.inputs["Green"], 1.0)
+        _wire_orm_channel(src_bsdf, "Roughness", 0.5, comb_node.inputs["Blue"], nodes, links, cloned, invert=True)
+    else:
+        set_socket_default_value(comb_node.inputs["Red"], 1.0)
+        _wire_orm_channel(src_bsdf, "Roughness", 0.5, comb_node.inputs["Green"], nodes, links, cloned)
+        _wire_orm_channel(src_bsdf, "Metallic", 0.0, comb_node.inputs["Blue"], nodes, links, cloned)
+
+    links.new(comb_node.outputs["Color"], emit_node.inputs["Color"])
+
+
+def create_unlit_override_material(
+    source_mat: bpy.types.Material | None,
+    channel_layer: str = "BASE_COLOR",
+    target_engine: str = "UE5",
+    radius: float = 1.0,
+    cam_distance: float = 2.5,
+) -> bpy.types.Material | None:
+    """
+    Creates an ephemeral unlit material for baking a specific PBR or depth pass.
+    Preserves alpha cutouts from the source material across all passes.
+    """
+    if not bpy or bpy.data.materials is None:
+        return None
+
+    layer_upper = str(channel_layer).upper()
+    if layer_upper not in {"BASE_COLOR", "NORMAL", "DEPTH", "ORM"}:
+        raise ValueError(f"Unsupported channel_layer: {channel_layer!r}")
+
+    mat = bpy.data.materials.new(f"OM_Bake_{layer_upper}")
+    built_ok = False
+    try:
+        mat.use_nodes = True
+        if not mat.node_tree:
+            raise ImpostorBakeError("Material has no node tree.")
+        nodes = mat.node_tree.nodes
+        links = mat.node_tree.links
+        nodes.clear()
+
+        out_node = nodes.new(type="ShaderNodeOutputMaterial")
+        out_node.location = (600, 0)
+        emit_node = nodes.new(type="ShaderNodeEmission")
+        emit_node.location = (150, 0)
+
+        src_bsdf: bpy.types.Node | None = None
+        if source_mat and source_mat.use_nodes and source_mat.node_tree:
+            src_bsdf = next((n for n in source_mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+
+        if layer_upper == "BASE_COLOR":
+            _wire_base_color_pass(src_bsdf, emit_node, nodes, links)
+        elif layer_upper == "NORMAL":
+            _wire_normal_pass(emit_node, target_engine, nodes, links)
+        elif layer_upper == "DEPTH":
+            _wire_depth_pass(emit_node, radius, cam_distance, nodes, links)
+        else:
+            _wire_orm_pass(src_bsdf, emit_node, target_engine, nodes, links)
+
+        _wire_transparency_output(src_bsdf, emit_node, out_node, mat, nodes, links)
+        built_ok = True
+        return mat
+    finally:
+        if not built_ok:
+            remove_datablock_safe(bpy.data.materials, mat, do_unlink=True, label=f"override material {mat.name}")
+
+
+def _wire_orm_channel(
+    src_bsdf: bpy.types.Node | None,
+    sock_name: str,
+    default_val: float,
+    target_socket: bpy.types.NodeSocket,
+    nodes: bpy.types.Nodes,
+    links: bpy.types.NodeLinks,
+    cloned: dict[int, bpy.types.Node],
+    *,
+    invert: bool = False,
+) -> None:
+    """Wires an ORM/MaskMap scalar channel, cloning upstream texture/math links if present."""
+    src_sock = src_bsdf.inputs[sock_name] if (src_bsdf and sock_name in src_bsdf.inputs) else None
+    if src_sock is not None and src_sock.is_linked and src_sock.links:
+        if invert:
+            inv_node = nodes.new(type="ShaderNodeMath")
+            set_node_prop(inv_node, "operation", "SUBTRACT")
+            set_socket_default_value(inv_node.inputs[0], 1.0)
+            inv_node.location = (-200, -100)
+            _duplicate_link_to_target(src_sock.links[0], nodes, links, inv_node.inputs[1], cloned=cloned)
+            links.new(inv_node.outputs["Value"], target_socket)
+        else:
+            _duplicate_link_to_target(src_sock.links[0], nodes, links, target_socket, cloned=cloned)
+        return
+
+    val = _read_scalar_socket(src_bsdf, sock_name, default_val)
+    set_socket_default_value(target_socket, 1.0 - val if invert else val)
+
+
+def _wire_transparency_output(
+    src_bsdf: bpy.types.Node | None,
+    emit_node: bpy.types.Node,
+    out_node: bpy.types.Node,
+    mat: bpy.types.Material,
+    nodes: bpy.types.Nodes,
+    links: bpy.types.NodeLinks,
+) -> None:
+    """Routes Surface output through Transparent BSDF MixShader when source material has alpha or glass."""
+    alpha_sock = src_bsdf.inputs["Alpha"] if (src_bsdf and "Alpha" in src_bsdf.inputs) else None
+    alpha_linked = bool(alpha_sock is not None and alpha_sock.is_linked and alpha_sock.links)
+    alpha_scalar = max(0.0, min(1.0, _read_scalar_socket(src_bsdf, "Alpha", 1.0)))
+    trans_scalar = max(0.0, min(1.0, _read_scalar_socket(src_bsdf, "Transmission Weight", 0.0)))
+
+    if not alpha_linked and alpha_scalar >= 0.999 and trans_scalar <= 0.1:
+        links.new(emit_node.outputs["Emission"], out_node.inputs["Surface"])
+        return
+
+    transp_node = nodes.new(type="ShaderNodeBsdfTransparent")
+    transp_node.location = (200, -150)
+    mix_node = nodes.new(type="ShaderNodeMixShader")
+    mix_node.location = (400, 0)
+    links.new(transp_node.outputs["BSDF"], mix_node.inputs[1])
+    links.new(emit_node.outputs["Emission"], mix_node.inputs[2])
+    links.new(mix_node.outputs["Shader"], out_node.inputs["Surface"])
+
+    if alpha_linked and alpha_sock is not None and alpha_sock.links:
+        _duplicate_link_to_target(alpha_sock.links[0], nodes, links, mix_node.inputs["Fac"])
+    else:
+        effective_fac = alpha_scalar if alpha_scalar < 0.999 else max(0.15, 1.0 - 0.85 * trans_scalar)
+        set_socket_default_value(mix_node.inputs["Fac"], effective_fac)
+
+    mat.surface_render_method = "BLENDED"
+
+
+def _duplicate_link_to_target(
+    link: bpy.types.NodeLink,
+    target_nodes: bpy.types.Nodes,
+    target_links: bpy.types.NodeLinks,
+    target_socket: bpy.types.NodeSocket,
+    *,
+    cloned: dict[int, bpy.types.Node] | None = None,
+    depth: int = 0,
+) -> None:
+    """Recursively clones an upstream shader subgraph to feed unlit emission, ORM, or alpha sockets."""
+    from_node = link.from_node
+    if not from_node or depth > _MAX_CLONE_DEPTH:
+        return
+
+    if from_node.type == "REROUTE" or from_node.bl_idname == "NodeReroute":
+        if from_node.inputs and from_node.inputs[0].is_linked and from_node.inputs[0].links:
+            _duplicate_link_to_target(
+                from_node.inputs[0].links[0],
+                target_nodes,
+                target_links,
+                target_socket,
+                cloned=cloned,
+                depth=depth + 1,
+            )
+        return
+
+    node_idname = _resolve_node_idname(from_node)
+    if not node_idname:
+        return
+
+    cache = cloned if cloned is not None else {}
+    node_key = id(from_node)
+    dst_node = cache.get(node_key)
+    if dst_node is None:
+        dst_node = target_nodes.new(type=node_idname)
+        dst_node.location = (-250 - depth * 180, 0)
+        _copy_node_attributes(from_node, dst_node, node_idname)
+        cache[node_key] = dst_node
+        _clone_node_inputs(from_node, dst_node, target_nodes, target_links, cache, depth)
+
+    out_sock = _resolve_output_socket(from_node, link.from_socket, dst_node)
+    if out_sock is None:
+        if "Alpha" in (target_socket.name or "") and "Alpha" in dst_node.outputs:
+            out_sock = dst_node.outputs["Alpha"]
+        elif "Color" in dst_node.outputs:
+            out_sock = dst_node.outputs["Color"]
+    if out_sock is not None:
+        target_links.new(out_sock, target_socket)
+
+
+def _clone_node_inputs(
+    src_node: bpy.types.Node,
+    dst_node: bpy.types.Node,
+    target_nodes: bpy.types.Nodes,
+    target_links: bpy.types.NodeLinks,
+    cache: dict[int, bpy.types.Node],
+    depth: int,
+) -> None:
+    """Clones socket defaults and upstream links by positional socket index."""
+    try:
+        src_inputs = list(src_node.inputs)
+    except TypeError:
+        return
+    for idx, src_in in enumerate(src_inputs):
+        try:
+            dst_in = dst_node.inputs[idx]
+        except (IndexError, KeyError, TypeError):
+            continue
+        if src_in.is_linked and src_in.links:
+            _duplicate_link_to_target(
+                src_in.links[0], target_nodes, target_links, dst_in, cloned=cache, depth=depth + 1
             )
         else:
-            set_socket_default_value(emit_node.inputs["Color"], (0.8, 0.8, 0.8, 1.0))
-
-    @staticmethod
-    def _wire_normal_pass(
-        emit_node: bpy.types.Node,
-        target_engine: str,
-        nodes: bpy.types.Nodes,
-        links: bpy.types.NodeLinks,
-    ) -> None:
-        """Wires world-to-camera tangent normal conversion into the unlit emission shader."""
-        geom_node = nodes.new(type="ShaderNodeNewGeometry")
-        geom_node.location = (-350, 0)
-        vec_trans = nodes.new(type="ShaderNodeVectorTransform")
-        set_node_prop(vec_trans, "vector_type", "NORMAL")
-        set_node_prop(vec_trans, "convert_from", "WORLD")
-        set_node_prop(vec_trans, "convert_to", "CAMERA")
-        vec_trans.location = (-180, 0)
-        links.new(geom_node.outputs["Normal"], vec_trans.inputs["Vector"])
-
-        vec_math = nodes.new(type="ShaderNodeVectorMath")
-        set_node_prop(vec_math, "operation", "MULTIPLY_ADD")
-        vec_math.location = (0, 0)
-        eng_upper = target_engine.upper()
-        if eng_upper in {"UE5", "MSFS_2024"}:
-            set_socket_default_value(vec_math.inputs[1], (0.5, -0.5, -0.5))
-        else:
-            set_socket_default_value(vec_math.inputs[1], (0.5, 0.5, -0.5))
-
-        set_socket_default_value(vec_math.inputs[2], (0.5, 0.5, 0.5))
-        links.new(vec_trans.outputs["Vector"], vec_math.inputs[0])
-        links.new(vec_math.outputs["Vector"], emit_node.inputs["Color"])
-
-    @staticmethod
-    def _wire_depth_pass(
-        emit_node: bpy.types.Node,
-        radius: float,
-        cam_distance: float,
-        nodes: bpy.types.Nodes,
-        links: bpy.types.NodeLinks,
-    ) -> None:
-        """Wires orthographic planar Z-depth remapped across the bounding sphere."""
-        cam_data = nodes.new(type="ShaderNodeCameraData")
-        cam_data.location = (-350, 0)
-
-        map_range = nodes.new(type="ShaderNodeMapRange")
-        map_range.location = (-100, 0)
-        set_node_prop(map_range, "clamp", True)
-
-        safe_radius = max(1e-4, float(radius))
-        from_min = max(0.01, float(cam_distance) - safe_radius)
-        from_max = max(from_min + 1e-4, float(cam_distance) + safe_radius)
-
-        set_socket_default_value(map_range.inputs["From Min"], from_min)
-        set_socket_default_value(map_range.inputs["From Max"], from_max)
-        set_socket_default_value(map_range.inputs["To Min"], 0.0)
-        set_socket_default_value(map_range.inputs["To Max"], 1.0)
-        links.new(cam_data.outputs["View Z Depth"], map_range.inputs["Value"])
-        links.new(map_range.outputs["Result"], emit_node.inputs["Color"])
-
-    @classmethod
-    def _wire_orm_pass(
-        cls,
-        src_bsdf: bpy.types.Node | None,
-        emit_node: bpy.types.Node,
-        target_engine: str,
-        nodes: bpy.types.Nodes,
-        links: bpy.types.NodeLinks,
-    ) -> None:
-        """Wires packed AO/Roughness/Metallic or Unity MaskMap into the unlit emission shader."""
-        comb_node = nodes.new(type="ShaderNodeCombineColor")
-        comb_node.location = (-50, 0)
-        cloned: dict[int, bpy.types.Node] = {}
-
-        if target_engine.upper() in {"UNITY", "UNITY_6"}:
-            cls._wire_orm_channel(src_bsdf, "Metallic", 0.0, comb_node.inputs["Red"], nodes, links, cloned)
-            set_socket_default_value(comb_node.inputs["Green"], 1.0)
-            cls._wire_orm_channel(
-                src_bsdf, "Roughness", 0.5, comb_node.inputs["Blue"], nodes, links, cloned, invert=True
-            )
-        else:
-            set_socket_default_value(comb_node.inputs["Red"], 1.0)
-            cls._wire_orm_channel(src_bsdf, "Roughness", 0.5, comb_node.inputs["Green"], nodes, links, cloned)
-            cls._wire_orm_channel(src_bsdf, "Metallic", 0.0, comb_node.inputs["Blue"], nodes, links, cloned)
-
-        links.new(comb_node.outputs["Color"], emit_node.inputs["Color"])
-
-    @classmethod
-    def create_unlit_override_material(
-        cls,
-        source_mat: bpy.types.Material | None,
-        channel_layer: str = "BASE_COLOR",
-        target_engine: str = "UE5",
-        radius: float = 1.0,
-        cam_distance: float = 2.5,
-        *,
-        blend_data: BlendData,
-    ) -> bpy.types.Material | None:
-        """
-        Creates an ephemeral unlit material for baking a specific PBR or depth pass.
-        Preserves alpha cutouts from the source material across all passes.
-        """
-        if blend_data is None:
-            raise DependencyInjectionError("blend_data must not be None.")
-        if not bpy or blend_data.materials is None:
-            return None
-
-        layer_upper = str(channel_layer).upper()
-        if layer_upper not in {"BASE_COLOR", "NORMAL", "DEPTH", "ORM"}:
-            raise ValueError(f"Unsupported channel_layer: {channel_layer!r}")
-
-        mat = blend_data.materials.new(f"OM_Bake_{layer_upper}")
-        built_ok = False
-        try:
-            mat.use_nodes = True
-            if not mat.node_tree:
-                raise ImpostorBakeError("Material has no node tree.")
-            nodes = mat.node_tree.nodes
-            links = mat.node_tree.links
-            nodes.clear()
-
-            out_node = nodes.new(type="ShaderNodeOutputMaterial")
-            out_node.location = (600, 0)
-            emit_node = nodes.new(type="ShaderNodeEmission")
-            emit_node.location = (150, 0)
-
-            src_bsdf: bpy.types.Node | None = None
-            if source_mat and source_mat.use_nodes and source_mat.node_tree:
-                src_bsdf = next((n for n in source_mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
-
-            if layer_upper == "BASE_COLOR":
-                cls._wire_base_color_pass(src_bsdf, emit_node, nodes, links)
-            elif layer_upper == "NORMAL":
-                cls._wire_normal_pass(emit_node, target_engine, nodes, links)
-            elif layer_upper == "DEPTH":
-                cls._wire_depth_pass(emit_node, radius, cam_distance, nodes, links)
-            else:
-                cls._wire_orm_pass(src_bsdf, emit_node, target_engine, nodes, links)
-
-            cls._wire_transparency_output(src_bsdf, emit_node, out_node, mat, nodes, links)
-            built_ok = True
-            return mat
-        finally:
-            if not built_ok:
-                remove_datablock_safe(blend_data.materials, mat, do_unlink=True, label=f"override material {mat.name}")
-
-    @classmethod
-    def _wire_orm_channel(
-        cls,
-        src_bsdf: bpy.types.Node | None,
-        sock_name: str,
-        default_val: float,
-        target_socket: bpy.types.NodeSocket,
-        nodes: bpy.types.Nodes,
-        links: bpy.types.NodeLinks,
-        cloned: dict[int, bpy.types.Node],
-        *,
-        invert: bool = False,
-    ) -> None:
-        """Wires an ORM/MaskMap scalar channel, cloning upstream texture/math links if present."""
-        src_sock = src_bsdf.inputs[sock_name] if (src_bsdf and sock_name in src_bsdf.inputs) else None
-        if src_sock is not None and src_sock.is_linked and src_sock.links:
-            if invert:
-                inv_node = nodes.new(type="ShaderNodeMath")
-                set_node_prop(inv_node, "operation", "SUBTRACT")
-                set_socket_default_value(inv_node.inputs[0], 1.0)
-                inv_node.location = (-200, -100)
-                cls._duplicate_link_to_target(src_sock.links[0], nodes, links, inv_node.inputs[1], cloned=cloned)
-                links.new(inv_node.outputs["Value"], target_socket)
-            else:
-                cls._duplicate_link_to_target(src_sock.links[0], nodes, links, target_socket, cloned=cloned)
-            return
-
-        val = _read_scalar_socket(src_bsdf, sock_name, default_val)
-        set_socket_default_value(target_socket, 1.0 - val if invert else val)
-
-    @classmethod
-    def _wire_transparency_output(
-        cls,
-        src_bsdf: bpy.types.Node | None,
-        emit_node: bpy.types.Node,
-        out_node: bpy.types.Node,
-        mat: bpy.types.Material,
-        nodes: bpy.types.Nodes,
-        links: bpy.types.NodeLinks,
-    ) -> None:
-        """Routes Surface output through Transparent BSDF MixShader when source material has alpha or glass."""
-        alpha_sock = src_bsdf.inputs["Alpha"] if (src_bsdf and "Alpha" in src_bsdf.inputs) else None
-        alpha_linked = bool(alpha_sock is not None and alpha_sock.is_linked and alpha_sock.links)
-        alpha_scalar = max(0.0, min(1.0, _read_scalar_socket(src_bsdf, "Alpha", 1.0)))
-        trans_scalar = max(0.0, min(1.0, _read_scalar_socket(src_bsdf, "Transmission Weight", 0.0)))
-
-        if not alpha_linked and alpha_scalar >= 0.999 and trans_scalar <= 0.1:
-            links.new(emit_node.outputs["Emission"], out_node.inputs["Surface"])
-            return
-
-        transp_node = nodes.new(type="ShaderNodeBsdfTransparent")
-        transp_node.location = (200, -150)
-        mix_node = nodes.new(type="ShaderNodeMixShader")
-        mix_node.location = (400, 0)
-        links.new(transp_node.outputs["BSDF"], mix_node.inputs[1])
-        links.new(emit_node.outputs["Emission"], mix_node.inputs[2])
-        links.new(mix_node.outputs["Shader"], out_node.inputs["Surface"])
-
-        if alpha_linked and alpha_sock is not None and alpha_sock.links:
-            cls._duplicate_link_to_target(alpha_sock.links[0], nodes, links, mix_node.inputs["Fac"])
-        else:
-            effective_fac = alpha_scalar if alpha_scalar < 0.999 else max(0.15, 1.0 - 0.85 * trans_scalar)
-            set_socket_default_value(mix_node.inputs["Fac"], effective_fac)
-
-        mat.surface_render_method = "BLENDED"
-
-    @classmethod
-    def _duplicate_link_to_target(
-        cls,
-        link: bpy.types.NodeLink,
-        target_nodes: bpy.types.Nodes,
-        target_links: bpy.types.NodeLinks,
-        target_socket: bpy.types.NodeSocket,
-        *,
-        cloned: dict[int, bpy.types.Node] | None = None,
-        depth: int = 0,
-    ) -> None:
-        """Recursively clones an upstream shader subgraph to feed unlit emission, ORM, or alpha sockets."""
-        from_node = link.from_node
-        if not from_node or depth > _MAX_CLONE_DEPTH:
-            return
-
-        if from_node.type == "REROUTE" or from_node.bl_idname == "NodeReroute":
-            if from_node.inputs and from_node.inputs[0].is_linked and from_node.inputs[0].links:
-                cls._duplicate_link_to_target(
-                    from_node.inputs[0].links[0],
-                    target_nodes,
-                    target_links,
-                    target_socket,
-                    cloned=cloned,
-                    depth=depth + 1,
-                )
-            return
-
-        node_idname = _resolve_node_idname(from_node)
-        if not node_idname:
-            return
-
-        cache = cloned if cloned is not None else {}
-        node_key = id(from_node)
-        dst_node = cache.get(node_key)
-        if dst_node is None:
-            dst_node = target_nodes.new(type=node_idname)
-            dst_node.location = (-250 - depth * 180, 0)
-            _copy_node_attributes(from_node, dst_node, node_idname)
-            cache[node_key] = dst_node
-            cls._clone_node_inputs(from_node, dst_node, target_nodes, target_links, cache, depth)
-
-        out_sock = _resolve_output_socket(from_node, link.from_socket, dst_node)
-        if out_sock is None:
-            if "Alpha" in (target_socket.name or "") and "Alpha" in dst_node.outputs:
-                out_sock = dst_node.outputs["Alpha"]
-            elif "Color" in dst_node.outputs:
-                out_sock = dst_node.outputs["Color"]
-        if out_sock is not None:
-            target_links.new(out_sock, target_socket)
-
-    @classmethod
-    def _clone_node_inputs(
-        cls,
-        src_node: bpy.types.Node,
-        dst_node: bpy.types.Node,
-        target_nodes: bpy.types.Nodes,
-        target_links: bpy.types.NodeLinks,
-        cache: dict[int, bpy.types.Node],
-        depth: int,
-    ) -> None:
-        """Clones socket defaults and upstream links by positional socket index."""
-        try:
-            src_inputs = list(src_node.inputs)
-        except TypeError:
-            return
-        for idx, src_in in enumerate(src_inputs):
-            try:
-                dst_in = dst_node.inputs[idx]
-            except (IndexError, KeyError, TypeError):
-                continue
-            if src_in.is_linked and src_in.links:
-                cls._duplicate_link_to_target(
-                    src_in.links[0], target_nodes, target_links, dst_in, cloned=cache, depth=depth + 1
-                )
-            else:
-                default_val = get_socket_default_value(src_in, fallback=None)
-                if default_val is not None:
-                    set_socket_default_value(dst_in, default_val)
+            default_val = get_socket_default_value(src_in, fallback=None)
+            if default_val is not None:
+                set_socket_default_value(dst_in, default_val)
 
 
-__all__ = ["ImpostorShaderHarness"]
+__all__ = []

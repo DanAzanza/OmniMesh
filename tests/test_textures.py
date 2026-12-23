@@ -16,12 +16,16 @@ import tempfile
 from typing import Any, cast
 import numpy as np
 from PIL import Image
-import pytest
 
 from core.pbr_presets import PBRImportPresetManager
-from core.shader_tracer import ShaderTracer
-from core.textures import TextureChannelPacker, TexturePoolManager
-from tests.conftest import MockBlendData
+from core.shader_tracer import (
+    bake_material_socket,
+    get_material_normal_image,
+    is_procedural_socket,
+    trace_upstream_channel,
+)
+from core.textures import TexturePoolManager, _assemble_normal_map, compact_memory, pack_material_preset
+from core.shader_tracer import extract_socket_data
 
 
 class DummySocket(_MockBase):
@@ -112,12 +116,12 @@ class DummyImage(_MockBase):
 
 def test_extract_socket_data_fallback():
     mat = DummyMaterial()
-    roughness_arr = TextureChannelPacker.extract_socket_data(mat, "Roughness", (64, 64), default_val=0.5)
+    roughness_arr = extract_socket_data(mat, "Roughness", (64, 64), default_val=0.5)
     assert roughness_arr.shape == (64, 64)
     assert roughness_arr.dtype == np.uint8
     assert np.allclose(roughness_arr, 64, atol=1)
 
-    metal_arr = TextureChannelPacker.extract_socket_data(mat, "Metallic", (64, 64), default_val=0.0)
+    metal_arr = extract_socket_data(mat, "Metallic", (64, 64), default_val=0.0)
     assert np.allclose(metal_arr, 191, atol=1)
 
 
@@ -127,7 +131,7 @@ def test_extract_socket_data_nan_inf_guards():
     bsdf.inputs["Roughness"] = DummySocket(float("nan"))
     mat = DummyMaterial(nodes=[bsdf])
 
-    arr = TextureChannelPacker.extract_socket_data(mat, "Roughness", (32, 32), default_val=0.5)
+    arr = extract_socket_data(mat, "Roughness", (32, 32), default_val=0.5)
     assert arr.shape == (32, 32)
     assert np.allclose(arr, 127, atol=1)  # Falls back to default_val (0.5)
 
@@ -140,7 +144,7 @@ def test_extract_socket_data_unlinked_ao_node_search():
     ao_node = DummyTexImageNode(ao_img, name="AO Texture")
     mat = DummyMaterial(nodes=[bsdf, ao_node])
 
-    ao_arr = TextureChannelPacker.extract_socket_data(mat, "Ambient Occlusion", (32, 32), default_val=1.0)
+    ao_arr = extract_socket_data(mat, "Ambient Occlusion", (32, 32), default_val=1.0)
     assert np.allclose(ao_arr, int(0.8 * 255), atol=1)
 
 
@@ -151,21 +155,21 @@ def test_get_material_normal_image_reroute_and_bump():
     # Direct normal map
     norm_node = DummyNormalMapNode(tex_node)
     mat1 = DummyMaterial(normal_node=norm_node)
-    assert TextureChannelPacker.get_material_normal_image(mat1) is dummy_img
+    assert get_material_normal_image(mat1) is dummy_img
 
     # Normal map through REROUTE node
     reroute_node = DummyRerouteNode(norm_node)
     mat2 = DummyMaterial(normal_node=reroute_node)
-    assert TextureChannelPacker.get_material_normal_image(mat2) is dummy_img
+    assert get_material_normal_image(mat2) is dummy_img
 
     # Bump node
     bump_node = DummyBumpNode(tex_node)
     mat3 = DummyMaterial(normal_node=bump_node)
-    assert TextureChannelPacker.get_material_normal_image(mat3) is dummy_img
+    assert get_material_normal_image(mat3) is dummy_img
 
     # No nodes or None
-    assert TextureChannelPacker.get_material_normal_image(None) is None
-    assert TextureChannelPacker.get_material_normal_image(DummyMaterial(use_nodes=False)) is None
+    assert get_material_normal_image(None) is None
+    assert get_material_normal_image(DummyMaterial(use_nodes=False)) is None
 
 
 def test_reroute_cycle_protection():
@@ -176,11 +180,10 @@ def test_reroute_cycle_protection():
 
     mat_cycle = DummyMaterial(normal_node=reroute_a)
     # Should safely break cycle and return None without hanging in infinite loop
-    assert TextureChannelPacker.get_material_normal_image(mat_cycle) is None
+    assert get_material_normal_image(mat_cycle) is None
 
 
 def test_pack_orm_ue5():
-    from tests.conftest import MockBlendData
 
     mat = DummyMaterial()
     preset = {
@@ -197,9 +200,7 @@ def test_pack_orm_ue5():
         ]
     }
     with tempfile.TemporaryDirectory() as tmpdir:
-        futs = TextureChannelPacker.pack_material_preset(
-            mat, preset, tmpdir, asset_name="T_Test", target_size=(128, 128), blend_data=MockBlendData()
-        )
+        futs = pack_material_preset(mat, preset, tmpdir, asset_name="T_Test", target_size=(128, 128))
         assert all(TexturePoolManager.wait_all(futs, timeout=10.0))
         out_path = os.path.join(tmpdir, "T_Test_M_TestPBR_ORM.png")
         assert os.path.exists(out_path)
@@ -215,7 +216,6 @@ def test_pack_orm_ue5():
 
 
 def test_pack_maskmap_unity_smoothness():
-    from tests.conftest import MockBlendData
 
     mat = DummyMaterial()
     preset = {
@@ -233,9 +233,7 @@ def test_pack_maskmap_unity_smoothness():
         ]
     }
     with tempfile.TemporaryDirectory() as tmpdir:
-        futs = TextureChannelPacker.pack_material_preset(
-            mat, preset, tmpdir, asset_name="T_Test", target_size=(64, 64), blend_data=MockBlendData()
-        )
+        futs = pack_material_preset(mat, preset, tmpdir, asset_name="T_Test", target_size=(64, 64))
         assert all(TexturePoolManager.wait_all(futs, timeout=10.0))
         out_path = os.path.join(tmpdir, "T_Test_M_TestPBR_MaskMap.png")
         with Image.open(out_path) as img:
@@ -247,16 +245,13 @@ def test_pack_maskmap_unity_smoothness():
 
 
 def test_pack_comp_msfs():
-    from tests.conftest import MockBlendData
 
     mat = DummyMaterial()
     preset = PBRImportPresetManager.get_preset("msfs_2024_comp")
     assert preset is not None
     comp_map = next(m for m in preset["maps"] if m["id"] == "comp")  # type: ignore[index]
     with tempfile.TemporaryDirectory() as tmpdir:
-        futs = TextureChannelPacker.pack_material_preset(
-            mat, {"maps": [comp_map]}, tmpdir, asset_name="T_Test", target_size=(64, 64), blend_data=MockBlendData()
-        )
+        futs = pack_material_preset(mat, {"maps": [comp_map]}, tmpdir, asset_name="T_Test", target_size=(64, 64))
         assert all(TexturePoolManager.wait_all(futs, timeout=10.0))
         out_path_msfs = os.path.join(tmpdir, "T_Test_M_TestPBR_COMP.png")
         with Image.open(out_path_msfs) as img1:
@@ -302,12 +297,9 @@ def test_convert_normal_directx():
             }
         ]
     }
-    from tests.conftest import MockBlendData
 
     with tempfile.TemporaryDirectory() as tmpdir:
-        futs = TextureChannelPacker.pack_material_preset(
-            mat, dx_preset, tmpdir, asset_name="T", target_size=(64, 64), blend_data=MockBlendData()
-        )
+        futs = pack_material_preset(mat, dx_preset, tmpdir, asset_name="T", target_size=(64, 64))
         assert all(TexturePoolManager.wait_all(futs, timeout=10.0))
         out_path = os.path.join(tmpdir, "T_M_TestPBR_NormalDX.png")
         with Image.open(out_path) as img:
@@ -354,12 +346,9 @@ def test_convert_normal_directx_nan_inf_sanitization():
             }
         ]
     }
-    from tests.conftest import MockBlendData
 
     with tempfile.TemporaryDirectory() as tmpdir:
-        futs = TextureChannelPacker.pack_material_preset(
-            mat, dx_preset, tmpdir, asset_name="T", target_size=(32, 32), blend_data=MockBlendData()
-        )
+        futs = pack_material_preset(mat, dx_preset, tmpdir, asset_name="T", target_size=(32, 32))
         assert all(TexturePoolManager.wait_all(futs, timeout=10.0))
         out_path = os.path.join(tmpdir, "T_M_TestPBR_NormalSanitized.png")
         with Image.open(out_path) as img:
@@ -387,7 +376,7 @@ def test_texture_pool_manager_worker_exception_handling():
 def test_memory_compaction(monkeypatch):
     calls: list[int] = []
     monkeypatch.setattr("core.textures.TexturePoolManager.compact_memory", lambda: calls.append(1))
-    TextureChannelPacker.compact_memory()
+    compact_memory()
     assert calls == [1]
 
 
@@ -417,7 +406,7 @@ def test_pack_material_preset_ue5():
     preset = PBRImportPresetManager.get_preset("unreal_engine_5")
     mat = DummyMaterial()
     with tempfile.TemporaryDirectory() as tmpdir:
-        futures = TextureChannelPacker.pack_material_preset(
+        futures = pack_material_preset(
             material=mat,
             preset=preset,
             export_dir=tmpdir,
@@ -426,7 +415,6 @@ def test_pack_material_preset_ue5():
             bit_depth=8,
             strategy="CONVERT_PNG",
             naming_pattern="{asset}_{material}{suffix}",
-            blend_data=MockBlendData(),
         )
         assert len(futures) > 0
         results = TexturePoolManager.wait_all(futures, timeout=10.0)
@@ -445,7 +433,7 @@ def test_pack_material_preset_16bit():
     preset = PBRImportPresetManager.get_preset("unreal_engine_5")
     mat = DummyMaterial()
     with tempfile.TemporaryDirectory() as tmpdir:
-        futures = TextureChannelPacker.pack_material_preset(
+        futures = pack_material_preset(
             material=mat,
             preset=preset,
             export_dir=tmpdir,
@@ -454,7 +442,6 @@ def test_pack_material_preset_16bit():
             bit_depth=16,
             strategy="CONVERT_PNG",
             naming_pattern="{material}{suffix}",
-            blend_data=MockBlendData(),
         )
         assert len(futures) > 0
         results = TexturePoolManager.wait_all(futures, timeout=10.0)
@@ -471,7 +458,7 @@ def test_pack_material_preset_passthrough():
     preset = PBRImportPresetManager.get_preset("standard_pbr_split")
     mat = DummyMaterial()
     with tempfile.TemporaryDirectory() as tmpdir:
-        futures = TextureChannelPacker.pack_material_preset(
+        futures = pack_material_preset(
             material=mat,
             preset=preset,
             export_dir=tmpdir,
@@ -479,7 +466,6 @@ def test_pack_material_preset_passthrough():
             target_size=(32, 32),
             bit_depth=8,
             strategy="PASSTHROUGH",
-            blend_data=MockBlendData(),
         )
         assert len(futures) > 0
         results = TexturePoolManager.wait_all(futures, timeout=10.0)
@@ -509,17 +495,17 @@ def test_trace_upstream_channel_decouple_ao():
     mat = DummyMaterial(nodes=[bsdf, mix_node, base_tex_node, ao_tex_node])
 
     # Tracing Base Color must extract clean BaseColor node, bypassing the AO multiply
-    img_bc, ch_bc, inv_bc, _ = TextureChannelPacker.trace_upstream_channel(mat, "Base Color")
+    img_bc, ch_bc, inv_bc, _ = trace_upstream_channel(mat, "Base Color")
     assert img_bc is base_img
 
     # Tracing Ambient Occlusion must extract the AO image from Socket B of the mix node
-    img_ao, ch_ao, inv_ao, _ = TextureChannelPacker.trace_upstream_channel(mat, "Ambient Occlusion")
+    img_ao, ch_ao, inv_ao, _ = trace_upstream_channel(mat, "Ambient Occlusion")
     assert img_ao is ao_img
 
 
 def test_bake_material_socket_graceful_fallback():
     mat = DummyMaterial()
-    result = TextureChannelPacker.bake_material_socket(mat, "Roughness", (32, 32), blend_data=MockBlendData())
+    result = bake_material_socket(mat, "Roughness", (32, 32))
     assert result is None
 
 
@@ -530,7 +516,7 @@ def test_is_procedural_socket():
     bsdf = DummyBSDFNode()
     bsdf.inputs["Roughness"] = DummySocket(0.5, linked_node=tex_node)
     mat = DummyMaterial(nodes=[bsdf, tex_node])
-    assert TextureChannelPacker.is_procedural_socket(mat, "Roughness") is False
+    assert is_procedural_socket(mat, "Roughness") is False
 
     # Socket linked to non-image node (e.g. ColorRamp or Math) -> IS procedural
     class DummyColorRampNode:
@@ -542,12 +528,12 @@ def test_is_procedural_socket():
     bsdf2 = DummyBSDFNode()
     bsdf2.inputs["Roughness"] = DummySocket(0.5, linked_node=ramp)
     mat2 = DummyMaterial(nodes=[bsdf2, ramp])
-    assert TextureChannelPacker.is_procedural_socket(mat2, "Roughness") is True
+    assert is_procedural_socket(mat2, "Roughness") is True
 
     # Unlinked socket -> NOT procedural
     bsdf3 = DummyBSDFNode()
     mat3 = DummyMaterial(nodes=[bsdf3])
-    assert TextureChannelPacker.is_procedural_socket(mat3, "Roughness") is False
+    assert is_procedural_socket(mat3, "Roughness") is False
 
 
 def test_pack_material_preset_dominant_resolution():
@@ -581,14 +567,13 @@ def test_pack_material_preset_dominant_resolution():
     }
 
     with tempfile.TemporaryDirectory() as tmpdir:
-        futures = TextureChannelPacker.pack_material_preset(
+        futures = pack_material_preset(
             material=mat,
             preset=preset,
             export_dir=tmpdir,
             asset_name="SM_Dominant",
             target_size=(32, 32),
             strategy="SMART_AUTO",
-            blend_data=MockBlendData(),
         )
         assert len(futures) > 0
         results = TexturePoolManager.wait_all(futures, timeout=10.0)
@@ -636,9 +621,9 @@ def test_texture_pool_high_throughput_and_stress():
 
 def test_shader_tracer_methods():
     """Verify ShaderTracer methods handle None/empty materials defensively."""
-    assert ShaderTracer.get_material_normal_image(None) is None
-    assert ShaderTracer.is_procedural_socket(None, "Base Color") is False
-    assert ShaderTracer.trace_upstream_channel(None, "Base Color") == (None, 0, False, None)
+    assert get_material_normal_image(None) is None
+    assert is_procedural_socket(None, "Base Color") is False
+    assert trace_upstream_channel(None, "Base Color") == (None, 0, False, None)
 
 
 def test_shader_tracer_bake_socket_di_without_bpy_data():
@@ -646,16 +631,12 @@ def test_shader_tracer_bake_socket_di_without_bpy_data():
     from unittest.mock import MagicMock
 
     mat = MagicMock(use_nodes=True, node_tree=MagicMock())
-    assert ShaderTracer.bake_material_socket(mat, "Base Color", (32, 32), blend_data=MockBlendData()) is None
+    assert bake_material_socket(mat, "Base Color", (32, 32)) is None
 
 
 def test_packer_vertical_flip_normal16_and_security_guards():
     from unittest.mock import MagicMock
-    from core.exceptions import DependencyInjectionError
     from core.textures import _SRGB_TARGETS
-
-    with pytest.raises(DependencyInjectionError):
-        TextureChannelPacker.pack_material_preset(MagicMock(), {"maps": []}, "out", blend_data=cast(Any, None))
 
     # "Emission Color" must trigger sRGB OETF
     assert "emission color" in _SRGB_TARGETS
@@ -677,9 +658,7 @@ def test_packer_vertical_flip_normal16_and_security_guards():
 
     preset = {"maps": [{"id": "albedo", "export_suffix": "_BC", "channels": {"rgb": {"target": "Base Color"}}}]}
     with tempfile.TemporaryDirectory() as tmpdir:
-        futs = TextureChannelPacker.pack_material_preset(
-            mat, preset, tmpdir, asset_name="Grad", target_size=(2, 2), blend_data=MockBlendData()
-        )
+        futs = pack_material_preset(mat, preset, tmpdir, asset_name="Grad", target_size=(2, 2))
         assert all(TexturePoolManager.wait_all(futs, timeout=10.0))
         with Image.open(os.path.join(tmpdir, "Grad_M_TestPBR_BC.png")) as im_out:
             arr_out = np.asarray(im_out)
@@ -687,7 +666,5 @@ def test_packer_vertical_flip_normal16_and_security_guards():
             assert int(arr_out[1, 0, 0]) == 0  # bottom row of PNG is black
 
         # 16-bit normal fallback uses 32768 / 65535 (not 128 / 255)
-        n16 = TextureChannelPacker._assemble_normal_map(
-            mat, {"rgb": {"target": "Normal"}}, (2, 2), "NONE", 16, 65535, np.uint16
-        )
+        n16 = _assemble_normal_map(mat, {"rgb": {"target": "Normal"}}, (2, 2), "NONE", 16, 65535, np.uint16)
         assert tuple(n16[0, 0]) == (32768, 32768, 65535)

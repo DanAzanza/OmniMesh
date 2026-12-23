@@ -12,9 +12,9 @@ logger = logging.getLogger(__name__)
 
 try:
     from ..core.exceptions import OmniMeshError
-    from ..core.pbr_importer import BatchMaterialSlotMatcher, ShaderGraphBuilder
+    from ..core.pbr_importer import match_directory_to_slots, build_pbr_graph
     from ..core.pbr_presets import DEFAULT_PRESET_ID, PBRImportPresetManager
-    from ..core.texture_resolver import PBRTextureResolver
+    from ..core.texture_resolver import extract_unique_materials_from_objects, resolve_material_textures
     from .lod_preset_ops import LOD_OT_delete_lod_preset  # noqa: F401
     from .pbr_preset_ops import (
         LOD_OT_add_export_preset_map,
@@ -33,16 +33,15 @@ try:
     from .utils import (
         get_lod0_mesh_objects,
         get_selected_mesh_objects,
-        resolve_blend_data,
         resolve_lod_context,
         resolve_ui_path,
         safe_report,
     )
 except (ImportError, ValueError):
     from core.exceptions import OmniMeshError
-    from core.pbr_importer import BatchMaterialSlotMatcher, ShaderGraphBuilder
+    from core.pbr_importer import match_directory_to_slots, build_pbr_graph
     from core.pbr_presets import DEFAULT_PRESET_ID, PBRImportPresetManager
-    from core.texture_resolver import PBRTextureResolver
+    from core.texture_resolver import extract_unique_materials_from_objects, resolve_material_textures
     from ui.lod_preset_ops import LOD_OT_delete_lod_preset  # noqa: F401
     from ui.pbr_preset_ops import (
         LOD_OT_add_export_preset_map,
@@ -61,7 +60,6 @@ except (ImportError, ValueError):
     from ui.utils import (
         get_lod0_mesh_objects,
         get_selected_mesh_objects,
-        resolve_blend_data,
         resolve_lod_context,
         resolve_ui_path,
         safe_report,
@@ -137,7 +135,6 @@ def _populate_empty_material_slots(
     primary_dir: str,
     preset: dict[str, Any],
     props: Any,
-    bdata: Any,
 ) -> int:
     """Wires PBR graphs for material slots lacking TEX_IMAGE nodes (caching dir scan per object)."""
     ao_mode, preserve, path_mode = _resolve_import_options(props)
@@ -152,20 +149,19 @@ def _populate_empty_material_slots(
                 empty_slots.append(slot)
         if not empty_slots:
             continue
-        matched = BatchMaterialSlotMatcher.match_directory_to_slots(obj, primary_dir, preset=preset)
+        matched = match_directory_to_slots(obj, primary_dir, preset=preset)
         if not matched:
             continue
         for slot in empty_slots:
             if slot.name not in matched:
                 continue
-            if ShaderGraphBuilder.build_pbr_graph(
+            if build_pbr_graph(
                 slot.material,
                 matched[slot.name],
                 preset=preset,
                 preserve_existing=preserve,
                 ao_blend_mode=ao_mode,
                 path_mode=path_mode,
-                blend_data=bdata,
             ):
                 populated += 1
     return populated
@@ -201,11 +197,11 @@ def _format_import_success(relinked: int, populated: int, mat_count: int, total_
     return f"PBR Import: All {total_checked} textures verified and valid."
 
 
-def _resolve_or_create_slot_material(active_obj: Any, slot_name: str, bdata: Any) -> Any:
+def _resolve_or_create_slot_material(active_obj: Any, slot_name: str) -> Any:
     target_slot = next((s for s in active_obj.material_slots if s.name == slot_name), None)
     if target_slot is not None and target_slot.material is not None:
         return target_slot.material
-    slot_mat = bdata.materials.new(name=slot_name)
+    slot_mat = bpy.data.materials.new(name=slot_name)
     slot_mat.use_nodes = True
     if target_slot is not None:
         target_slot.material = slot_mat
@@ -233,7 +229,7 @@ class LOD_OT_import_pbr_set(Operator):
     def execute(self, context: Any) -> set[Any]:
         if not bpy or not context:
             return {"CANCELLED"}
-        bdata = resolve_blend_data(context)
+        bdata = bpy.data if bpy is not None else None
         if bdata is None:
             safe_report(self, {"ERROR"}, "BlendData is not available for PBR import.")
             return {"CANCELLED"}
@@ -253,7 +249,7 @@ class LOD_OT_import_pbr_set(Operator):
             safe_report(self, {"WARNING"}, "No LOD0 or target mesh objects found in scene.")
             return {"CANCELLED"}
 
-        unique_materials = PBRTextureResolver.extract_unique_materials_from_objects(lod0_meshes)
+        unique_materials = extract_unique_materials_from_objects(lod0_meshes)
         asset_name = (props.export_base_name if props is not None else "") or lod0_meshes[0].name.split("_LOD")[
             0
         ].split("_Collider")[0]
@@ -261,16 +257,15 @@ class LOD_OT_import_pbr_set(Operator):
         preset = PBRImportPresetManager.get_preset(preset_id)
 
         try:
-            summary = PBRTextureResolver.resolve_material_textures(
+            summary = resolve_material_textures(
                 materials=unique_materials,
                 search_roots=search_roots,
                 asset_name=asset_name,
                 preset=preset,
                 blend_filepath=blend_file,
                 make_relative=True,
-                blend_data=bdata,
             )
-            populated_slots = _populate_empty_material_slots(lod0_meshes, search_roots[0], preset, props, bdata)
+            populated_slots = _populate_empty_material_slots(lod0_meshes, search_roots[0], preset, props)
         except (OmniMeshError, OSError, ValueError) as exc:
             err_msg = f"PBR Import failed: {exc}"
             if props is not None and hasattr(props, "last_pbr_import_summary"):
@@ -304,7 +299,7 @@ class LOD_OT_import_pbr_set(Operator):
             if abs_p and os.path.isdir(abs_p):
                 self.directory = abs_p
         if not self.directory:
-            bdata = resolve_blend_data(context)
+            bdata = bpy.data if bpy is not None else None
             blend_fp = getattr(bdata, "filepath", None) if bdata is not None else None
             if isinstance(blend_fp, str) and blend_fp:
                 blend_dir = os.path.dirname(os.path.abspath(blend_fp))
@@ -328,7 +323,7 @@ class LOD_OT_auto_match_pbr_folder(Operator):
         if not bpy or not context:
             return {"CANCELLED"}
         props = _resolve_pbr_op_props(context)
-        bdata = resolve_blend_data(context)
+        bdata = bpy.data if bpy is not None else None
         if bdata is None:
             safe_report(self, {"ERROR"}, "BlendData is not available for PBR auto-match.")
             return {"CANCELLED"}
@@ -350,7 +345,7 @@ class LOD_OT_auto_match_pbr_folder(Operator):
         preset = PBRImportPresetManager.get_preset(preset_id)
         ao_mode, preserve, path_mode = _resolve_import_options(props)
         try:
-            matched = BatchMaterialSlotMatcher.match_directory_to_slots(active_obj, folder_to_scan, preset=preset)
+            matched = match_directory_to_slots(active_obj, folder_to_scan, preset=preset)
             if not matched:
                 safe_report(self, {"WARNING"}, "No texture sets matched object material slots.")
                 return {"CANCELLED"}
@@ -358,15 +353,14 @@ class LOD_OT_auto_match_pbr_folder(Operator):
             for slot_name, tex_dict in matched.items():
                 if not tex_dict:
                     continue
-                slot_mat = _resolve_or_create_slot_material(active_obj, slot_name, bdata)
-                if ShaderGraphBuilder.build_pbr_graph(
+                slot_mat = _resolve_or_create_slot_material(active_obj, slot_name)
+                if build_pbr_graph(
                     slot_mat,
                     tex_dict,
                     preset=preset,
                     preserve_existing=preserve,
                     ao_blend_mode=ao_mode,
                     path_mode=path_mode,
-                    blend_data=bdata,
                 ):
                     count += 1
         except (OmniMeshError, OSError, ValueError) as exc:

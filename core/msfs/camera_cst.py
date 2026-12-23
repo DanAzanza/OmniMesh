@@ -252,101 +252,96 @@ def _match_updated_camera(
     return cam
 
 
-class MSFSCameraCST:
-    """Concrete Syntax Tree parser and serializer for MSFS cameras.cfg files."""
+def parse_cameras_file(file_path: str) -> CameraConfigFile:
+    """Parses an MSFS cameras.cfg file into a CameraConfigFile instance."""
+    if not os.path.isfile(file_path):
+        raise FileNotFoundError(f"cameras.cfg file not found: {file_path}")
 
-    @classmethod
-    def parse_cameras_file(cls, file_path: str) -> CameraConfigFile:
-        """Parses an MSFS cameras.cfg file into a CameraConfigFile instance."""
-        if not os.path.isfile(file_path):
-            raise FileNotFoundError(f"cameras.cfg file not found: {file_path}")
+    lines, encoding, has_bom, newline_style = read_cfg_file(file_path)
+    config = CameraConfigFile(
+        source_file=os.path.abspath(file_path),
+        encoding=encoding,
+        has_bom=has_bom,
+        line_ending=newline_style,
+    )
 
-        lines, encoding, has_bom, newline_style = read_cfg_file(file_path)
-        config = CameraConfigFile(
-            source_file=os.path.abspath(file_path),
-            encoding=encoding,
-            has_bom=has_bom,
-            line_ending=newline_style,
-        )
+    current_cam: CameraDefinition | None = None
+    current_section = ""
+    seen_camera = False
 
-        current_cam: CameraDefinition | None = None
-        current_section = ""
-        seen_camera = False
-
-        for raw_line in lines:
-            sec_header = parse_section_header(raw_line)
-            if sec_header is not None:
-                sec_upper = sec_header.upper()
-                if current_cam is not None:
-                    config.cameras.append(current_cam)
-                    current_cam = None
-                current_section = sec_upper
-                if sec_upper.startswith("CAMERADEFINITION"):
-                    seen_camera = True
-                    current_cam = _open_camera_definition(sec_header, raw_line.strip(), len(config.cameras))
-                    continue
-                target_bucket = config.post_camera_lines if seen_camera else config.preamble_lines
-                target_bucket.append(raw_line)
-                continue
-
+    for raw_line in lines:
+        sec_header = parse_section_header(raw_line)
+        if sec_header is not None:
+            sec_upper = sec_header.upper()
             if current_cam is not None:
-                cls._parse_camera_body_line(raw_line, current_cam, config.parse_warnings)
+                config.cameras.append(current_cam)
+                current_cam = None
+            current_section = sec_upper
+            if sec_upper.startswith("CAMERADEFINITION"):
+                seen_camera = True
+                current_cam = _open_camera_definition(sec_header, raw_line.strip(), len(config.cameras))
                 continue
-
             target_bucket = config.post_camera_lines if seen_camera else config.preamble_lines
             target_bucket.append(raw_line)
-            if not seen_camera and current_section == "VIEWS":
-                _parse_views_eyepoint(raw_line, config)
+            continue
 
         if current_cam is not None:
-            config.cameras.append(current_cam)
-        return config
+            _parse_camera_body_line(raw_line, current_cam, config.parse_warnings)
+            continue
 
-    @staticmethod
-    def _parse_camera_body_line(raw_line: str, current_cam: CameraDefinition, warnings: list[str]) -> None:
-        code, inline_comment = split_cfg_inline_comment(raw_line)
-        if "=" in code:
-            k_part, v_part = code.split("=", 1)
-            comment_text = inline_comment[1:].strip() if inline_comment.startswith(";") else inline_comment.strip()
-            _parse_camera_property(current_cam, k_part.strip(), v_part.strip(), comment_text, warnings=warnings)
-            return
+        target_bucket = config.post_camera_lines if seen_camera else config.preamble_lines
+        target_bucket.append(raw_line)
+        if not seen_camera and current_section == "VIEWS":
+            _parse_views_eyepoint(raw_line, config)
 
-        if raw_line.strip():
-            anchor = current_cam.property_order[-1] if current_cam.property_order else None
-            current_cam.standalone_lines.append((anchor, raw_line))
+    if current_cam is not None:
+        config.cameras.append(current_cam)
+    return config
 
-    @classmethod
-    def serialize_and_save_cameras(
-        cls,
-        config: CameraConfigFile,
-        updated_cameras: dict[str, CameraDefinition] | None = None,
-        updated_eyepoint_ft: tuple[float, float, float] | None = None,
-        target_path: str | None = None,
-    ) -> str:
-        """Serializes cameras back to cameras.cfg with gapless contiguous indexing (0..N-1)."""
-        dest_file = target_path or config.source_file
-        if not dest_file:
-            raise ValueError("Target file path must be specified.")
-        dest_file = os.path.abspath(dest_file)
 
-        if updated_eyepoint_ft is not None:
-            config.eyepoint_ft = updated_eyepoint_ft
-        serialized_lines = _serialize_preamble_lines(config, updated_eyepoint_ft)
+def _parse_camera_body_line(raw_line: str, current_cam: CameraDefinition, warnings: list[str]) -> None:
+    code, inline_comment = split_cfg_inline_comment(raw_line)
+    if "=" in code:
+        k_part, v_part = code.split("=", 1)
+        comment_text = inline_comment[1:].strip() if inline_comment.startswith(";") else inline_comment.strip()
+        _parse_camera_property(current_cam, k_part.strip(), v_part.strip(), comment_text, warnings=warnings)
+        return
 
-        cams = (
-            [_match_updated_camera(cam, updated_cameras) for cam in config.cameras]
-            if updated_cameras
-            else list(config.cameras)
-        )
-        nl = config.line_ending
-        for seq_idx, cam in enumerate(cams):
-            serialized_lines.extend(_serialize_single_camera(cam, seq_idx, nl))
+    if raw_line.strip():
+        anchor = current_cam.property_order[-1] if current_cam.property_order else None
+        current_cam.standalone_lines.append((anchor, raw_line))
 
-        serialized_lines.extend(config.post_camera_lines)
-        return write_cfg_lines(
-            dest_file,
-            serialized_lines,
-            encoding=config.encoding,
-            has_bom=config.has_bom,
-            prefix="omnimesh_cam_",
-        )
+
+def serialize_and_save_cameras(
+    config: CameraConfigFile,
+    updated_cameras: dict[str, CameraDefinition] | None = None,
+    updated_eyepoint_ft: tuple[float, float, float] | None = None,
+    target_path: str | None = None,
+) -> str:
+    """Serializes cameras back to cameras.cfg with gapless contiguous indexing (0..N-1)."""
+    dest_file = target_path or config.source_file
+    if not dest_file:
+        raise ValueError("Target file path must be specified.")
+    dest_file = os.path.abspath(dest_file)
+
+    if updated_eyepoint_ft is not None:
+        config.eyepoint_ft = updated_eyepoint_ft
+    serialized_lines = _serialize_preamble_lines(config, updated_eyepoint_ft)
+
+    cams = (
+        [_match_updated_camera(cam, updated_cameras) for cam in config.cameras]
+        if updated_cameras
+        else list(config.cameras)
+    )
+    nl = config.line_ending
+    for seq_idx, cam in enumerate(cams):
+        serialized_lines.extend(_serialize_single_camera(cam, seq_idx, nl))
+
+    serialized_lines.extend(config.post_camera_lines)
+    return write_cfg_lines(
+        dest_file,
+        serialized_lines,
+        encoding=config.encoding,
+        has_bom=config.has_bom,
+        prefix="omnimesh_cam_",
+    )

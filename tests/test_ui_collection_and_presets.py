@@ -260,7 +260,7 @@ def test_config_sibling_collection_and_active_asset_resolution(monkeypatch):
     eff_asset = ui_utils.resolve_effective_asset_name(mock_context)
     assert eff_asset == "Simple_Aircraft"
 
-    eff_scanner = asset_scanner.resolve_effective_asset_name(mock_context, blend_data=mock_bpy.data)
+    eff_scanner = asset_scanner.resolve_effective_asset_name(mock_context)
     assert eff_scanner == "Simple_Aircraft"
 
     # Selecting helper mesh should also resolve to Simple_Aircraft
@@ -653,6 +653,7 @@ def test_callbacks_virtual_distance_and_persist_helpers(monkeypatch):
         return_value={"root_name": "HeroProp", "current_tier": 2, "active_tris": 1250, "distance_m": 25.0}
     )
     monkeypatch.setattr(sim_mod.LODSimulatorEngine, "evaluate_distance_scrub", eval_mock)
+    monkeypatch.setattr(cb, "bpy", MagicMock())
 
     ctx = MagicMock()
     area_3d = MagicMock(type="VIEW_3D")
@@ -669,7 +670,7 @@ def test_callbacks_virtual_distance_and_persist_helpers(monkeypatch):
     # 2. When simulator is idle, distance scrubber evaluates and tags VIEW_3D redraw
     props.is_simulator_running = False
     cb.on_virtual_distance_updated(props, ctx)
-    eval_mock.assert_called_once_with(ctx, 25.0, blend_data=ctx.blend_data)
+    eval_mock.assert_called_once_with(ctx, 25.0)
     assert "HeroProp (LOD2, 1,250 tris, 25.0m)" in props.last_scrub_status
     area_3d.tag_redraw.assert_called_once()
 

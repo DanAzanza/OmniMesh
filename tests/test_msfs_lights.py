@@ -10,7 +10,7 @@ import os
 import tempfile
 import pytest
 
-from core.msfs.cst_parser import MSFSCSTParser
+from core.msfs.cst_parser import insert_record_into_section, parse_file, serialize_and_save
 from core.msfs.models import CFGLineRecord, LightPoint
 from core.msfs.transforms import (
     _euler_xyz_to_matrix,
@@ -103,7 +103,7 @@ def test_parse_and_insert_lights():
         tf_path = tf.name
 
     try:
-        config = MSFSCSTParser.parse_file(tf_path)
+        config = parse_file(tf_path)
         assert len(config.lights) == 3
 
         nav_green = config.get_point_by_id("LIGHTS:lightdef.0")
@@ -125,11 +125,11 @@ def test_parse_and_insert_lights():
             raw_tags={"Type": "6", "Index": "2", "LocalPosition": "4,2,-2.2", "LocalRotation": "5,0,0"},
             is_spatial=True,
         )
-        insert_idx = MSFSCSTParser.insert_record_into_section(config, "LIGHTS", new_record, after_key="lightdef.4")
+        insert_idx = insert_record_into_section(config, "LIGHTS", new_record, after_key="lightdef.4")
         assert insert_idx > 0
 
         # Save and verify file
-        backup = MSFSCSTParser.serialize_and_save(config, updated_points={}, target_path=tf_path)
+        backup = serialize_and_save(config, updated_points={}, target_path=tf_path)
         assert os.path.exists(backup)
 
         with open(tf_path, "r", encoding="utf-8") as f:
@@ -155,7 +155,7 @@ def test_parse_real_simpleaircraft_systems():
     if not os.path.isfile(sample_cfg):
         pytest.skip("MSFS 2024 SDK SimpleAircraft sample not installed on local machine")
 
-    config = MSFSCSTParser.parse_file(sample_cfg)
+    config = parse_file(sample_cfg)
     assert len(config.lights) == 5
 
     # Check Nav Green

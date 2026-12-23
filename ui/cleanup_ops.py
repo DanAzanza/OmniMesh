@@ -25,18 +25,17 @@ else:
 try:
     from ..core.exceptions import OmniMeshError
     from ..core.hierarchy import LayerCollectionGuard
-    from ..core.materials import MaterialCleanOptions, MaterialOptimizer
+    from ..core.materials import MaterialCleanOptions, clean_materials_full
     from ..core.mesh_merge import merge_static_lod0_meshes
-    from ..core.modifiers import ModifierManager
-    from ..core.occlusion import HardenedOcclusionCuller
-    from ..core.pivot import PivotPreservationEngine
-    from ..core.sanitizer import MeshSanitizer, SanitizeOptions
+    from ..core.modifiers import apply_all_modifiers_in_place, has_unapplied_modifiers
+    from ..core.occlusion import cull_interior_faces
+    from ..core.pivot import identify_pivots_and_sockets
+    from ..core.sanitizer import SanitizeOptions, sanitize_mesh_full
     from .utils import (
         get_asset_base_meshes,
         get_available_asset_names,
         get_lod0_mesh_objects,
         get_selected_mesh_objects,
-        resolve_blend_data,
         resolve_effective_asset_name,
         resolve_lod_context,
         safe_report,
@@ -44,18 +43,17 @@ try:
 except (ImportError, ValueError):
     from core.exceptions import OmniMeshError
     from core.hierarchy import LayerCollectionGuard
-    from core.materials import MaterialCleanOptions, MaterialOptimizer
+    from core.materials import MaterialCleanOptions, clean_materials_full
     from core.mesh_merge import merge_static_lod0_meshes
-    from core.modifiers import ModifierManager
-    from core.occlusion import HardenedOcclusionCuller
-    from core.pivot import PivotPreservationEngine
-    from core.sanitizer import MeshSanitizer, SanitizeOptions
+    from core.modifiers import apply_all_modifiers_in_place, has_unapplied_modifiers
+    from core.occlusion import cull_interior_faces
+    from core.pivot import identify_pivots_and_sockets
+    from core.sanitizer import SanitizeOptions, sanitize_mesh_full
     from ui.utils import (
         get_asset_base_meshes,
         get_available_asset_names,
         get_lod0_mesh_objects,
         get_selected_mesh_objects,
-        resolve_blend_data,
         resolve_effective_asset_name,
         resolve_lod_context,
         safe_report,
@@ -162,7 +160,7 @@ def _sanitize_single_mesh(
     bm = bmesh.new()
     try:
         bm.from_mesh(obj.data)
-        res = MeshSanitizer.sanitize_mesh_full(
+        res = sanitize_mesh_full(
             bm,
             options=SanitizeOptions(
                 epsilon_merge=weld_dist,
@@ -178,9 +176,7 @@ def _sanitize_single_mesh(
         )
         occ_faces = 0
         if cull_interior:
-            occ_res = HardenedOcclusionCuller.cull_interior_faces(
-                obj, bm, ray_density=ray_density, evaluate_alpha=eval_alpha
-            )
+            occ_res = cull_interior_faces(obj, bm, ray_density=ray_density, evaluate_alpha=eval_alpha)
             occ_faces = occ_res.get("culled_faces", 0)
         bm.to_mesh(obj.data)
     finally:
@@ -241,16 +237,16 @@ class LOD_OT_clean_and_repair_mesh(Operator):
         )
         baked_count = 0
         for obj in mesh_objs:
-            if ModifierManager.has_unapplied_modifiers(obj) and ModifierManager.apply_all_modifiers_in_place(
+            if has_unapplied_modifiers(obj) and apply_all_modifiers_in_place(
                 obj, preserve_armature=True, context=context, sync_viewport_settings=sync_vp
             ):
                 baked_count += 1
         return baked_count
 
     @staticmethod
-    def _resolve_asset_lod0_collection(asset_name: str, group_objs: list[Any], scene: Any, bdata: Any) -> Any:
+    def _resolve_asset_lod0_collection(asset_name: str, group_objs: list[Any], scene: Any) -> Any:
         scene_coll = scene.collection if scene is not None else None
-        bdata_colls = bdata.collections if bdata is not None else None
+        bdata_colls = bpy.data.collections if bpy is not None else None
         if asset_name and bdata_colls is not None:
             for c_name in (f"{asset_name}_LOD0", asset_name):
                 coll = bdata_colls.get(c_name)
@@ -269,12 +265,11 @@ class LOD_OT_clean_and_repair_mesh(Operator):
         asset_name: str,
         group_objs: list[Any],
         scene: Any,
-        bdata: Any,
     ) -> tuple[list[Any], int, int]:
         if len(group_objs) < 2:
             return list(group_objs), 0, 0
-        target_coll = cls._resolve_asset_lod0_collection(asset_name, group_objs, scene, bdata)
-        pivot_obj = PivotPreservationEngine.identify_pivots_and_sockets(target_coll)[0] if target_coll else None
+        target_coll = cls._resolve_asset_lod0_collection(asset_name, group_objs, scene)
+        pivot_obj = identify_pivots_and_sockets(target_coll)[0] if target_coll else None
         out_name = f"{asset_name}_LOD0" if asset_name else f"{group_objs[0].name.split('_LOD')[0]}_LOD0"
         return merge_static_lod0_meshes(
             group_objs,
@@ -282,7 +277,6 @@ class LOD_OT_clean_and_repair_mesh(Operator):
             target_collection=target_coll,
             pivot_obj=pivot_obj,
             context=context,
-            blend_data=bdata,
         )
 
     @classmethod
@@ -294,14 +288,14 @@ class LOD_OT_clean_and_repair_mesh(Operator):
     ) -> tuple[list[Any], int, int]:
         if props.cleanup_merge_lod0_meshes is not True or len(mesh_objs) < 2 or not bpy:
             return mesh_objs, 0, 0
-        bdata = resolve_blend_data(context)
+        bdata = bpy.data if bpy is not None else None
         if bdata is None:
             return mesh_objs, 0, 0
         scene = context.scene
 
         if props.active_asset != "ALL":
             asset_name = resolve_effective_asset_name(context, props) or mesh_objs[0].name.split("_LOD")[0]
-            return cls._merge_single_asset_group(context, asset_name, mesh_objs, scene, bdata)
+            return cls._merge_single_asset_group(context, asset_name, mesh_objs, scene)
 
         result_objs: list[Any] = []
         seen_ids: set[int] = set()
@@ -313,7 +307,7 @@ class LOD_OT_clean_and_repair_mesh(Operator):
             if not group_objs:
                 continue
             seen_ids.update(id(o) for o in group_objs)
-            merged_group, m_cnt, ex_cnt = cls._merge_single_asset_group(context, asset_name, group_objs, scene, bdata)
+            merged_group, m_cnt, ex_cnt = cls._merge_single_asset_group(context, asset_name, group_objs, scene)
             result_objs.extend(merged_group)
             total_merged += m_cnt
             total_excluded += ex_cnt
@@ -404,9 +398,7 @@ def _cull_single_mesh_interior(obj: Any, ray_density: int, eval_alpha: bool) -> 
     bm = bmesh.new()
     try:
         bm.from_mesh(obj.data)
-        occ_res = HardenedOcclusionCuller.cull_interior_faces(
-            obj, bm, ray_density=ray_density, evaluate_alpha=eval_alpha
-        )
+        occ_res = cull_interior_faces(obj, bm, ray_density=ray_density, evaluate_alpha=eval_alpha)
         culled_f = int(occ_res.get("culled_faces", 0))
         culled_i = int(occ_res.get("culled_islands", 0))
         if culled_f > 0:
@@ -504,7 +496,7 @@ class LOD_OT_clean_and_repair_materials(Operator):
             safe_report(self, {"WARNING"}, "No valid LOD0 mesh objects found for material cleanup.")
             return {"CANCELLED"}
 
-        bdata = resolve_blend_data(context)
+        bdata = bpy.data if bpy is not None else None
         if bdata is None:
             safe_report(self, {"WARNING"}, "BlendData is not available for material cleanup.")
             return {"CANCELLED"}
@@ -519,7 +511,7 @@ class LOD_OT_clean_and_repair_materials(Operator):
             purge_orphans_blendfile=bool(props.mat_cleanup_purge_orphans_blendfile),
         )
         try:
-            res = MaterialOptimizer.clean_materials_full(mesh_objs, options=options, blend_data=bdata)
+            res = clean_materials_full(mesh_objs, options=options)
         except OmniMeshError as err:
             safe_report(self, {"ERROR"}, f"Material cleanup failed: {err}")
             return {"CANCELLED"}
@@ -564,9 +556,7 @@ class LOD_OT_apply_all_modifiers(Operator):
         try:
             with LayerCollectionGuard(getattr(context, "view_layer", None), _collect_target_collections(mesh_objs)):
                 applied_count = sum(
-                    1
-                    for obj in mesh_objs
-                    if ModifierManager.apply_all_modifiers_in_place(obj, preserve_armature=True, context=context)
+                    1 for obj in mesh_objs if apply_all_modifiers_in_place(obj, preserve_armature=True, context=context)
                 )
         except OmniMeshError as err:
             safe_report(self, {"ERROR"}, str(err))

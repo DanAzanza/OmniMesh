@@ -15,26 +15,24 @@ logger = logging.getLogger(__name__)
 try:
     from ..core.config_presets import DEFAULT_CONFIG_PRESET_ID, ConfigPresetManager
     from ..core.exceptions import OmniMeshError
-    from ..core.preset_spawner import ConfigPresetSpawner
+    from ..core.preset_spawner import spawn_preset_objects
     from .properties import PresetSyncGuard
     from .rna_helpers import assign_enum_property, mock_prop, register_classes, unregister_classes
     from .utils import (
         get_asset_base_meshes,
         get_or_create_engine_import_collection,
-        resolve_blend_data,
         resolve_effective_asset_name,
         safe_report,
     )
 except (ImportError, ValueError):
     from core.config_presets import DEFAULT_CONFIG_PRESET_ID, ConfigPresetManager
     from core.exceptions import OmniMeshError
-    from core.preset_spawner import ConfigPresetSpawner
+    from core.preset_spawner import spawn_preset_objects
     from ui.properties import PresetSyncGuard
     from ui.rna_helpers import assign_enum_property, mock_prop, register_classes, unregister_classes
     from ui.utils import (
         get_asset_base_meshes,
         get_or_create_engine_import_collection,
-        resolve_blend_data,
         resolve_effective_asset_name,
         safe_report,
     )
@@ -98,19 +96,12 @@ class OMNIMESH_OT_add_config_preset(Operator):
             safe_report(self, {"ERROR"}, f"Could not load config preset '{preset_id}'.")
             return {"CANCELLED"}
 
-        bdata = resolve_blend_data(context)
-        if bdata is None:
-            safe_report(self, {"ERROR"}, "BlendData is not available for config preset spawning.")
-            return {"CANCELLED"}
-
         try:
-            added_count = ConfigPresetSpawner.spawn_preset_objects(
+            added_count = spawn_preset_objects(
                 context=context,
                 asset_name=asset_name,
                 preset_data=preset_data,
                 cfg_props=cfg_props,
-                blend_data=bdata,
-                bpy_module=bpy,
                 get_base_meshes_fn=get_asset_base_meshes,
                 get_import_collection_fn=get_or_create_engine_import_collection,
             )

@@ -10,10 +10,14 @@ import numpy as np
 
 from core.impostor_baker import (
     EphemeralBakeSceneGuard,
-    ImpostorCameraRig,
-    ImpostorShaderHarness,
-    ImpostorAtlasBaker,
+    compute_rig_parameters,
+    setup_camera,
+    bake_impostor_textures,
+    compose_atlas_array,
+    get_grid_dimensions,
+    get_view_angles_for_mode,
 )
+from core.impostor_harness import create_unlit_override_material
 
 
 def test_impostor_camera_rig_bounds():
@@ -24,7 +28,7 @@ def test_impostor_camera_rig_bounds():
         (-1.0, 1.0, -1.0),
         (1.0, -1.0, 1.0),
     ]
-    center, radius, ortho_scale = ImpostorCameraRig.compute_rig_parameters(coords)
+    center, radius, ortho_scale = compute_rig_parameters(coords)
 
     # Radius of unit-cube corners is sqrt(3) ~= 1.732
     assert math.isclose(radius, math.sqrt(3.0), rel_tol=1e-3)
@@ -39,22 +43,22 @@ def test_impostor_camera_rig_bounds():
 
 def test_impostor_atlas_grid_layouts():
     # Cross Quads (2 views, 2x1 grid)
-    cross_angles = ImpostorAtlasBaker.get_view_angles_for_mode("CROSS_QUADS")
+    cross_angles = get_view_angles_for_mode("CROSS_QUADS")
     assert len(cross_angles) == 2
-    assert ImpostorAtlasBaker.get_grid_dimensions("CROSS_QUADS") == (2, 1)
+    assert get_grid_dimensions("CROSS_QUADS") == (2, 1)
 
     # Star Quads & Ortho 3 Axes (3 views, 2x2 grid)
-    star_angles = ImpostorAtlasBaker.get_view_angles_for_mode("STAR_QUADS")
+    star_angles = get_view_angles_for_mode("STAR_QUADS")
     assert len(star_angles) == 3
-    assert ImpostorAtlasBaker.get_grid_dimensions("STAR_QUADS") == (2, 2)
-    ortho_angles = ImpostorAtlasBaker.get_view_angles_for_mode("ORTHO_3_AXES")
+    assert get_grid_dimensions("STAR_QUADS") == (2, 2)
+    ortho_angles = get_view_angles_for_mode("ORTHO_3_AXES")
     assert len(ortho_angles) == 3
-    assert ImpostorAtlasBaker.get_grid_dimensions("ORTHO_3_AXES") == (2, 2)
+    assert get_grid_dimensions("ORTHO_3_AXES") == (2, 2)
 
     # Octahedral (64 views, 8x8 grid)
-    octa_angles = ImpostorAtlasBaker.get_view_angles_for_mode("OCTAHEDRAL_HEMI")
+    octa_angles = get_view_angles_for_mode("OCTAHEDRAL_HEMI")
     assert len(octa_angles) == 64
-    assert ImpostorAtlasBaker.get_grid_dimensions("OCTAHEDRAL_HEMI") == (8, 8)
+    assert get_grid_dimensions("OCTAHEDRAL_HEMI") == (8, 8)
 
 
 def test_impostor_atlas_tile_composition_and_dilation():
@@ -69,9 +73,7 @@ def test_impostor_atlas_tile_composition_and_dilation():
 
     tiles = [(tile_a, (0, 0)), (tile_b, (1, 0))]
 
-    atlas = ImpostorAtlasBaker.compose_atlas_array(
-        tiles, grid_cols=2, grid_rows=1, tile_w=8, tile_h=8, dilation_iterations=2
-    )
+    atlas = compose_atlas_array(tiles, grid_cols=2, grid_rows=1, tile_w=8, tile_h=8, dilation_iterations=2)
 
     # Total atlas must be 8h x 16w
     assert atlas.shape == (8, 16, 4)
@@ -84,27 +86,18 @@ def test_impostor_atlas_tile_composition_and_dilation():
 
 
 def test_impostor_baker_null_safety():
-    from typing import Any, cast
-    import pytest
-    from core.exceptions import DependencyInjectionError
-    from tests.conftest import MockBlendData
-
-    bdata = MockBlendData()
-    with pytest.raises(DependencyInjectionError, match="blend_data"):
-        EphemeralBakeSceneGuard(blend_data=cast(Any, None))
-
-    cam = ImpostorCameraRig.setup_camera(None, (0, 0, 0), 1.0, 2.0, blend_data=bdata)
+    cam = setup_camera(None, (0, 0, 0), 1.0, 2.0)
     assert cam is None
 
-    mat = ImpostorShaderHarness.create_unlit_override_material(None, blend_data=bdata)
+    mat = create_unlit_override_material(None)
     assert mat is None
 
-    res = ImpostorAtlasBaker.bake_impostor_textures([], "TestAsset", "/tmp", blend_data=bdata)
+    res = bake_impostor_textures([], "TestAsset", "/tmp")
     assert res == {}
 
 
 def test_morphological_dilate_channels_preserves_zero_depth():
-    from core.impostor_math import ImpostorMath
+    from core.impostor_math import morphological_dilate_channels
 
     # 8x8 image with 4 channels (Normal RGB + Depth A)
     img = np.zeros((8, 8, 4), dtype=np.uint8)
@@ -119,7 +112,7 @@ def test_morphological_dilate_channels_preserves_zero_depth():
     mask[3:5, 3:5] = True
 
     # Dilate 2 iterations
-    dilated = ImpostorMath.morphological_dilate_channels(img, mask, iterations=2)
+    dilated = morphological_dilate_channels(img, mask, iterations=2)
 
     # 1. The original center pixels MUST still be Depth = 0 (not erased!)
     assert dilated[3, 3, 3] == 0
@@ -132,38 +125,15 @@ def test_morphological_dilate_channels_preserves_zero_depth():
 
 
 def test_impostor_harness_depth_and_reexport():
-    from core.impostor_harness import ImpostorShaderHarness as HarnessDirect
-    from core.impostor_baker import ImpostorShaderHarness as HarnessReexport
-    from tests.conftest import MockBlendData
-
-    bdata = MockBlendData()
-
-    # Confirm backward compatibility of re-export
-    assert HarnessDirect is HarnessReexport
+    from core.impostor_harness import create_unlit_override_material
 
     # Headless calls should return None safely
-    assert HarnessDirect.create_unlit_override_material(None, channel_layer="BASE_COLOR", blend_data=bdata) is None
-    assert (
-        HarnessDirect.create_unlit_override_material(
-            None, channel_layer="NORMAL", target_engine="UE5", blend_data=bdata
-        )
-        is None
-    )
-    assert (
-        HarnessDirect.create_unlit_override_material(
-            None, channel_layer="NORMAL", target_engine="UNITY", blend_data=bdata
-        )
-        is None
-    )
-    assert HarnessDirect.create_unlit_override_material(None, channel_layer="DEPTH", blend_data=bdata) is None
-    assert (
-        HarnessDirect.create_unlit_override_material(None, channel_layer="ORM", target_engine="UE5", blend_data=bdata)
-        is None
-    )
-    assert (
-        HarnessDirect.create_unlit_override_material(None, channel_layer="ORM", target_engine="UNITY", blend_data=bdata)
-        is None
-    )
+    assert create_unlit_override_material(None, channel_layer="BASE_COLOR") is None
+    assert create_unlit_override_material(None, channel_layer="NORMAL", target_engine="UE5") is None
+    assert create_unlit_override_material(None, channel_layer="NORMAL", target_engine="UNITY") is None
+    assert create_unlit_override_material(None, channel_layer="DEPTH") is None
+    assert create_unlit_override_material(None, channel_layer="ORM", target_engine="UE5") is None
+    assert create_unlit_override_material(None, channel_layer="ORM", target_engine="UNITY") is None
 
 
 def test_ue5_setup_guide_generation():
@@ -192,7 +162,6 @@ def test_impostor_rig_guard_cleanup_on_exception(monkeypatch):
     import core.impostor_rig as rig_mod
 
     assert rig_mod.EphemeralBakeSceneGuard is EphemeralBakeSceneGuard
-    assert rig_mod.ImpostorCameraRig is ImpostorCameraRig
 
     mock_bpy = MagicMock()
     mock_scene = MagicMock(name="TempBakeScene")
@@ -200,7 +169,7 @@ def test_impostor_rig_guard_cleanup_on_exception(monkeypatch):
     mock_bpy.data.scenes.new.return_value = mock_scene
     monkeypatch.setattr(rig_mod, "bpy", mock_bpy)
 
-    guard = EphemeralBakeSceneGuard("BakeSceneTest", blend_data=mock_bpy.data)
+    guard = EphemeralBakeSceneGuard("BakeSceneTest")
     try:
         with guard as sc:
             assert sc == mock_scene
@@ -212,7 +181,8 @@ def test_impostor_rig_guard_cleanup_on_exception(monkeypatch):
 
     # Pure MockBlendData test
     bdata = MockBlendData()
-    guard2 = EphemeralBakeSceneGuard("TempBakeScene2", blend_data=bdata)
+    monkeypatch.setattr(rig_mod, "bpy", MagicMock(data=bdata))
+    guard2 = EphemeralBakeSceneGuard("TempBakeScene2")
     try:
         with guard2 as sc2:
             assert sc2 is not None
@@ -226,14 +196,11 @@ def test_impostor_rig_guard_cleanup_on_exception(monkeypatch):
 def test_impostor_baker_pure_di_with_mock_blend_data():
     """Verify ImpostorAtlasBaker accepts injected BlendData without global bpy.data."""
     from unittest.mock import MagicMock
-    from tests.conftest import MockBlendData
 
-    bdata = MockBlendData()
     mock_ctx = MagicMock()
-    mock_ctx.blend_data = bdata
 
     # Empty meshes -> returns empty dict safely
-    res = ImpostorAtlasBaker.bake_impostor_textures([], "TestAsset", "/tmp", context=mock_ctx, blend_data=bdata)
+    res = bake_impostor_textures([], "TestAsset", "/tmp", context=mock_ctx)
     assert res == {}
 
 

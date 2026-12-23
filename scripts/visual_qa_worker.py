@@ -276,7 +276,8 @@ def _run_gui_worker() -> None:
         sys.path.insert(0, repo_root)
 
     import __init__ as omnimesh
-    from core.gpu_occlusion import GPUOcclusionRenderer
+    from core import occlusion as occlusion_mod
+    from core.gpu_occlusion import render_visible_face_counts
     from core.material_presets import create_or_update_material_preset
 
     try:
@@ -348,7 +349,7 @@ def _run_gui_worker() -> None:
         scene.collection.children.link(coll)
 
         dom_mat = create_or_update_material_preset(
-            "QA_Dominant_Hull", "PBR_STANDARD", base_color=(0.35, 0.42, 0.50, 1.0), blend_data=bpy.data
+            "QA_Dominant_Hull", "PBR_STANDARD", base_color=(0.35, 0.42, 0.50, 1.0)
         )
         accent_colors = (
             (0.90, 0.20, 0.15, 1.0),
@@ -356,7 +357,7 @@ def _run_gui_worker() -> None:
             (0.15, 0.80, 0.35, 1.0),
         )
         accent_mats = [
-            create_or_update_material_preset(f"QA_Accent_{i + 1}", "PBR_STANDARD", base_color=col, blend_data=bpy.data)
+            create_or_update_material_preset(f"QA_Accent_{i + 1}", "PBR_STANDARD", base_color=col)
             for i, col in enumerate(accent_colors)
         ]
 
@@ -522,14 +523,12 @@ def _run_gui_worker() -> None:
             )
         )
 
-        orig_render = GPUOcclusionRenderer.render_visible_face_counts
-        orig_descriptor = GPUOcclusionRenderer.__dict__["render_visible_face_counts"]
+        orig_render = occlusion_mod.render_visible_face_counts
         gpu_calls = 0
         gpu_ok = False
         gpu_fb = False
 
         def _wrapped_render(
-            _cls: type[GPUOcclusionRenderer],
             bm: bmesh.types.BMesh,
             center: tuple[float, float, float],
             radius: float,
@@ -541,7 +540,7 @@ def _run_gui_worker() -> None:
         ) -> tuple[object, int] | None:
             nonlocal gpu_calls, gpu_ok, gpu_fb
             gpu_calls += 1
-            res = orig_render(
+            res = render_visible_face_counts(
                 bm,
                 center,
                 radius,
@@ -557,12 +556,12 @@ def _run_gui_worker() -> None:
             return res
 
         ops = cast("_BpyOpsWithOmniMeshProto", bpy.ops).omnimesh
-        type.__setattr__(GPUOcclusionRenderer, "render_visible_face_counts", classmethod(_wrapped_render))
+        occlusion_mod.render_visible_face_counts = _wrapped_render
         try:
             ops.analyze_and_configure()
             ops.generate_all()
         finally:
-            type.__setattr__(GPUOcclusionRenderer, "render_visible_face_counts", orig_descriptor)
+            occlusion_mod.render_visible_face_counts = orig_render
 
         state["gpu_calls"] = gpu_calls
         state["gpu_succeeded"] = gpu_ok

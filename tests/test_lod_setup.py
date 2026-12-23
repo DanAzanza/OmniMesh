@@ -10,42 +10,34 @@ import pytest
 
 import core.lod_generator as lg_mod
 import core.lod_setup as lod_setup_mod
-from core.exceptions import CollectionHierarchyError, DependencyInjectionError, OmniMeshError
+from core.exceptions import CollectionHierarchyError, OmniMeshError
 from core.lod_generator import generate_all_lods
 
 
 def test_lod_setup_di_failures_pivot_and_summary_boundaries() -> None:
-    """Verify DI guards, non-MESH cleanup, ReferenceError propagation, pivot parent preservation, and metrics."""
-    with pytest.raises(DependencyInjectionError, match="blend_data must be provided"):
-        generate_all_lods(None, None, [], blend_data=cast(Any, None))
-    with pytest.raises(DependencyInjectionError, match="blend_data must be provided"):
-        lod_setup_mod.resolve_source_collection_and_pivot(MagicMock(), [], None, "Prop", blend_data=cast(Any, None))
-    with pytest.raises(DependencyInjectionError, match="blend_data must be provided"):
-        lod_setup_mod.cleanup_stale_lod_collections("Prop", 2, blend_data=cast(Any, None))
-    with pytest.raises(DependencyInjectionError, match="blend_data must be provided"):
-        lod_setup_mod.remove_existing_tier_object("Prop_LOD1", (), blend_data=cast(Any, None))
-
+    """Verify non-MESH cleanup, ReferenceError propagation, pivot parent preservation, and metrics."""
     # remove_existing_tier_object: non-MESH does not touch bdata.meshes; shared mesh kept; ReferenceError -> CollectionHierarchyError
     bdata = MagicMock()
     empty_obj = MagicMock(type="EMPTY", data=None)
     bdata.objects.get.return_value = empty_obj
-    lod_setup_mod.remove_existing_tier_object("Rig_LOD1", (), blend_data=bdata)
-    bdata.objects.remove.assert_called_once_with(empty_obj, do_unlink=True)
-    bdata.meshes.remove.assert_not_called()
+    with patch.object(lod_setup_mod, "bpy", MagicMock(data=bdata)):
+        lod_setup_mod.remove_existing_tier_object("Rig_LOD1", ())
+        bdata.objects.remove.assert_called_once_with(empty_obj, do_unlink=True)
+        bdata.meshes.remove.assert_not_called()
 
-    shared_mesh = MagicMock(users=1)
-    shared_obj = MagicMock(type="MESH", data=shared_mesh)
-    bdata.objects.get.return_value = shared_obj
-    lod_setup_mod.remove_existing_tier_object("Shared_LOD1", (), blend_data=bdata)
-    bdata.meshes.remove.assert_not_called()
+        shared_mesh = MagicMock(users=1)
+        shared_obj = MagicMock(type="MESH", data=shared_mesh)
+        bdata.objects.get.return_value = shared_obj
+        lod_setup_mod.remove_existing_tier_object("Shared_LOD1", ())
+        bdata.meshes.remove.assert_not_called()
 
-    orphan_mesh = MagicMock(users=0)
-    orphan_mesh.name = "OrphanMesh"
-    orphan_obj = MagicMock(type="MESH", data=orphan_mesh)
-    bdata.objects.get.return_value = orphan_obj
-    bdata.meshes.remove.side_effect = ReferenceError("StructRNA of type Mesh has been removed")
-    with pytest.raises(CollectionHierarchyError, match="OrphanMesh"):
-        lod_setup_mod.remove_existing_tier_object("Orphan_LOD1", (), blend_data=bdata)
+        orphan_mesh = MagicMock(users=0)
+        orphan_mesh.name = "OrphanMesh"
+        orphan_obj = MagicMock(type="MESH", data=orphan_mesh)
+        bdata.objects.get.return_value = orphan_obj
+        bdata.meshes.remove.side_effect = ReferenceError("StructRNA of type Mesh has been removed")
+        with pytest.raises(CollectionHierarchyError, match="OrphanMesh"):
+            lod_setup_mod.remove_existing_tier_object("Orphan_LOD1", ())
 
     # _assign_tier_pivot_parent rejects non-pivot parent whose name merely contains "pivot"
     bone_pivot = MagicMock()
@@ -199,24 +191,22 @@ def test_lod_generator_decal_floors_shape_key_reset_and_impostor_error() -> None
     with (
         patch.object(lg_mod, "bpy", MagicMock()),
         patch.object(lg_mod, "bmesh", MagicMock()),
+        patch.object(lod_setup_mod, "bpy", MagicMock()),
         patch.object(lod_setup_mod, "Vector", lambda b: (b[0], b[1], b[2])),
-        patch.object(
-            lg_mod.CollectionCloneDAG, "wrap_loose_objects_into_root_collection", return_value=(MagicMock(), None)
-        ),
-        patch.object(lg_mod.CollectionCloneDAG, "get_or_create_sibling_collection", return_value=MagicMock()),
-        patch.object(lg_mod.CollectionCloneDAG, "clone_collection_hierarchy", return_value={"pivot": MagicMock()}),
-        patch.object(lg_mod.MeshSanitizer, "sanitize_mesh_full", return_value={}),
-        patch.object(lg_mod.MeshDecimator, "reset_shape_keys_to_basis") as m_reset_sk,
-        patch.object(lg_mod.MeshDecimator, "execute_decimate_qem"),
-        patch.object(lg_mod.MaterialOptimizer, "consolidate_micro_materials"),
-        patch.object(lg_mod.NormalManager, "reproject_custom_split_normals"),
+        patch.object(lod_setup_mod, "wrap_loose_objects_into_root_collection", return_value=(MagicMock(), None)),
+        patch.object(lg_mod, "get_or_create_sibling_collection", return_value=MagicMock()),
+        patch.object(lg_mod, "clone_collection_hierarchy", return_value={"pivot": MagicMock()}),
+        patch.object(lg_mod, "sanitize_mesh_full", return_value={}),
+        patch.object(lg_mod, "reset_shape_keys_to_basis") as m_reset_sk,
+        patch.object(lg_mod, "execute_decimate_qem"),
+        patch.object(lg_mod, "consolidate_micro_materials"),
+        patch.object(lg_mod, "reproject_custom_split_normals"),
     ):
         ok, msg = generate_all_lods(
             ctx,
             cast(Any, props_reset),
             [lod0],
             base_name="DecalAsset",
-            blend_data=MagicMock(),
             impostor_callback=MagicMock(side_effect=OmniMeshError("atlas boom")),
         )
         assert ok is True

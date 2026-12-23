@@ -27,7 +27,7 @@ from core.config_presets import (
     list_config_presets,
     save_config_preset,
 )
-from core.msfs.cst_parser import MSFSCSTParser
+from core.msfs.cst_parser import parse_file, serialize_and_save
 from core.msfs.models import AerodynamicPoint, EnginePoint, ExitPoint
 
 
@@ -204,7 +204,7 @@ def test_cst_parser_with_exits_engines_aerodynamics():
         tf_path = tf.name
 
     try:
-        cfg = MSFSCSTParser.parse_file(tf_path)
+        cfg = parse_file(tf_path)
         assert cfg is not None
         assert len(cfg.exits) == 2
         assert len(cfg.engines) == 2
@@ -226,7 +226,7 @@ def test_cst_parser_with_exits_engines_aerodynamics():
         assert aero_apex.coords_blender_m[1] == pytest.approx(1.5 * 0.3048)
 
         # Verify serialization roundtrip preserves sections
-        backup = MSFSCSTParser.serialize_and_save(cfg, {}, target_path=tf_path)
+        backup = serialize_and_save(cfg, {}, target_path=tf_path)
         with open(tf_path, "r", encoding="utf-8") as f:
             out_text = f.read()
         assert "[EXITS]" in out_text
@@ -343,6 +343,7 @@ def test_add_config_preset_non_destructive(monkeypatch: pytest.MonkeyPatch):
     mock_bpy.data.objects.remove.side_effect = _mock_remove
 
     monkeypatch.setattr("ui.config_preset_ops.bpy", mock_bpy)
+    monkeypatch.setattr("core.preset_spawner.bpy", mock_bpy)
 
     op = OMNIMESH_OT_add_config_preset()
 
@@ -380,7 +381,7 @@ def test_smart_replace_and_autofit_geometry(monkeypatch: pytest.MonkeyPatch):
     and replaces existing objects cleanly without duplicates.
     """
     import numpy as np
-    from core.preset_spawner import ConfigPresetSpawner
+    from core.preset_spawner import spawn_preset_objects
 
     mock_context = MagicMock()
     mock_bpy = MagicMock()
@@ -479,14 +480,14 @@ def test_smart_replace_and_autofit_geometry(monkeypatch: pytest.MonkeyPatch):
     mock_bpy.data.objects.remove.side_effect = _remove_side_effect
 
     preset = get_config_preset("plane_general_aviation")
+    monkeypatch.setattr("core.preset_spawner.bpy", mock_bpy)
+    monkeypatch.setattr("core.hierarchy.bpy", mock_bpy)
 
     # Spawning pass 1
-    added1 = ConfigPresetSpawner.spawn_preset_objects(
+    added1 = spawn_preset_objects(
         context=mock_context,
         asset_name="TestPlane",
         preset_data=preset,
-        blend_data=mock_bpy.data,
-        bpy_module=mock_bpy,
         get_base_meshes_fn=lambda _ctx, _a: base_meshes,
         get_import_collection_fn=_col_fn,
     )
@@ -507,12 +508,10 @@ def test_smart_replace_and_autofit_geometry(monkeypatch: pytest.MonkeyPatch):
     assert pt1.location[2] == pytest.approx(-1.3, abs=0.1)
 
     # Spawning pass 2: Smart replace must replace without duplicates
-    added2 = ConfigPresetSpawner.spawn_preset_objects(
+    added2 = spawn_preset_objects(
         context=mock_context,
         asset_name="TestPlane",
         preset_data=preset,
-        blend_data=mock_bpy.data,
-        bpy_module=mock_bpy,
         get_base_meshes_fn=lambda _ctx, _a: base_meshes,
         get_import_collection_fn=_col_fn,
     )
@@ -524,19 +523,18 @@ def test_smart_replace_and_autofit_geometry(monkeypatch: pytest.MonkeyPatch):
 def test_preset_spawner_raises_on_extrema_and_interaction_errors(monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify ConfigPresetSpawner surfaces extrema and interaction errors via OmniMeshError."""
     from core.exceptions import OmniMeshError
-    from core.preset_spawner import ConfigPresetSpawner
+    from core.preset_spawner import _spawn_interactions, spawn_preset_objects
 
+    monkeypatch.setattr("core.preset_spawner.bpy", MagicMock())
     monkeypatch.setattr(
         "core.vehicle_geometry.extract_world_vertices_numpy",
         lambda _meshes: (_ for _ in ()).throw(RuntimeError("bad mesh")),
     )
     with pytest.raises(OmniMeshError, match="Could not compute geometry extrema"):
-        ConfigPresetSpawner.spawn_preset_objects(
+        spawn_preset_objects(
             context=MagicMock(),
             asset_name="FaultyPlane",
             preset_data={"interactions": []},
-            blend_data=MagicMock(),
-            bpy_module=MagicMock(),
             get_base_meshes_fn=lambda _c, _a: [MagicMock()],
             get_import_collection_fn=lambda _c, _a, _r: MagicMock(),
         )
@@ -546,11 +544,10 @@ def test_preset_spawner_raises_on_extrema_and_interaction_errors(monkeypatch: py
         lambda **_kw: (_ for _ in ()).throw(RuntimeError("vol fail")),
     )
     with pytest.raises(OmniMeshError, match="Failed spawning interaction"):
-        ConfigPresetSpawner._spawn_interactions(
+        _spawn_interactions(
             MagicMock(),
             "FaultyPlane",
             [{"name": "DoorTrigger"}],
-            blend_data=MagicMock(),
         )
 
 
@@ -615,33 +612,30 @@ def test_config_presets_strict_validation_symlink_and_cache_isolation(
 
 
 def test_preset_spawner_empty_blend_data_seaplane_and_di(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Verify DI enforcement, empty MockBlendData lights/cameras truthiness fix, light_type/offset_m, and msfs_class."""
-    from core.exceptions import DependencyInjectionError
-    from core.preset_spawner import ConfigPresetSpawner
-    from tests.conftest import MockBlendData
+    """Verify empty MockBlendData lights/cameras truthiness fix, light_type/offset_m, and msfs_class."""
+    from core import preset_spawner as ps_mod
+    from core.preset_spawner import _spawn_interactions, spawn_preset_objects
+    from tests.conftest import MockBlendData, patch_bpy_data
 
     ConfigPresetManager.load_presets(force_reload=True)
-    with pytest.raises(DependencyInjectionError, match="blend_data"):
-        ConfigPresetSpawner.spawn_preset_objects(MagicMock(), "Sea", {}, blend_data=None)  # type: ignore[arg-type]
 
     # Empty MockBlendData has 0 lights and 0 cameras (truthiness False!) -> must NOT skip spatial, lights, or cameras
     bdata = MockBlendData()
+    patch_bpy_data(monkeypatch, bdata, ps_mod)
     assert len(bdata.lights) == 0 and len(bdata.cameras) == 0
     cols = {r: bdata.collections.new(f"Seaplane_{r}") for r in ("SPATIAL", "LIGHTS", "CAMERAS", "INTERACTIONS")}
-    ctx = MagicMock(scene=bdata.scenes[0], blend_data=bdata)
+    ctx = MagicMock(scene=bdata.scenes[0])
     seaplane = get_config_preset("plane_seaplane")
 
     monkeypatch.setattr("core.preset_spawner.safe_remove_collection_objects", lambda *a, **kw: 0)
     monkeypatch.setattr("core.interaction_volumes.create_interaction_volume", lambda **_kw: None)
-    assert ConfigPresetSpawner._spawn_interactions(ctx, "Seaplane", [{"name": "NoneCheck"}], blend_data=bdata) == 0
+    assert _spawn_interactions(ctx, "Seaplane", [{"name": "NoneCheck"}]) == 0
 
     bdata.lights.new = MagicMock(side_effect=lambda name, type="POINT": MagicMock(name=name, light_kind=type))  # type: ignore[method-assign]
-    added = ConfigPresetSpawner.spawn_preset_objects(
+    added = spawn_preset_objects(
         context=ctx,
         asset_name="Seaplane",
         preset_data=seaplane,
-        blend_data=bdata,
-        bpy_module=MagicMock(),
         get_base_meshes_fn=lambda _c, _a: [],
         get_import_collection_fn=lambda _c, _a, r: cols[r.upper()],
     )

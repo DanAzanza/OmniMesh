@@ -47,6 +47,10 @@
   * **Problem-First Documentation**: Lead project `README.md` and technical overviews with the concrete domain problem, core mechanism, and results before engineering/CI mechanics.
 * **Compatibility & Migration Policy**: Defer backward-compatibility, schema-versioning, and deprecation rules to `PROJECT.md` or `KNOWLEDGE.md`. When compatibility is required, provide explicit migrations or deprecation paths; when explicitly opted out, remove obsolete legacy paths cleanly instead of keeping dead shims.
 * **Pragmatic Design (KISS & YAGNI)**: Favor clarity and clean boundaries over speculative abstractions, premature factories, or deep inheritance.
+* **Anti-Overengineering & Flat Modules**:
+  * Prefer plain module-level functions and native host data structures over stateless `*Manager`/`*Engine` wrapper classes.
+  * Use simple structural equality and hashable tuples instead of cryptographic hashing (`sha256`/JSON serialization) for in-memory equivalence checks.
+  * Do not introduce custom protocols, wrappers, or abstraction layers unless multiple concrete implementations or genuine runtime state require them.
 * **Layer Separation & Decoupled Domain**: Enforce unidirectional boundaries between Presentation/UI, Domain/Business Logic, Data Access/Transport, Contracts/Schemas, and pure Utilities. Keep domain logic isolated from host frameworks, global session state, and UI.
 * **Explicit Dependency Injection**: Pass external services, persistence drivers, and I/O handlers explicitly via constructors, factories, or arguments. Prohibit hidden globals, ad-hoc domain file I/O, and hardcoded singletons.
 * **Immutability, Fail-Fast & Strict Exception Boundaries**: Prefer immutable domain/transfer models. Prohibit synthetic fallbacks or broad exception swallowing; domain code must fail fast with typed exceptions, while catch-all handling and user error reporting belong at CLI/UI/API boundaries.

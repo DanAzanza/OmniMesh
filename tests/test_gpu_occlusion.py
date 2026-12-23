@@ -16,17 +16,20 @@ import core.lod_generator as lg_mod
 import core.lod_setup as lod_setup_mod
 from core.compat import Vector
 from core.gpu_occlusion import (
-    GPUOcclusionRenderer,
     accumulate_rgba_buffer_face_hits,
     build_ortho_look_at_arrays,
     compute_visibility_resolution,
     decode_rgba_buffer_to_face_indices,
     encode_face_ids_to_rgba,
     generate_icosahedron_directions,
+    _build_triangle_arrays,
+    is_available,
+    render_visible_face_counts,
+    render_visible_face_indices,
 )
 from core.metrics import compute_coupled_tolerances
-from core.occlusion import HardenedOcclusionCuller
-from core.slender import SlenderFeatureCuller
+from core.occlusion import cull_interior_faces
+from core.slender import MAX_RELATIVE_CULL_FRACTION
 
 
 class _BMSeq(list):
@@ -113,8 +116,8 @@ def test_gpu_renderer_returns_none_in_background_and_on_runtime_error(monkeypatc
     bm.faces = []
 
     monkeypatch.setattr("core.gpu_occlusion.bpy", SimpleNamespace(app=SimpleNamespace(background=True)))
-    assert GPUOcclusionRenderer.is_available() is False
-    assert GPUOcclusionRenderer.render_visible_face_indices(bm, (0.0, 0.0, 0.0), 1.0, {}) is None
+    assert is_available() is False
+    assert render_visible_face_indices(bm, (0.0, 0.0, 0.0), 1.0, {}) is None
 
     # Active GUI context, but GPUOffScreen raises RuntimeError (handled by HardenedOcclusionCuller fallback)
     f_tri = MagicMock()
@@ -134,7 +137,7 @@ def test_gpu_renderer_returns_none_in_background_and_on_runtime_error(monkeypatc
     monkeypatch.setattr("core.gpu_occlusion.batch_for_shader", MagicMock())
 
     with pytest.raises(RuntimeError, match="No OpenGL context"):
-        GPUOcclusionRenderer.render_visible_face_indices(bm, (0.0, 0.0, 0.0), 1.0, {})
+        render_visible_face_indices(bm, (0.0, 0.0, 0.0), 1.0, {})
 
 
 def test_gpu_renderer_renders_opaque_and_transparent_passes_and_frees(monkeypatch):
@@ -174,7 +177,7 @@ def test_gpu_renderer_renders_opaque_and_transparent_passes_and_frees(monkeypatc
     monkeypatch.setattr("core.gpu_occlusion.gpu", gpu_mock)
     monkeypatch.setattr("core.gpu_occlusion.batch_for_shader", MagicMock(side_effect=[MagicMock(), MagicMock()]))
 
-    visible = GPUOcclusionRenderer.render_visible_face_indices(
+    visible = render_visible_face_indices(
         bm,
         (0.0, 0.0, 0.5),
         1.0,
@@ -205,7 +208,7 @@ def test_gpu_renderer_renders_opaque_and_transparent_passes_and_frees(monkeypatc
     gpu_mock2.state.active_framebuffer_get.return_value = fb_mock2
     monkeypatch.setattr("core.gpu_occlusion.gpu", gpu_mock2)
     monkeypatch.setattr("core.gpu_occlusion.batch_for_shader", MagicMock(return_value=MagicMock()))
-    dyn_res = GPUOcclusionRenderer.render_visible_face_counts(
+    dyn_res = render_visible_face_counts(
         bm,
         (0.0, 0.0, 0.5),
         2.0,
@@ -242,27 +245,22 @@ def test_cull_interior_faces_prefers_gpu_and_skips_bvh_and_falls_back(monkeypatc
     mock_bvh = MagicMock()
     monkeypatch.setattr("core.occlusion.bmesh", mock_bmesh)
     monkeypatch.setattr("core.occlusion.BVHTree", mock_bvh)
-    monkeypatch.setattr(
-        HardenedOcclusionCuller,
-        "_find_connected_islands",
-        staticmethod(lambda _bm: [[f_ext], [f_int]]),
-    )
-    monkeypatch.setattr("core.occlusion.MeshSanitizer.execute_tier0_pure_hygiene", MagicMock())
+    monkeypatch.setattr("core.occlusion._find_connected_islands", lambda _bm: [[f_ext], [f_int]])
+    monkeypatch.setattr("core.occlusion.execute_tier0_pure_hygiene", MagicMock())
 
     # 1. GPU succeeds -> skips BVHTree completely and culls only interior face
     monkeypatch.setattr(
-        GPUOcclusionRenderer,
-        "render_visible_face_counts",
-        classmethod(lambda *a, **kw: (np.array([12, 0], dtype=np.int64), 1024)),
+        "core.occlusion.render_visible_face_counts",
+        lambda *a, **kw: (np.array([12, 0], dtype=np.int64), 1024),
     )
-    res_gpu = HardenedOcclusionCuller.cull_interior_faces(None, bm, evaluate_alpha=False)
+    res_gpu = cull_interior_faces(None, bm, evaluate_alpha=False)
     assert res_gpu == {"culled_faces": 1, "culled_islands": 1, "used_gpu_subpixel": 0}
     mock_bvh.FromBMesh.assert_not_called()
     assert mock_bmesh.ops.delete.call_args.kwargs["geom"] == [f_int]
 
     # 2. GPU returns None -> cleanly falls back to BVH
     mock_bmesh.reset_mock()
-    monkeypatch.setattr(GPUOcclusionRenderer, "render_visible_face_counts", classmethod(lambda *a, **kw: None))
+    monkeypatch.setattr("core.occlusion.render_visible_face_counts", lambda *a, **kw: None)
     bvh_tree_inst = MagicMock()
     bvh_tree_inst.ray_cast.return_value = (Vector((0.0, 0.0, 0.0)), Vector((0.0, 0.0, 1.0)), 0, 0.5)
     mock_bvh.FromBMesh.return_value = bvh_tree_inst
@@ -271,7 +269,7 @@ def test_cull_interior_faces_prefers_gpu_and_skips_bvh_and_falls_back(monkeypatc
     f_int.calc_center_median.return_value = Vector((0.0, 0.0, 0.0))
     f_int.normal = Vector((0.0, 0.0, 1.0))
 
-    res_fallback = HardenedOcclusionCuller.cull_interior_faces(None, bm, evaluate_alpha=False)
+    res_fallback = cull_interior_faces(None, bm, evaluate_alpha=False)
     assert mock_bvh.FromBMesh.called
     assert res_fallback == {"culled_faces": 1, "culled_islands": 1, "used_gpu_subpixel": 0}
 
@@ -282,8 +280,8 @@ def test_cull_interior_faces_prefers_gpu_and_skips_bvh_and_falls_back(monkeypatc
     def _raise_gl(*_a, **_kw):
         raise RuntimeError("No GL context")
 
-    monkeypatch.setattr(GPUOcclusionRenderer, "render_visible_face_counts", classmethod(_raise_gl))
-    res_gl_err = HardenedOcclusionCuller.cull_interior_faces(None, bm, evaluate_alpha=False)
+    monkeypatch.setattr("core.gpu_occlusion.render_visible_face_counts", classmethod(_raise_gl))
+    res_gl_err = cull_interior_faces(None, bm, evaluate_alpha=False)
     assert mock_bvh.FromBMesh.called
     assert res_gl_err == {"culled_faces": 1, "culled_islands": 1, "used_gpu_subpixel": 0}
 
@@ -367,11 +365,11 @@ def test_gpu_island_coverage_culls_subpixel_confetti_and_guards_extinction(monke
 
     mock_bmesh = MagicMock()
     monkeypatch.setattr("core.occlusion.bmesh", mock_bmesh)
-    monkeypatch.setattr(HardenedOcclusionCuller, "_find_connected_islands", staticmethod(lambda _bm: islands))
-    monkeypatch.setattr("core.occlusion.MeshSanitizer.execute_tier0_pure_hygiene", MagicMock())
+    monkeypatch.setattr("core.occlusion._find_connected_islands", lambda _bm: islands)
+    monkeypatch.setattr("core.occlusion.execute_tier0_pure_hygiene", MagicMock())
     monkeypatch.setattr(
-        "core.occlusion.RobustTransparencyEvaluator.is_material_transparent",
-        classmethod(lambda _cls, m: m is obj.material_slots[1].material),
+        "core.occlusion.is_material_transparent",
+        lambda m: m is obj.material_slots[1].material,
     )
 
     seen_deltas: list[float | None] = []
@@ -380,8 +378,8 @@ def test_gpu_island_coverage_culls_subpixel_confetti_and_guards_extinction(monke
         seen_deltas.append(kwargs.get("delta_world"))
         return np.array([20, 0, 2, 8, 0], dtype=np.int64), 128
 
-    monkeypatch.setattr(GPUOcclusionRenderer, "render_visible_face_counts", classmethod(_dynamic_gpu))
-    res = HardenedOcclusionCuller.cull_interior_faces(obj, bm, delta_world=0.02, min_island_pixels=4)
+    monkeypatch.setattr("core.occlusion.render_visible_face_counts", _dynamic_gpu)
+    res = cull_interior_faces(obj, bm, delta_world=0.02, min_island_pixels=4)
     assert math.isclose(float(seen_deltas[0] or 0.0), 2.0, rel_tol=1e-6)
     assert res == {"culled_faces": 2, "culled_islands": 2, "used_gpu_subpixel": 1}
     deleted = mock_bmesh.ops.delete.call_args.kwargs["geom"]
@@ -390,22 +388,20 @@ def test_gpu_island_coverage_culls_subpixel_confetti_and_guards_extinction(monke
     # Full-resolution (1024) must NOT drop thin_wire (2 hits, vis_ratio=1.0)
     mock_bmesh.reset_mock()
     monkeypatch.setattr(
-        GPUOcclusionRenderer,
-        "render_visible_face_counts",
-        classmethod(lambda *_a, **_kw: (np.array([20, 0, 2, 8, 0], dtype=np.int64), 1024)),
+        "core.occlusion.render_visible_face_counts",
+        lambda *_a, **_kw: (np.array([20, 0, 2, 8, 0], dtype=np.int64), 1024),
     )
-    res_hi = HardenedOcclusionCuller.cull_interior_faces(obj, bm, delta_world=0.001, min_island_pixels=4)
+    res_hi = cull_interior_faces(obj, bm, delta_world=0.001, min_island_pixels=4)
     assert res_hi == {"culled_faces": 1, "culled_islands": 1, "used_gpu_subpixel": 0}
     assert mock_bmesh.ops.delete.call_args.kwargs["geom"] == [f_interior]
 
     # Total extinction protection rescues largest island when every island falls below min_island_pixels
     mock_bmesh.reset_mock()
     monkeypatch.setattr(
-        GPUOcclusionRenderer,
-        "render_visible_face_counts",
-        classmethod(lambda *_a, **_kw: (np.array([2, 0, 1, 2, 0], dtype=np.int64), 64)),
+        "core.occlusion.render_visible_face_counts",
+        lambda *_a, **_kw: (np.array([2, 0, 1, 2, 0], dtype=np.int64), 64),
     )
-    res_ext = HardenedOcclusionCuller.cull_interior_faces(obj, bm, delta_world=0.1, min_island_pixels=4)
+    res_ext = cull_interior_faces(obj, bm, delta_world=0.1, min_island_pixels=4)
     assert res_ext == {"culled_faces": 3, "culled_islands": 3, "used_gpu_subpixel": 1}
     assert set(mock_bmesh.ops.delete.call_args.kwargs["geom"]) == {f_wire, f_glass, f_interior}
 
@@ -422,15 +418,15 @@ def test_rigged_or_skinned_guard_skips_culling_but_allows_empty_parent(monkeypat
     mock_bvh = MagicMock()
     monkeypatch.setattr("core.occlusion.bmesh", MagicMock())
     monkeypatch.setattr("core.occlusion.BVHTree", mock_bvh)
-    monkeypatch.setattr(GPUOcclusionRenderer, "render_visible_face_counts", mock_gpu)
-    monkeypatch.setattr(HardenedOcclusionCuller, "_find_connected_islands", staticmethod(lambda _bm: [[f0], [f1]]))
-    monkeypatch.setattr("core.occlusion.MeshSanitizer.execute_tier0_pure_hygiene", MagicMock())
+    monkeypatch.setattr("core.occlusion.render_visible_face_counts", mock_gpu)
+    monkeypatch.setattr("core.occlusion._find_connected_islands", lambda _bm: [[f0], [f1]])
+    monkeypatch.setattr("core.occlusion.execute_tier0_pure_hygiene", MagicMock())
 
     # 1. Object with ARMATURE modifier bypasses culling
     arm_mod_obj = cast(
         Any, SimpleNamespace(name="Hero_Skinned", modifiers=[SimpleNamespace(type="ARMATURE")], parent=None)
     )
-    assert HardenedOcclusionCuller.cull_interior_faces(arm_mod_obj, bm, evaluate_alpha=False) == {
+    assert cull_interior_faces(arm_mod_obj, bm, evaluate_alpha=False) == {
         "culled_faces": 0,
         "culled_islands": 0,
         "used_gpu_subpixel": 0,
@@ -447,7 +443,7 @@ def test_rigged_or_skinned_guard_skips_culling_but_allows_empty_parent(monkeypat
             parent=SimpleNamespace(type="ARMATURE"),
         ),
     )
-    assert HardenedOcclusionCuller.cull_interior_faces(arm_parent_obj, bm, evaluate_alpha=False) == {
+    assert cull_interior_faces(arm_parent_obj, bm, evaluate_alpha=False) == {
         "culled_faces": 0,
         "culled_islands": 0,
         "used_gpu_subpixel": 0,
@@ -468,7 +464,7 @@ def test_rigged_or_skinned_guard_skips_culling_but_allows_empty_parent(monkeypat
         ),
     )
     mock_gpu.return_value = (np.array([20, 0], dtype=np.int64), 1024)
-    res_door = HardenedOcclusionCuller.cull_interior_faces(empty_parent_obj, bm, evaluate_alpha=False)
+    res_door = cull_interior_faces(empty_parent_obj, bm, evaluate_alpha=False)
     assert res_door == {"culled_faces": 1, "culled_islands": 1, "used_gpu_subpixel": 0}
     mock_gpu.assert_called_once()
 
@@ -559,61 +555,61 @@ def test_progressive_gpu_visibility_runs_per_tier_caps_delta_and_skips_redundant
     with (
         patch.object(lg_mod, "bpy", MagicMock()),
         patch.object(lg_mod, "bmesh", fake_bmesh),
+        patch.object(lod_setup_mod, "bpy", MagicMock()),
         patch.object(lod_setup_mod, "Vector", lambda b: Vector((b[0], b[1], b[2]))),
-        patch.object(lg_mod.GPUOcclusionRenderer, "is_available", return_value=True),
+        patch.object(lg_mod, "is_available", return_value=True),
         patch.object(
-            lg_mod.CollectionCloneDAG,
+            lod_setup_mod,
             "wrap_loose_objects_into_root_collection",
             return_value=(MagicMock(), MagicMock()),
         ),
-        patch.object(lg_mod.CollectionCloneDAG, "get_or_create_sibling_collection", return_value=MagicMock()),
-        patch.object(lg_mod.CollectionCloneDAG, "clone_collection_hierarchy", return_value={"pivot": MagicMock()}),
-        patch.object(lg_mod.MeshSanitizer, "sanitize_mesh_full", return_value={}),
+        patch.object(lg_mod, "get_or_create_sibling_collection", return_value=MagicMock()),
+        patch.object(lg_mod, "clone_collection_hierarchy", return_value={"pivot": MagicMock()}),
+        patch.object(lg_mod, "sanitize_mesh_full", return_value={}),
         patch.object(
-            lg_mod.HardenedOcclusionCuller,
+            lg_mod,
             "cull_interior_faces",
             return_value={"culled_faces": 2, "culled_islands": 1, "used_gpu_subpixel": 1},
         ) as m_occ,
-        patch.object(lg_mod.SlenderFeatureCuller, "cull_slender_features") as m_sl,
-        patch.object(lg_mod.MeshDecimator, "execute_decimate_qem"),
-        patch.object(lg_mod.MaterialOptimizer, "consolidate_micro_materials"),
-        patch.object(lg_mod.NormalManager, "reproject_custom_split_normals"),
+        patch.object(lg_mod, "cull_slender_features") as m_sl,
+        patch.object(lg_mod, "execute_decimate_qem"),
+        patch.object(lg_mod, "consolidate_micro_materials"),
+        patch.object(lg_mod, "reproject_custom_split_normals"),
     ):
-        ok, _ = lg_mod.generate_all_lods(ctx, props, [lod0], base_name="Fuselage", blend_data=MagicMock())
+        ok, _ = lg_mod.generate_all_lods(ctx, props, [lod0], base_name="Fuselage")
         assert ok is True
         assert m_occ.call_count == 2
         m_sl.assert_not_called()
         assert props.last_culled_slender_count == 2
-        expected_cap = math.sqrt(3.0) * SlenderFeatureCuller.MAX_RELATIVE_CULL_FRACTION
+        expected_cap = math.sqrt(3.0) * MAX_RELATIVE_CULL_FRACTION
         assert all((c.kwargs["delta_world"] or 0.0) <= expected_cap + 1e-6 for c in m_occ.call_args_list)
 
     # 2. When used_gpu_subpixel == 0 (e.g. clamped 1024px or rigged mesh guard), SlenderFeatureCuller runs
     with (
         patch.object(lg_mod, "bpy", MagicMock()),
         patch.object(lg_mod, "bmesh", fake_bmesh),
+        patch.object(lod_setup_mod, "bpy", MagicMock()),
         patch.object(lod_setup_mod, "Vector", lambda b: Vector((b[0], b[1], b[2]))),
-        patch.object(lg_mod.GPUOcclusionRenderer, "is_available", return_value=True),
+        patch.object(lg_mod, "is_available", return_value=True),
         patch.object(
-            lg_mod.CollectionCloneDAG,
+            lod_setup_mod,
             "wrap_loose_objects_into_root_collection",
             return_value=(MagicMock(), MagicMock()),
         ),
-        patch.object(lg_mod.CollectionCloneDAG, "get_or_create_sibling_collection", return_value=MagicMock()),
-        patch.object(lg_mod.CollectionCloneDAG, "clone_collection_hierarchy", return_value={"pivot": MagicMock()}),
-        patch.object(lg_mod.MeshSanitizer, "sanitize_mesh_full", return_value={}),
+        patch.object(lg_mod, "get_or_create_sibling_collection", return_value=MagicMock()),
+        patch.object(lg_mod, "clone_collection_hierarchy", return_value={"pivot": MagicMock()}),
+        patch.object(lg_mod, "sanitize_mesh_full", return_value={}),
         patch.object(
-            lg_mod.HardenedOcclusionCuller,
+            lg_mod,
             "cull_interior_faces",
             return_value={"culled_faces": 0, "culled_islands": 0, "used_gpu_subpixel": 0},
         ),
-        patch.object(
-            lg_mod.SlenderFeatureCuller, "cull_slender_features", return_value={"culled_islands": 1}
-        ) as m_sl_fallback,
-        patch.object(lg_mod.MeshDecimator, "execute_decimate_qem"),
-        patch.object(lg_mod.MaterialOptimizer, "consolidate_micro_materials"),
-        patch.object(lg_mod.NormalManager, "reproject_custom_split_normals"),
+        patch.object(lg_mod, "cull_slender_features", return_value={"culled_islands": 1}) as m_sl_fallback,
+        patch.object(lg_mod, "execute_decimate_qem"),
+        patch.object(lg_mod, "consolidate_micro_materials"),
+        patch.object(lg_mod, "reproject_custom_split_normals"),
     ):
-        ok_fb, _ = lg_mod.generate_all_lods(ctx, props, [lod0], base_name="Fuselage", blend_data=MagicMock())
+        ok_fb, _ = lg_mod.generate_all_lods(ctx, props, [lod0], base_name="Fuselage")
         assert ok_fb is True
         assert m_sl_fallback.call_count == 2
 
@@ -622,26 +618,27 @@ def test_progressive_gpu_visibility_runs_per_tier_caps_delta_and_skips_redundant
     with (
         patch.object(lg_mod, "bpy", MagicMock()),
         patch.object(lg_mod, "bmesh", fake_bmesh),
+        patch.object(lod_setup_mod, "bpy", MagicMock()),
         patch.object(lod_setup_mod, "Vector", lambda b: Vector((b[0], b[1], b[2]))),
-        patch.object(lg_mod.GPUOcclusionRenderer, "is_available", return_value=True),
+        patch.object(lg_mod, "is_available", return_value=True),
         patch.object(
-            lg_mod.CollectionCloneDAG,
+            lod_setup_mod,
             "wrap_loose_objects_into_root_collection",
             return_value=(MagicMock(), MagicMock()),
         ),
-        patch.object(lg_mod.CollectionCloneDAG, "get_or_create_sibling_collection", return_value=MagicMock()),
-        patch.object(lg_mod.CollectionCloneDAG, "clone_collection_hierarchy", return_value={"pivot": MagicMock()}),
-        patch.object(lg_mod.MeshSanitizer, "sanitize_mesh_full", return_value={}),
+        patch.object(lg_mod, "get_or_create_sibling_collection", return_value=MagicMock()),
+        patch.object(lg_mod, "clone_collection_hierarchy", return_value={"pivot": MagicMock()}),
+        patch.object(lg_mod, "sanitize_mesh_full", return_value={}),
         patch.object(
-            lg_mod.HardenedOcclusionCuller,
+            lg_mod,
             "cull_interior_faces",
             return_value={"culled_faces": 1, "culled_islands": 1, "used_gpu_subpixel": 0},
         ) as m_occ_only,
-        patch.object(lg_mod.MeshDecimator, "execute_decimate_qem"),
-        patch.object(lg_mod.MaterialOptimizer, "consolidate_micro_materials"),
-        patch.object(lg_mod.NormalManager, "reproject_custom_split_normals"),
+        patch.object(lg_mod, "execute_decimate_qem"),
+        patch.object(lg_mod, "consolidate_micro_materials"),
+        patch.object(lg_mod, "reproject_custom_split_normals"),
     ):
-        ok_once, _ = lg_mod.generate_all_lods(ctx, props, [lod0], base_name="Fuselage", blend_data=MagicMock())
+        ok_once, _ = lg_mod.generate_all_lods(ctx, props, [lod0], base_name="Fuselage")
         assert ok_once is True
         m_occ_only.assert_called_once()
         assert m_occ_only.call_args.kwargs["delta_world"] is None
@@ -688,7 +685,7 @@ def test_gpu_occlusion_input_validation_and_offscreen_cleanup_on_failure(monkeyp
             SimpleNamespace(vert=v[3], face=f_quad),
         ),
     ]
-    op_pts, op_col, tr_pts, tr_col = GPUOcclusionRenderer._build_triangle_arrays(bm_tris, {0: False})
+    op_pts, op_col, tr_pts, tr_col = _build_triangle_arrays(bm_tris, {0: False})
     assert len(op_pts) == 6
     assert len(op_col) == 6
     assert tr_pts == []
@@ -703,7 +700,7 @@ def test_gpu_occlusion_input_validation_and_offscreen_cleanup_on_failure(monkeyp
     monkeypatch.setattr("core.gpu_occlusion.Matrix", lambda rows: rows)
     monkeypatch.setattr("core.gpu_occlusion.gpu", gpu_unused)
     monkeypatch.setattr("core.gpu_occlusion.batch_for_shader", MagicMock())
-    assert GPUOcclusionRenderer.render_visible_face_counts(bm_huge, (0.0, 0.0, 0.0), 1.0, {}) is None
+    assert render_visible_face_counts(bm_huge, (0.0, 0.0, 0.0), 1.0, {}) is None
     gpu_unused.types.GPUOffScreen.assert_not_called()
 
     # 4. offscreen.free() & matrix pop() run even when draw() AND depth_test_set("NONE") fail
@@ -719,7 +716,7 @@ def test_gpu_occlusion_input_validation_and_offscreen_cleanup_on_failure(monkeyp
     monkeypatch.setattr("core.gpu_occlusion.gpu", gpu_bad)
     monkeypatch.setattr("core.gpu_occlusion.batch_for_shader", MagicMock(return_value=batch_bad))
     with pytest.raises(RuntimeError, match="reset failed"):
-        GPUOcclusionRenderer.render_visible_face_counts(bm_ok, (0.0, 0.0, 0.0), 1.0, {}, num_views=12, resolution=0)
+        render_visible_face_counts(bm_ok, (0.0, 0.0, 0.0), 1.0, {}, num_views=12, resolution=0)
     offscreen_bad.unbind.assert_called_once()
     offscreen_bad.free.assert_called_once()
     gpu_bad.matrix.pop_projection.assert_called_once()

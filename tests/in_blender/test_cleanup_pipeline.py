@@ -97,7 +97,7 @@ class TestCleanupPipeline(unittest.TestCase):
     def test_sanitize_mesh_full_direct_bmesh(self) -> None:
         """Verify MeshSanitizer.sanitize_mesh_full coordinates all 3 tiers directly on live BMesh."""
         import bmesh
-        from core.sanitizer import MeshSanitizer, SanitizeOptions
+        from core.sanitizer import SanitizeOptions, sanitize_mesh_full
 
         with in_blender_sandbox() as scene:
             if scene is None or bpy is None:
@@ -117,7 +117,7 @@ class TestCleanupPipeline(unittest.TestCase):
                 enable_cull_micro_islands=True,
                 w_crit=0.01,
             )
-            stats = MeshSanitizer.sanitize_mesh_full(bm, options=options)
+            stats = sanitize_mesh_full(bm, options=options)
             bm.to_mesh(mesh)
             bm.free()
 
@@ -128,7 +128,7 @@ class TestCleanupPipeline(unittest.TestCase):
     def test_topology_repair_cull_subpixel_islands(self) -> None:
         """Verify cull_subpixel_islands removes micro-debris while preserving primary geometry."""
         import bmesh
-        from core.topology_repair import TopologyRepairEngine
+        from core.topology_repair import cull_subpixel_islands
 
         with in_blender_sandbox() as scene:
             if scene is None or bpy is None:
@@ -147,7 +147,7 @@ class TestCleanupPipeline(unittest.TestCase):
 
             # Before cull: 6 cube faces + 1 micro face = 7 faces
             self.assertEqual(len(bm.faces), 7)
-            removed = TopologyRepairEngine.cull_subpixel_islands(bm, w_crit=0.05)
+            removed = cull_subpixel_islands(bm, w_crit=0.05)
             self.assertEqual(removed, 1, "Exactly 1 subpixel island face should be culled.")
             self.assertEqual(len(bm.faces), 6, "Only the 6 primary cube faces must remain.")
             bm.free()
@@ -155,7 +155,7 @@ class TestCleanupPipeline(unittest.TestCase):
     def test_topology_repair_fill_small_boundary_holes(self) -> None:
         """Verify fill_small_boundary_holes identifies and caps open polygon rings."""
         import bmesh
-        from core.topology_repair import TopologyRepairEngine
+        from core.topology_repair import fill_small_boundary_holes
 
         with in_blender_sandbox() as scene:
             if scene is None or bpy is None:
@@ -169,7 +169,7 @@ class TestCleanupPipeline(unittest.TestCase):
             bmesh.ops.delete(bm, geom=[face_to_remove], context="FACES_ONLY")
             self.assertEqual(len(bm.faces), 5)
 
-            filled = TopologyRepairEngine.fill_small_boundary_holes(bm, max_edges=6)
+            filled = fill_small_boundary_holes(bm, max_edges=6)
             self.assertEqual(filled, 1, "The 4-edge hole must be detected and filled.")
             # 5 original quads + 2 beauty-triangulated faces capping the 4-edge hole = 7 faces
             self.assertEqual(len(bm.faces), 7, "Mesh should have 5 quads + 2 triangulated hole faces.")
@@ -255,7 +255,7 @@ class TestCleanupPipeline(unittest.TestCase):
     def test_purge_duplicate_faces_preserves_opposite_card(self) -> None:
         """Verify _purge_duplicate_faces removes collinear duplicate while preserving double-sided card."""
         import bmesh
-        from core.sanitizer import MeshSanitizer
+        from core.sanitizer import _purge_duplicate_faces
 
         with in_blender_sandbox() as scene:
             if scene is None or bpy is None:
@@ -269,7 +269,7 @@ class TestCleanupPipeline(unittest.TestCase):
                     [(0, 1, 2, 3), (0, 1, 2, 3), (3, 2, 1, 0)],
                 )
                 bm.from_mesh(mesh)
-                purged = MeshSanitizer._purge_duplicate_faces(bm)
+                purged = _purge_duplicate_faces(bm)
                 self.assertEqual(purged, 1)
                 self.assertEqual(len(bm.faces), 2)
                 normals_z = sorted(round(f.normal.z, 3) for f in bm.faces)
@@ -280,7 +280,7 @@ class TestCleanupPipeline(unittest.TestCase):
     def test_topology_repair_split_non_manifold_edges(self) -> None:
         """Verify split_non_manifold_edges resolves a live 3-face T-junction into manifold edges."""
         import bmesh
-        from core.topology_repair import TopologyRepairEngine
+        from core.topology_repair import split_non_manifold_edges
 
         with in_blender_sandbox() as scene:
             if scene is None or bpy is None:
@@ -295,7 +295,7 @@ class TestCleanupPipeline(unittest.TestCase):
                 bm.faces.new((v_a, v_b, v_c))
                 bm.faces.new((v_a, v_b, v_d))
                 bm.faces.new((v_a, v_b, v_e))
-                splits = TopologyRepairEngine.split_non_manifold_edges(bm)
+                splits = split_non_manifold_edges(bm)
                 self.assertEqual(splits, 1)
                 self.assertFalse(any(len(e.link_faces) > 2 for e in bm.edges))
             finally:

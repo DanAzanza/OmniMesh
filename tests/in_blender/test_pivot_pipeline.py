@@ -11,13 +11,25 @@ import unittest
 
 if TYPE_CHECKING:
     import bpy
-    from core.pivot import PivotPreservationEngine
+    from core.pivot import (
+        clone_pivot_empty,
+        identify_pivots_and_sockets,
+        reparent_sockets_to_pivot,
+        transform_normal_to_pivot_space,
+        transform_vertex_to_pivot_space,
+    )
     from mathutils import Matrix, Vector
     from tests.in_blender.fixtures import in_blender_sandbox
 else:
     try:
         import bpy
-        from core.pivot import PivotPreservationEngine
+        from core.pivot import (
+            clone_pivot_empty,
+            identify_pivots_and_sockets,
+            reparent_sockets_to_pivot,
+            transform_normal_to_pivot_space,
+            transform_vertex_to_pivot_space,
+        )
         from mathutils import Matrix, Vector
         from tests.in_blender.fixtures import in_blender_sandbox
     except ImportError:
@@ -62,7 +74,7 @@ class TestPivotPipeline(unittest.TestCase):
             coll_obj["_is_collider"] = True
             coll.objects.link(coll_obj)
 
-            p_obj, sockets, meshes, armatures = PivotPreservationEngine.identify_pivots_and_sockets(coll)
+            p_obj, sockets, meshes, armatures = identify_pivots_and_sockets(coll)
 
             self.assertEqual(p_obj, pivot, "Root pivot empty must be detected.")
             self.assertEqual(len(sockets), 2, "Both socket empties must be identified.")
@@ -91,16 +103,14 @@ class TestPivotPipeline(unittest.TestCase):
             bpy.context.view_layer.update()
 
             # Clone pivot for LOD1
-            cloned_pivot = PivotPreservationEngine.clone_pivot_empty(
-                pivot, tgt_coll, tier_idx=1, base_name="SM_Hero", blend_data=bpy.context.blend_data
-            )
+            cloned_pivot = clone_pivot_empty(pivot, tgt_coll, tier_idx=1, base_name="SM_Hero")
             self.assertIsNotNone(cloned_pivot)
             assert cloned_pivot is not None
             self.assertIn(cloned_pivot.name, tgt_coll.objects)
             self.assertTrue(cloned_pivot.get("is_pivot", False))
 
             # Reparent socket into target collection
-            cloned_sockets = PivotPreservationEngine.reparent_sockets_to_pivot([socket], cloned_pivot, tgt_coll)
+            cloned_sockets = reparent_sockets_to_pivot([socket], cloned_pivot, tgt_coll)
             self.assertEqual(len(cloned_sockets), 1)
             cs = cloned_sockets[0]
 
@@ -132,14 +142,14 @@ class TestPivotPipeline(unittest.TestCase):
         local_vert = Vector((0.0, 1.0, 0.0))
         # local_vert world pos = (2, 1, 0). Pivot world pos = (1, 0, 0).
         # In pivot space, pos should be (1, 1, 0).
-        pivot_vert = PivotPreservationEngine.transform_vertex_to_pivot_space(local_vert, mesh_obj, pivot_obj)
+        pivot_vert = transform_vertex_to_pivot_space(local_vert, mesh_obj, pivot_obj)
         self.assertAlmostEqual(pivot_vert.x, 1.0, places=4)
         self.assertAlmostEqual(pivot_vert.y, 1.0, places=4)
         self.assertAlmostEqual(pivot_vert.z, 0.0, places=4)
 
         # Normals are purely rotational and should remain unchanged under pure translation
         normal = Vector((0.0, 0.0, 1.0))
-        pivot_norm = PivotPreservationEngine.transform_normal_to_pivot_space(normal, mesh_obj, pivot_obj)
+        pivot_norm = transform_normal_to_pivot_space(normal, mesh_obj, pivot_obj)
         self.assertAlmostEqual(pivot_norm.z, 1.0, places=4)
 
     def test_clone_mesh_object_preserves_world_transform_with_offset_scaled_pivot(self) -> None:
@@ -269,7 +279,6 @@ class TestPivotPipeline(unittest.TestCase):
                 mesh_objs=src_meshes,
                 armature_obj=None,
                 base_name="SM_Plane",
-                blend_data=bpy.data,
             )
             self.assertTrue(ok, msg)
             bpy.context.view_layer.update()
@@ -328,9 +337,7 @@ class TestPivotPipeline(unittest.TestCase):
             scene.collection.objects.link(piv_sock)
             bpy.context.view_layer.update()
 
-            cloned = PivotPreservationEngine.reparent_sockets_to_pivot(
-                [bone_sock, piv_sock], pivot, tgt_coll, context=bpy.context
-            )
+            cloned = reparent_sockets_to_pivot([bone_sock, piv_sock], pivot, tgt_coll, context=bpy.context)
             self.assertEqual(len(cloned), 2)
             c_bone, c_piv = cloned
             self.assertEqual(c_bone.parent, arm_obj)

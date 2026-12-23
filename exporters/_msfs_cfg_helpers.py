@@ -25,9 +25,11 @@ except (ImportError, ValueError):
 
 if TYPE_CHECKING:
     import bpy
-    from bpy.types import BlendData
 else:
-    BlendData = object
+    try:
+        import bpy
+    except ImportError:
+        bpy = None
 
 logger = logging.getLogger(__name__)
 
@@ -90,17 +92,17 @@ def sanitize_tag_value(val: str) -> str:
     return re.sub(r"[#;\r\n]+", "", val)
 
 
-def _blend_filepath(bdata: BlendData | None) -> str:
-    if bdata is None:
+def _blend_filepath() -> str:
+    if bpy is None:
         return ""
     try:
-        fp = bdata.filepath
+        fp = bpy.data.filepath
         return fp if isinstance(fp, str) else ""
     except AttributeError:
         return ""
 
 
-def resolve_cfg_path(props: object, attr: str, fallback_path: str, bdata: BlendData | None = None) -> str | None:
+def resolve_cfg_path(props: object, attr: str, fallback_path: str) -> str | None:
     """Resolves an existing source CFG path from ``props`` (handling ``//``) or falls back."""
     val: object = ""
     if props is not None:
@@ -119,9 +121,7 @@ def resolve_cfg_path(props: object, attr: str, fallback_path: str, bdata: BlendD
 
     prop_path = val.strip() if isinstance(val, str) else ""
     if prop_path.startswith("//"):
-        prop_path = resolve_blender_path(
-            prop_path, blend_filepath=_blend_filepath(bdata), fallback_raw_on_unsaved=False
-        )
+        prop_path = resolve_blender_path(prop_path, blend_filepath=_blend_filepath(), fallback_raw_on_unsaved=False)
     if prop_path and os.path.isfile(prop_path):
         return prop_path
     return fallback_path if fallback_path and os.path.isfile(fallback_path) else None
@@ -270,7 +270,6 @@ def _append_cfg_role_children(
 
 
 def collect_role_objects(
-    bdata: BlendData | None,
     clean_base: str,
     role: str,
     suffix: str,
@@ -278,15 +277,15 @@ def collect_role_objects(
     include_interior: bool = False,
 ) -> list[bpy.types.Object]:
     """Collects objects belonging to a model's ``_Config`` role collections."""
-    if bdata is None or bdata.collections is None:
+    if bpy is None or bpy.data.collections is None:
         return []
     stems = [clean_base, f"{clean_base}_Interior"] if include_interior else [clean_base]
     matched_cols: list[bpy.types.Collection] = []
     for stem in stems:
-        direct_col = cast("bpy.types.Collection | None", bdata.collections.get(f"{stem}_{suffix}"))
+        direct_col = cast("bpy.types.Collection | None", bpy.data.collections.get(f"{stem}_{suffix}"))
         if direct_col is not None and direct_col not in matched_cols:
             matched_cols.append(direct_col)
-        cfg_col = cast("bpy.types.Collection | None", bdata.collections.get(f"{stem}_Config"))
+        cfg_col = cast("bpy.types.Collection | None", bpy.data.collections.get(f"{stem}_Config"))
         _append_cfg_role_children(cfg_col, role, suffix, matched_cols)
     return list(dict.fromkeys(obj for col in matched_cols for obj in col.objects if obj is not None))
 

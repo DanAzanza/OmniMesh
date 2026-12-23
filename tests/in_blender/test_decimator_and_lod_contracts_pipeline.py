@@ -28,12 +28,28 @@ else:
         in_blender_sandbox = None  # type: ignore[assignment]
 
 try:
-    from core.decimator import MeshDecimator, temporary_vertex_group
+    from core.decimator import (
+        temporary_vertex_group,
+        apply_planar_limited_dissolve,
+        execute_decimate_qem,
+        inject_curvature_weights,
+        lock_chunk_boundaries,
+        purge_all_shape_keys,
+        tag_boundaries_and_uv_seams,
+    )
     from core.lod_generator import _count_triangles, generate_all_lods
     from core.lod_setup import cleanup_stale_lod_collections
     from ui.properties import callbacks as cb_mod
 except (ImportError, ValueError):
-    from ...core.decimator import MeshDecimator, temporary_vertex_group
+    from ...core.decimator import (
+        temporary_vertex_group,
+        apply_planar_limited_dissolve,
+        execute_decimate_qem,
+        inject_curvature_weights,
+        lock_chunk_boundaries,
+        purge_all_shape_keys,
+        tag_boundaries_and_uv_seams,
+    )
     from ...core.lod_generator import _count_triangles, generate_all_lods
     from ...core.lod_setup import cleanup_stale_lod_collections
     from ...ui.properties import callbacks as cb_mod
@@ -141,7 +157,7 @@ class TestDecimatorAndLODContractsPipeline(unittest.TestCase):
 
                 bm.edges.ensure_lookup_table()
                 bm.faces.ensure_lookup_table()
-                pinned = MeshDecimator.tag_boundaries_and_uv_seams(
+                pinned = tag_boundaries_and_uv_seams(
                     bm,
                     pin_uv_seams=True,
                     pin_material_borders=True,
@@ -169,9 +185,9 @@ class TestDecimatorAndLODContractsPipeline(unittest.TestCase):
                     for lp in f.loops:
                         lp[uv_lay].uv = (lp.vert.co.x, lp.vert.co.y)
                 initial_faces = len(bm_flat.faces)
-                MeshDecimator.apply_planar_limited_dissolve(bm_flat, 0.0)
+                apply_planar_limited_dissolve(bm_flat, 0.0)
                 self.assertEqual(len(bm_flat.faces), initial_faces)
-                MeshDecimator.apply_planar_limited_dissolve(
+                apply_planar_limited_dissolve(
                     bm_flat,
                     math.radians(15.0),
                     delimit={"MATERIAL"},
@@ -189,8 +205,8 @@ class TestDecimatorAndLODContractsPipeline(unittest.TestCase):
                 assert isinstance(flat_obj.data, bpy.types.Mesh) and isinstance(wavy_obj.data, bpy.types.Mesh)
                 bm_f.from_mesh(flat_obj.data)
                 bm_w.from_mesh(wavy_obj.data)
-                MeshDecimator.inject_curvature_weights(flat_obj, bm_f, set(), group_name="OM_CURV_FLAT")
-                MeshDecimator.inject_curvature_weights(wavy_obj, bm_w, set(), group_name="OM_CURV_WAVY")
+                inject_curvature_weights(flat_obj, bm_f, set(), group_name="OM_CURV_FLAT")
+                inject_curvature_weights(wavy_obj, bm_w, set(), group_name="OM_CURV_WAVY")
                 bm_f.to_mesh(flat_obj.data)
                 bm_w.to_mesh(wavy_obj.data)
                 self.assertIn("OM_CURV_WAVY", wavy_obj.vertex_groups)
@@ -221,7 +237,7 @@ class TestDecimatorAndLODContractsPipeline(unittest.TestCase):
             assert isinstance(orig_obj.data, bpy.types.Mesh) and isinstance(clone_obj.data, bpy.types.Mesh)
             self.assertIs(orig_obj.data, clone_obj.data)
 
-            MeshDecimator.purge_all_shape_keys(clone_obj, bpy.context)
+            purge_all_shape_keys(clone_obj, bpy.context)
             self.assertIsNot(orig_obj.data, clone_obj.data)
             self.assertIsNotNone(orig_obj.data.shape_keys)
             self.assertIsNone(clone_obj.data.shape_keys)
@@ -243,13 +259,13 @@ class TestDecimatorAndLODContractsPipeline(unittest.TestCase):
             sheet = _create_grid_obj("ChunkSheet", scene.collection, x_segments=4, y_segments=4)
             stale_vg = sheet.vertex_groups.new(name="OMNI_CHUNK_LOCK")
             stale_vg.add([0], 1.0, "REPLACE")
-            locked_verts = MeshDecimator.lock_chunk_boundaries(sheet, group_name="OMNI_CHUNK_LOCK")
+            locked_verts = lock_chunk_boundaries(sheet, group_name="OMNI_CHUNK_LOCK")
             self.assertGreater(len(locked_verts), 0)
             self.assertIn("OMNI_CHUNK_LOCK", sheet.vertex_groups)
             # Closed cube clears stale lock group
             closed_cube = _create_cube_obj("ClosedCube", scene.collection, cuts=0)
             closed_cube.vertex_groups.new(name="OMNI_CHUNK_LOCK").add([0], 1.0, "REPLACE")
-            self.assertEqual(MeshDecimator.lock_chunk_boundaries(closed_cube, group_name="OMNI_CHUNK_LOCK"), set())
+            self.assertEqual(lock_chunk_boundaries(closed_cube, group_name="OMNI_CHUNK_LOCK"), set())
 
     def test_decimator_qem_guards_and_stacked_armature(self) -> None:
         """QEM skips ratio=1.0/NaN safely and decimates skinned mesh while preserving ARMATURE modifier."""
@@ -267,13 +283,13 @@ class TestDecimatorAndLODContractsPipeline(unittest.TestCase):
             from core.exceptions import DecimationError
 
             # Guards: no-op for ratio=1.0; fail fast for non-finite NaN
-            MeshDecimator.execute_decimate_qem(mesh_obj, 1.0, context=bpy.context)
+            execute_decimate_qem(mesh_obj, 1.0, context=bpy.context)
             self.assertEqual(_count_triangles(mesh_obj.data), start_tris)
             with self.assertRaises(DecimationError):
-                MeshDecimator.execute_decimate_qem(mesh_obj, float("nan"), context=bpy.context)
+                execute_decimate_qem(mesh_obj, float("nan"), context=bpy.context)
 
             # Real QEM reduction keeps ARMATURE modifier intact
-            MeshDecimator.execute_decimate_qem(mesh_obj, 0.4, context=bpy.context)
+            execute_decimate_qem(mesh_obj, 0.4, context=bpy.context)
             self.assertLess(_count_triangles(mesh_obj.data), start_tris)
             self.assertTrue(any(m.type == "ARMATURE" for m in mesh_obj.modifiers))
 
@@ -314,7 +330,7 @@ class TestDecimatorAndLODContractsPipeline(unittest.TestCase):
                 tier.target_tris_pct = tris_pct
                 tier.screen_size_pct = scr_pct
             props.export_base_name = asset
-            ok, msg = generate_all_lods(bpy.context, props, [body], base_name=asset, blend_data=bpy.data)
+            ok, msg = generate_all_lods(bpy.context, props, [body], base_name=asset)
             self.assertTrue(ok, msg)
             self.assertEqual(_count_triangles(body.data), lod0_tris_before)
             self.assertGreater(props.lods[0].actual_triangles, props.lods[1].actual_triangles)
@@ -324,7 +340,7 @@ class TestDecimatorAndLODContractsPipeline(unittest.TestCase):
             _ensure_coll(scene, f"{asset}_LOD3")
             imp_coll = _ensure_coll(scene, f"{asset}_LOD_Impostor")
             flagged_imp = _ensure_coll(scene, f"{asset}_LOD4")
-            removed_cols = cleanup_stale_lod_collections(asset, keep_tier_count=3, skip_tier_idx=4, blend_data=bpy.data)
+            removed_cols = cleanup_stale_lod_collections(asset, keep_tier_count=3, skip_tier_idx=4)
             self.assertEqual(removed_cols, 1)
             self.assertIsNone(bpy.data.collections.get(f"{asset}_LOD3"))
             self.assertIsNotNone(bpy.data.collections.get(imp_coll.name))

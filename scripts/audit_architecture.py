@@ -6,8 +6,7 @@ Validates AGENTS.md, PROJECT.md, and BLENDER_KNOWLEDGE.md architectural invarian
 3. Zero silent bare except/pass, log-only exception swallowing, or broad except Exception in core/ and exporters/.
 4. Zero untyped Any annotations in core/ and exporters/ function signatures (except JSON dict[str, Any] values).
 5. Zero unallowed cast(Any, ...) escape hatches in core/ and exporters/ (strict allowlist required).
-6. Monotonic ratchet baseline on direct and indirect bpy.data access in core/ and exporters/.
-7. Clean code hygiene (no commented-out dead code blocks, file size <= 750 lines).
+6. Clean code hygiene (no commented-out dead code blocks, file size <= 750 lines).
 """
 
 from __future__ import annotations
@@ -26,7 +25,6 @@ if str(REPO_ROOT) not in sys.path:
 
 from scripts.audit_allowlists import ALLOWED_CAST_ANY, LOG_ONLY_EXCEPT_ALLOWLIST  # noqa: E402
 
-BPY_DATA_RATCHET_BASELINE = 0
 HASATTR_RATCHET_BASELINE = 0
 GETATTR_RATCHET_BASELINE = 4
 UI_HASATTR_RATCHET_BASELINE = 57
@@ -39,11 +37,9 @@ _PYRIGHT_DIRECTIVE_RE = re.compile(r"#\s*pyright\s*:")
 _TYPE_IGNORE_RE = re.compile(r"#\s*type\s*:\s*ignore\b")
 _ALLOWED_LOG_ONLY_PREFIXES = ("teardown:", "optional-parse:")
 _COMMENT_CODE_PREFIXES = ("# def ", "# class ", "# if ", "# for ", "# while ", "# return ", "# import ", "# from ")
-_BLEND_DATA_VAR_NAMES = ("blend_data", "bdata", "effective_bdata", "effective_blend_data")
 _EXCLUDED_PATH_PARTS = ("venv", ".venv", "build", "dist", "scratch")
 _VIOLATION_KEYS: tuple[str, ...] = (
     "context_leak_in_core_exporters",
-    "context_blend_data_leak_in_core",
     "layer_violation_ui_in_core_exporters",
     "deprecated_blender_apis",
     "bare_except_pass",
@@ -52,7 +48,6 @@ _VIOLATION_KEYS: tuple[str, ...] = (
     "unallowed_cast_any_in_core_exporters",
     "pyright_suppression_in_core_exporters",
     "type_ignore_ratchet_in_core_exporters",
-    "bpy_data_ratchet_in_core_exporters",
     "hasattr_ratchet_in_core_exporters",
     "getattr_ratchet_in_core_exporters",
     "hasattr_ratchet_in_ui",
@@ -60,8 +55,6 @@ _VIOLATION_KEYS: tuple[str, ...] = (
     "log_only_except_ratchet_in_core_exporters",
     "unallowed_log_only_except_in_core_exporters",
     "except_pass_ratchet_in_core_exporters",
-    "hasattr_blend_data_leak_in_core_exporters",
-    "optional_blend_data_in_core",
     "legacy_lod_tool_operator_idname",
     "commented_out_code_blocks",
     "file_length_over_750",
@@ -71,7 +64,6 @@ _WARNING_CATEGORIES: frozenset[str] = frozenset({"commented_out_code_blocks", "f
 
 @dataclass
 class _ScanCounters:
-    bpy_data: int = 0
     hasattr_core: int = 0
     getattr_core: int = 0
     ui_hasattr: int = 0
@@ -112,32 +104,6 @@ def _has_non_dict_any(annotation: ast.AST | None) -> bool:
                 return _has_non_dict_any(key_ann) or (False if _is_simple_any(val_ann) else _has_non_dict_any(val_ann))
             return False
     return any(_has_non_dict_any(child) for child in ast.iter_child_nodes(annotation))
-
-
-def _is_bpy_data_getattr(node: ast.Call, names: set[str]) -> bool:
-    if not (isinstance(node.func, ast.Name) and node.func.id == "getattr" and len(node.args) >= 2):
-        return False
-    if not (isinstance(node.args[1], ast.Constant) and node.args[1].value == "data"):
-        return False
-    first_arg = node.args[0]
-    if isinstance(first_arg, ast.Name) and first_arg.id in names:
-        return True
-    if isinstance(first_arg, ast.IfExp):
-        target_names = {n.id for n in ast.walk(first_arg) if isinstance(n, ast.Name)}
-        return any(n in target_names for n in names | {"_bpy_in"})
-    return False
-
-
-def _is_bpy_data_access(node: ast.AST, bpy_names: set[str] | None = None) -> bool:
-    """Detects direct or indirect access to Blender global datablock pool (bpy.data)."""
-    names = bpy_names or {"bpy", "_bpy"}
-    if isinstance(node, ast.Attribute) and node.attr == "data":
-        return isinstance(node.value, ast.Name) and node.value.id in names
-    if isinstance(node, ast.Call):
-        return _is_bpy_data_getattr(node, names)
-    if isinstance(node, ast.ImportFrom) and node.module in ("bpy", "_bpy"):
-        return any(alias.name == "data" for alias in node.names)
-    return False
 
 
 def _is_log_call_stmt(stmt: ast.stmt) -> bool:
@@ -360,7 +326,6 @@ def _check_ui_node(
 def _check_core_call_and_attr_node(
     node: ast.AST,
     rel_path: str,
-    is_core: bool,
     bpy_names: set[str],
     counters: _ScanCounters,
     violations: dict[str, list[tuple[object, ...]]],
@@ -368,15 +333,6 @@ def _check_core_call_and_attr_node(
     if isinstance(node, ast.Attribute):
         if isinstance(node.value, ast.Name) and node.value.id in bpy_names and node.attr == "context":
             violations["context_leak_in_core_exporters"].append((rel_path, node.lineno, f"{node.value.id}.context"))
-        if is_core and node.attr == "blend_data":
-            val = node.value
-            is_ctx = (isinstance(val, ast.Name) and val.id in ("context", "ctx", "context_or_scene")) or (
-                isinstance(val, ast.Attribute) and val.attr in ("context", "ctx")
-            )
-            if is_ctx:
-                violations["context_blend_data_leak_in_core"].append(
-                    (rel_path, node.lineno, f"{ast.unparse(val)}.blend_data")
-                )
         return
 
     if not isinstance(node, ast.Call):
@@ -384,19 +340,10 @@ def _check_core_call_and_attr_node(
     func = node.func
     if isinstance(func, ast.Name) and func.id == "hasattr":
         counters.hasattr_core += 1
-        if len(node.args) >= 2 and isinstance(node.args[0], ast.Name) and node.args[0].id in _BLEND_DATA_VAR_NAMES:
-            violations["hasattr_blend_data_leak_in_core_exporters"].append((rel_path, node.lineno, ast.unparse(node)))
-        if len(node.args) >= 2 and isinstance(node.args[1], ast.Constant) and node.args[1].value == "blend_data":
-            violations["hasattr_blend_data_leak_in_core_exporters"].append((rel_path, node.lineno, ast.unparse(node)))
     elif isinstance(func, ast.Name) and func.id == "getattr":
         counters.getattr_core += 1
-        if len(node.args) >= 2 and isinstance(node.args[1], ast.Constant):
-            if node.args[1].value == "context":
-                violations["context_leak_in_core_exporters"].append((rel_path, node.lineno, 'getattr(..., "context")'))
-            elif is_core and node.args[1].value == "blend_data":
-                violations["context_blend_data_leak_in_core"].append(
-                    (rel_path, node.lineno, 'getattr(..., "blend_data")')
-                )
+        if len(node.args) >= 2 and isinstance(node.args[1], ast.Constant) and node.args[1].value == "context":
+            violations["context_leak_in_core_exporters"].append((rel_path, node.lineno, 'getattr(..., "context")'))
 
     is_cast = (isinstance(func, ast.Name) and func.id == "cast") or (
         isinstance(func, ast.Attribute) and func.attr == "cast"
@@ -456,25 +403,7 @@ def _check_core_import_and_except_node(
             violations["bare_except_pass"].append((rel_path, node.lineno, f"{broad_matches[0]} ({kind})"))
 
 
-def _check_optional_blend_data_arg(
-    rel_path: str,
-    func_name: str,
-    lineno: int,
-    arg: ast.arg,
-    has_default: bool,
-    label: str,
-    violations: dict[str, list[tuple[object, ...]]],
-) -> None:
-    if arg.arg != "blend_data":
-        return
-    ann_str = ast.unparse(arg.annotation) if arg.annotation else ""
-    if has_default or "None" in ann_str or "Optional" in ann_str:
-        violations["optional_blend_data_in_core"].append((rel_path, lineno, f"{func_name}({label}: {ann_str})"))
-
-
-def _check_core_def_and_ann_node(
-    node: ast.AST, rel_path: str, is_core: bool, violations: dict[str, list[tuple[object, ...]]]
-) -> None:
+def _check_core_def_and_ann_node(node: ast.AST, rel_path: str, violations: dict[str, list[tuple[object, ...]]]) -> None:
     if isinstance(node, ast.AnnAssign):
         if node.annotation is not None and _has_non_dict_any(node.annotation):
             violations["any_in_core_exporter_signatures"].append(
@@ -499,18 +428,6 @@ def _check_core_def_and_ann_node(
     if node.returns is not None and _has_non_dict_any(node.returns):
         violations["any_in_core_exporter_signatures"].append(
             (rel_path, node.lineno, f"{node.name}() -> {ast.unparse(node.returns)}")
-        )
-    if not is_core:
-        return
-    pos_defaults_offset = len(node.args.args) - len(node.args.defaults)
-    for idx_arg, arg in enumerate(node.args.args):
-        _check_optional_blend_data_arg(
-            rel_path, node.name, node.lineno, arg, idx_arg >= pos_defaults_offset, "blend_data", violations
-        )
-    for idx_kw, kw_arg in enumerate(node.args.kwonlyargs):
-        has_default = idx_kw < len(node.args.kw_defaults) and node.args.kw_defaults[idx_kw] is not None
-        _check_optional_blend_data_arg(
-            rel_path, node.name, node.lineno, kw_arg, has_default, "*, blend_data", violations
         )
 
 
@@ -543,7 +460,6 @@ def _validate_cast_any_allowlist(
 
 def _apply_ratchet_checks(counters: _ScanCounters, violations: dict[str, list[tuple[object, ...]]]) -> None:
     ratchet_checks = (
-        (counters.bpy_data, BPY_DATA_RATCHET_BASELINE, "bpy_data_ratchet_in_core_exporters", "bpy.data references"),
         (counters.hasattr_core, HASATTR_RATCHET_BASELINE, "hasattr_ratchet_in_core_exporters", "hasattr references"),
         (counters.getattr_core, GETATTR_RATCHET_BASELINE, "getattr_ratchet_in_core_exporters", "getattr references"),
         (counters.ui_hasattr, UI_HASATTR_RATCHET_BASELINE, "hasattr_ratchet_in_ui", "UI hasattr references"),
@@ -607,11 +523,9 @@ def _scan_file(
             continue
         if not is_core_or_exporter:
             continue
-        if _is_bpy_data_access(node, bpy_names):
-            counters.bpy_data += 1
-        _check_core_call_and_attr_node(node, rel_path, is_core, bpy_names, counters, violations)
+        _check_core_call_and_attr_node(node, rel_path, bpy_names, counters, violations)
         _check_core_import_and_except_node(node, rel_path, parent_map, counters, violations)
-        _check_core_def_and_ann_node(node, rel_path, is_core, violations)
+        _check_core_def_and_ann_node(node, rel_path, violations)
 
 
 def scan_repository(repo_root: Path | None = None) -> dict[str, list[tuple[object, ...]]]:

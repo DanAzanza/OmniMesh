@@ -241,7 +241,7 @@ def test_import_and_export_msfs_spatial_roundtrip(monkeypatch: Any, tmp_path: Pa
     assert imp_op.filepath == str(cfg_file)
 
     # Parser exception path
-    monkeypatch.setattr(vsp.MSFSCSTParser, "parse_file", lambda _p: (_ for _ in ()).throw(ValueError("bad cfg")))
+    monkeypatch.setattr(vsp, "parse_file", lambda _p: (_ for _ in ()).throw(ValueError("bad cfg")))
     assert imp_op.execute(ctx) == {"CANCELLED"}
 
     # Success import + idempotent re-import across all SpatialPoint categories
@@ -305,7 +305,7 @@ def test_import_and_export_msfs_spatial_roundtrip(monkeypatch: Any, tmp_path: Pa
             ),
         ],
     )
-    monkeypatch.setattr(vsp.MSFSCSTParser, "parse_file", lambda _p: parsed)
+    monkeypatch.setattr(vsp, "parse_file", lambda _p: parsed)
 
     sp_col = _FakeCollection("Aircraft_Spatial")
     fake_bpy.data.collections.append(sp_col)
@@ -327,7 +327,7 @@ def test_import_and_export_msfs_spatial_roundtrip(monkeypatch: Any, tmp_path: Pa
     saved_payloads: list[tuple[Any, str]] = []
     backup_file = tmp_path / "flight_model.cfg.bak"
     monkeypatch.setattr(
-        vsp.MSFSCSTParser,
+        vsp,
         "serialize_and_save",
         lambda _cfg, coords, target_path: saved_payloads.append((coords, target_path)) or str(backup_file),
     )

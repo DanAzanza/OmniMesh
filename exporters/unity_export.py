@@ -8,7 +8,7 @@ from collections.abc import Sequence
 import logging
 import os
 import re
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 try:
     from ..core.exceptions import ExportPipelineError, OmniMeshError
@@ -31,13 +31,11 @@ from .engine_export import AssetExportPayload, AssetMeshResolver, is_impostor_ob
 
 if TYPE_CHECKING:
     import bpy
-    from bpy.types import BlendData
 else:
     try:
         import bpy
     except ImportError:
         bpy = None
-    BlendData = object
 
 logger = logging.getLogger(__name__)
 
@@ -251,7 +249,6 @@ class UnityExporter(EngineExporterBase):
     def _execute_export_transaction(
         cls,
         context: bpy.types.Context,
-        bdata: BlendData | None,
         clean_name: str,
         resolved_dir: str,
         payload: AssetExportPayload,
@@ -262,7 +259,7 @@ class UnityExporter(EngineExporterBase):
         armature_obj = payload.armature_obj
         all_export_items = export_objects + collider_objects + ([armature_obj] if armature_obj is not None else [])
         fbx_path = os.path.join(resolved_dir, f"{clean_name}.fbx")
-        bdata_objs = bdata.objects if bdata is not None else None
+        bdata_objs = bpy.data.objects if bpy is not None else None
         existing_names = _collect_existing_names(bdata_objs)
 
         orig_collider_names: dict[bpy.types.Object, str] = {}
@@ -312,9 +309,7 @@ class UnityExporter(EngineExporterBase):
         if is_non_meter_scene(unit_scale):
             logger.info("Unity export: unit_scale=%.6f; applying apply_unit_scale=True with FBX_SCALE_ALL.", unit_scale)
 
-        bdata_in = kwargs.get("blend_data")
-        bdata = cast("BlendData | None", bdata_in) if bdata_in is not None else context.blend_data
-        payload = AssetMeshResolver.resolve_payload(context, clean_name, blend_data=bdata)
+        payload = AssetMeshResolver.resolve_payload(context, clean_name)
         export_objects = _gather_export_objects(payload) if payload.lod_tiers else []
         if not export_objects:
             return False, f"No generated LOD objects found for '{asset_name}'"
@@ -322,7 +317,7 @@ class UnityExporter(EngineExporterBase):
         visibility_warnings: list[str] = []
         try:
             fbx_path = cls._execute_export_transaction(
-                context, bdata, clean_name, resolved_dir, payload, export_objects, visibility_warnings
+                context, clean_name, resolved_dir, payload, export_objects, visibility_warnings
             )
             return True, f"Unity FBX package exported to: {fbx_path}"
         except ExportPipelineError as exc:

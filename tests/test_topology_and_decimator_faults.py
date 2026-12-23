@@ -7,15 +7,18 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from core.decimator import MeshDecimator
+from core.decimator import apply_planar_limited_dissolve, execute_decimate_qem, tag_boundaries_and_uv_seams
 from core.exceptions import DecimationError, TopologyError
 from core.lod_generator import generate_all_lods
 from core.topology_repair import (
-    TopologyRepairEngine,
     TopologyRepairOptions,
     _remap_fan_to_new_vertex,
+    cull_subpixel_islands,
+    execute_tier1_topological_repair,
+    fill_small_boundary_holes,
+    split_bowtie_vertices,
+    split_non_manifold_edges,
 )
-from tests.conftest import MockBlendData
 
 
 class _MockSeq(list[Any]):
@@ -86,9 +89,9 @@ class _MockBMesh:
 
 def test_topology_lookup_table_init_failures_raise() -> None:
     for attr_name, fn, expected_match in (
-        ("edges", TopologyRepairEngine.split_non_manifold_edges, "split_non_manifold_edges"),
-        ("edges", TopologyRepairEngine.fill_small_boundary_holes, "fill_small_boundary_holes"),
-        ("faces", lambda bm: TopologyRepairEngine.cull_subpixel_islands(bm, w_crit=0.05), "cull_subpixel_islands"),
+        ("edges", split_non_manifold_edges, "split_non_manifold_edges"),
+        ("edges", fill_small_boundary_holes, "fill_small_boundary_holes"),
+        ("faces", lambda bm: cull_subpixel_islands(bm, w_crit=0.05), "cull_subpixel_islands"),
     ):
         bm = _MockBMesh()
         seq = getattr(bm, attr_name)
@@ -106,7 +109,7 @@ def test_topology_operation_failures_raise() -> None:
     m_bm.ops.holes_fill.side_effect = RuntimeError("holes_fill internal error")
     with patch("core.topology_repair.bmesh", m_bm):
         with pytest.raises(TopologyError, match="Failed filling small boundary holes"):
-            TopologyRepairEngine.fill_small_boundary_holes(bm_h, max_edges=4)  # type: ignore[arg-type]
+            fill_small_boundary_holes(bm_h, max_edges=4)  # type: ignore[arg-type]
 
     # cull delete failure
     bm_c = _MockBMesh()
@@ -117,7 +120,7 @@ def test_topology_operation_failures_raise() -> None:
     m_del.ops.delete.side_effect = RuntimeError("Delete failed")
     with patch("core.topology_repair.bmesh", m_del):
         with pytest.raises(TopologyError, match="Failed deleting culled island faces"):
-            TopologyRepairEngine.cull_subpixel_islands(bm_c, w_crit=0.05)  # type: ignore[arg-type]
+            cull_subpixel_islands(bm_c, w_crit=0.05)  # type: ignore[arg-type]
 
     # triangulate failure
     bm_t = _MockBMesh()
@@ -126,7 +129,7 @@ def test_topology_operation_failures_raise() -> None:
     m_tri.ops.triangulate.side_effect = RuntimeError("Triangulation error")
     with patch("core.topology_repair.bmesh", m_tri):
         with pytest.raises(TopologyError, match="Failed triangulating N-gons"):
-            TopologyRepairEngine.execute_tier1_topological_repair(
+            execute_tier1_topological_repair(
                 bm_t,  # type: ignore[arg-type]
                 options=TopologyRepairOptions(enable_triangulate_ngons=True),
             )
@@ -159,7 +162,7 @@ def test_remap_fan_rollback_and_catastrophic_error_and_corrupt_deform() -> None:
     _MockFace([v_bad, _MockVert(), _MockVert()], [_MockEdge(v_bad, _MockVert()), _MockEdge(v_bad, _MockVert())])
     _MockFace([v_bad, _MockVert(), _MockVert()], [_MockEdge(v_bad, _MockVert()), _MockEdge(v_bad, _MockVert())])
     with pytest.raises(TopologyError, match="Failed reading deform weights"):
-        TopologyRepairEngine.split_bowtie_vertices(bm_err)  # type: ignore[arg-type]
+        split_bowtie_vertices(bm_err)  # type: ignore[arg-type]
 
 
 def test_decimator_and_lod_generator_fault_injection(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -167,7 +170,7 @@ def test_decimator_and_lod_generator_fault_injection(monkeypatch: pytest.MonkeyP
     bm_bad = MagicMock()
     bm_bad.verts.ensure_lookup_table.side_effect = RuntimeError("Corrupted BMesh state")
     with pytest.raises(DecimationError, match="Corrupted BMesh state"):
-        MeshDecimator.tag_boundaries_and_uv_seams(bm_bad)
+        tag_boundaries_and_uv_seams(bm_bad)
 
     # dissolve_limit failure raises DecimationError
     mock_bmesh = MagicMock()
@@ -177,7 +180,7 @@ def test_decimator_and_lod_generator_fault_injection(monkeypatch: pytest.MonkeyP
     bm_dis.faces.__len__.return_value = 4
     bm_dis.edges.__len__.return_value = 6
     with pytest.raises(DecimationError, match="BMesh internal dissolve fault"):
-        MeshDecimator.apply_planar_limited_dissolve(bm_dis, 0.5)
+        apply_planar_limited_dissolve(bm_dis, 0.5)
 
     # modifier_apply failure raises DecimationError and removes broken modifier
     mock_bpy = MagicMock()
@@ -190,13 +193,13 @@ def test_decimator_and_lod_generator_fault_injection(monkeypatch: pytest.MonkeyP
     mock_obj.modifiers.new.return_value = mock_mod
     mock_obj.modifiers.__contains__.return_value = True
     with pytest.raises(DecimationError, match="SM_Hero"):
-        MeshDecimator.execute_decimate_qem(mock_obj, 0.5)
+        execute_decimate_qem(mock_obj, 0.5)
     mock_obj.modifiers.remove.assert_called_with(mock_mod)
 
     # generate_all_lods exception rollback restores armature pose_position
     monkeypatch.setattr("core.lod_generator.bpy", MagicMock())
     monkeypatch.setattr(
-        "core.lod_generator.CollectionCloneDAG.wrap_loose_objects_into_root_collection",
+        "core.lod_setup.wrap_loose_objects_into_root_collection",
         MagicMock(side_effect=RuntimeError("Simulated DAG failure")),
     )
     arm = MagicMock(type="ARMATURE")
@@ -208,7 +211,6 @@ def test_decimator_and_lod_generator_fault_injection(monkeypatch: pytest.MonkeyP
         props=MagicMock(lods=[MagicMock(screen_size_pct=50.0)]),
         mesh_objs=[broken_obj],
         armature_obj=arm,
-        blend_data=MockBlendData(),
     )
     assert ok is False and "simulated dag failure" in msg.lower()
     assert arm.data.pose_position == "POSE"

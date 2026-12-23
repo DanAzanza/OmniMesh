@@ -15,13 +15,11 @@ logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     import bpy
-    from bpy.types import BlendData
 else:
     try:
         import bpy
     except ImportError:
         bpy = None
-    BlendData = object
 
 from .compat import (
     count_mesh_triangles as _compat_count_mesh_triangles,
@@ -30,7 +28,7 @@ from .compat import (
     remove_datablock_safe,
     run_cleanup_step,
 )
-from .exceptions import DependencyInjectionError, ImportPipelineError
+from .exceptions import ImportPipelineError
 from .hierarchy import get_or_create_engine_import_collection
 from .msfs.project_scanner import MSFSProjectManifest
 
@@ -68,10 +66,6 @@ class GLTFSettingsProtocol(Protocol):
 
 class _HasConstraintTarget(Protocol):
     target: bpy.types.Object | None
-
-
-class _HasActiveLayerCollection(Protocol):
-    active_layer_collection: bpy.types.LayerCollection | None
 
 
 def find_layer_collection(
@@ -144,7 +138,6 @@ def _route_imported_object(
     target_collection: bpy.types.Collection | None,
     effective_asset: str,
     is_interior: bool,
-    blend_data: BlendData,
     cleanup_warnings: list[str],
 ) -> None:
     """Routes a newly imported object to INTERACTIONS, COLLIDERS, or target_collection and unlinks extras."""
@@ -153,9 +146,7 @@ def _route_imported_object(
 
     if mesh_role == "INTERACTION_VOLUME":
         ensure_unique_mesh_data(obj)
-        keep_col = get_or_create_engine_import_collection(
-            context, effective_asset, "INTERACTIONS", blend_data=blend_data
-        )
+        keep_col = get_or_create_engine_import_collection(context, effective_asset, "INTERACTIONS")
         _link_if_missing(keep_col, obj)
         obj.display_type = "WIRE"
         obj.show_wire = True
@@ -163,7 +154,7 @@ def _route_imported_object(
         obj["_is_trigger"] = True
     elif mesh_role == "PHYSICS_COLLIDER":
         ensure_unique_mesh_data(obj)
-        keep_col = get_or_create_engine_import_collection(context, effective_asset, "COLLIDERS", blend_data=blend_data)
+        keep_col = get_or_create_engine_import_collection(context, effective_asset, "COLLIDERS")
         _link_if_missing(keep_col, obj)
         obj.display_type = "WIRE"
         obj.show_wire = True
@@ -201,16 +192,15 @@ def _cleanup_empty_import_collections(
 
 
 def _rollback_failed_gltf_import(
-    blend_data: BlendData,
     existing_objects: set[bpy.types.Object],
     existing_collections: set[bpy.types.Collection],
 ) -> None:
     """Removes partially created objects and empty collections if glTF import raises midway."""
-    bdata_objs = blend_data.objects
+    bdata_objs = bpy.data.objects
     if bdata_objs is not None:
         for obj in [o for o in list(bdata_objs) if o not in existing_objects]:
             remove_datablock_safe(bdata_objs, obj, do_unlink=True, label=f"rollback glTF object {obj.name}")
-    _cleanup_empty_import_collections(blend_data.collections, existing_collections, None, [])
+    _cleanup_empty_import_collections(bpy.data.collections, existing_collections, None, [])
 
 
 def _collect_object_redundant_armatures(
@@ -305,148 +295,120 @@ def _retarget_object_to_master(
     return retargeted
 
 
-class GLTFAssemblyEngine:
-    """Handles isolated importation of glTF LODs and post-import pipeline optimizations."""
+def import_gltf_into_collection(
+    context: bpy.types.Context | None,
+    gltf_path: Path | str,
+    target_collection: bpy.types.Collection | None,
+    asset_name: str = "",
+    is_interior: bool = False,
+) -> list[bpy.types.Object]:
+    """Imports a glTF file into target_collection while isolating created objects and triggers."""
+    if "\x00" in str(gltf_path):
+        raise ImportPipelineError("Invalid glTF path containing null byte.")
+    if not bpy or not context:
+        return []
 
-    @classmethod
-    def import_gltf_into_collection(
-        cls,
-        context: bpy.types.Context | None,
-        gltf_path: Path | str,
-        target_collection: bpy.types.Collection | None,
-        asset_name: str = "",
-        is_interior: bool = False,
-        *,
-        blend_data: BlendData,
-    ) -> list[bpy.types.Object]:
-        """Imports a glTF file into target_collection while isolating created objects and triggers."""
-        if blend_data is None:
-            raise DependencyInjectionError("import_gltf_into_collection requires explicit blend_data injection.")
-        if "\x00" in str(gltf_path):
-            raise ImportPipelineError("Invalid glTF path containing null byte.")
-        if not bpy or not context:
-            return []
+    path = Path(gltf_path).resolve()
+    if not path.is_file():
+        logger.warning("glTF file not found: %s", path)
+        return []
 
-        path = Path(gltf_path).resolve()
-        if not path.is_file():
-            logger.warning("glTF file not found: %s", path)
-            return []
+    vl = context.view_layer
+    target_lc = find_layer_collection(vl.layer_collection, target_collection)
+    prev_active_lc = vl.active_layer_collection
+    if target_lc is not None:
+        vl.active_layer_collection = target_lc
 
-        vl = context.view_layer
-        target_lc = find_layer_collection(vl.layer_collection, target_collection)
-        prev_active_lc = vl.active_layer_collection
-        if target_lc is not None:
-            vl.active_layer_collection = target_lc
+    existing_objects = set(bpy.data.objects) if bpy.data.objects is not None else set()
+    existing_collections = set(bpy.data.collections) if bpy.data.collections is not None else set()
+    cleanup_warnings: list[str] = []
 
-        existing_objects = set(blend_data.objects) if blend_data.objects is not None else set()
-        existing_collections = set(blend_data.collections) if blend_data.collections is not None else set()
-        cleanup_warnings: list[str] = []
-
-        try:
-            bpy.ops.import_scene.gltf(filepath=str(path))
-        except (RuntimeError, ValueError, AttributeError) as exc:
-            _rollback_failed_gltf_import(blend_data, existing_objects, existing_collections)
-            raise ImportPipelineError(f"Failed importing glTF '{path}': {exc}") from exc
-        finally:
-            if prev_active_lc is not None:
-                vl_proto = cast(_HasActiveLayerCollection, vl)
-                run_cleanup_step(
-                    cleanup_warnings,
-                    "restore_active_layer_collection",
-                    lambda: setattr(vl_proto, "active_layer_collection", prev_active_lc),
-                )
-
-        new_objects = (
-            [o for o in blend_data.objects if o not in existing_objects] if blend_data.objects is not None else []
-        )
-        effective_asset = asset_name or (target_collection.name if target_collection else "Asset").split("_")[0]
-        for obj in new_objects:
-            _route_imported_object(
-                context, obj, target_collection, effective_asset, is_interior, blend_data, cleanup_warnings
+    try:
+        bpy.ops.import_scene.gltf(filepath=str(path))
+    except (RuntimeError, ValueError, AttributeError) as exc:
+        _rollback_failed_gltf_import(existing_objects, existing_collections)
+        raise ImportPipelineError(f"Failed importing glTF '{path}': {exc}") from exc
+    finally:
+        if prev_active_lc is not None:
+            run_cleanup_step(
+                cleanup_warnings,
+                "restore_active_layer_collection",
+                lambda: setattr(vl, "active_layer_collection", prev_active_lc),
             )
 
-        _cleanup_empty_import_collections(
-            blend_data.collections, existing_collections, target_collection, cleanup_warnings
-        )
-        if cleanup_warnings:
-            logger.debug("glTF assembly cleanup notices: %s", "; ".join(cleanup_warnings))
-        return new_objects
+    new_objects = [o for o in bpy.data.objects if o not in existing_objects] if bpy.data.objects is not None else []
+    effective_asset = asset_name or (target_collection.name if target_collection else "Asset").split("_")[0]
+    for obj in new_objects:
+        _route_imported_object(context, obj, target_collection, effective_asset, is_interior, cleanup_warnings)
 
-    @classmethod
-    def deduplicate_materials(
-        cls,
-        objects: list[bpy.types.Object],
-        *,
-        blend_data: BlendData,
-    ) -> int:
-        """Remaps duplicate material datablocks (e.g. Mat.001) to canonical bases and purges orphans."""
-        if blend_data is None:
-            raise DependencyInjectionError("deduplicate_materials requires explicit blend_data injection.")
-        bdata_mats = blend_data.materials
-        if bdata_mats is None:
-            return 0
+    _cleanup_empty_import_collections(bpy.data.collections, existing_collections, target_collection, cleanup_warnings)
+    if cleanup_warnings:
+        logger.debug("glTF assembly cleanup notices: %s", "; ".join(cleanup_warnings))
+    return new_objects
 
-        remapped_count = 0
-        materials_to_check: set[bpy.types.Material] = set()
-        for slot in (s for obj in objects for s in (obj.material_slots or ())):
-            mat = slot.material
-            if not mat:
-                continue
-            match = _DEDUP_MAT_RE.search(mat.name)
-            if match and match.group(1) in bdata_mats:
-                canonical_mat = bdata_mats[match.group(1)]
-                if canonical_mat != mat:
-                    slot.material = canonical_mat
-                    materials_to_check.add(mat)
-                    remapped_count += 1
 
-        purge_warnings: list[str] = []
-        for dup_mat in materials_to_check:
-            if dup_mat.users == 0:
-                run_cleanup_step(
-                    purge_warnings,
-                    f"purge_mat:{dup_mat.name}",
-                    lambda mats=bdata_mats, m=dup_mat: mats.remove(m, do_unlink=True),
-                )
-        if purge_warnings:
-            logger.debug("Duplicate material purge notices: %s", "; ".join(purge_warnings))
-        return remapped_count
+def deduplicate_materials(
+    objects: list[bpy.types.Object],
+) -> int:
+    """Remaps duplicate material datablocks (e.g. Mat.001) to canonical bases and purges orphans."""
+    if bpy is None:
+        return 0
+    bdata_mats = bpy.data.materials
+    if bdata_mats is None:
+        return 0
 
-    @classmethod
-    def retarget_armatures_to_master(
-        cls,
-        master_armature: bpy.types.Object | None,
-        lod_objects: list[bpy.types.Object],
-        *,
-        blend_data: BlendData,
-    ) -> int:
-        """Retargets ARMATURE modifiers/parents/constraints to master_armature and removes duplicate rigs."""
-        if blend_data is None:
-            raise DependencyInjectionError("retarget_armatures_to_master requires explicit blend_data injection.")
-        if not master_armature:
-            return 0
+    remapped_count = 0
+    materials_to_check: set[bpy.types.Material] = set()
+    for slot in (s for obj in objects for s in (obj.material_slots or ())):
+        mat = slot.material
+        if not mat:
+            continue
+        match = _DEDUP_MAT_RE.search(mat.name)
+        if match and match.group(1) in bdata_mats:
+            canonical_mat = bdata_mats[match.group(1)]
+            if canonical_mat != mat:
+                slot.material = canonical_mat
+                materials_to_check.add(mat)
+                remapped_count += 1
 
-        redundant_armatures = _collect_redundant_armatures(master_armature, lod_objects)
-        retargeted_count = sum(
-            _retarget_object_to_master(obj, master_armature, redundant_armatures) for obj in lod_objects
-        )
+    purge_warnings: list[str] = []
+    for dup_mat in materials_to_check:
+        if dup_mat.users == 0:
+            run_cleanup_step(
+                purge_warnings,
+                f"purge_mat:{dup_mat.name}",
+                lambda mats=bdata_mats, m=dup_mat: mats.remove(m, do_unlink=True),
+            )
+    if purge_warnings:
+        logger.debug("Duplicate material purge notices: %s", "; ".join(purge_warnings))
+    return remapped_count
 
-        bdata_objs = blend_data.objects
-        bdata_armatures = blend_data.armatures
-        for arm_obj in redundant_armatures:
-            if arm_obj == master_armature or bdata_objs is None:
-                continue
-            try:
-                arm_name = arm_obj.name
-                arm_data = cast("bpy.types.Armature | None", arm_obj.data)
-            except (RuntimeError, ReferenceError, AttributeError):
-                continue
-            if remove_datablock_safe(bdata_objs, arm_obj, do_unlink=True, label=f"redundant armature {arm_name}"):
-                if arm_data is not None and bdata_armatures is not None:
-                    remove_datablock_safe(
-                        bdata_armatures, arm_data, only_if_unused=True, label=f"armature data {arm_name}"
-                    )
-        return retargeted_count
+
+def retarget_armatures_to_master(
+    master_armature: bpy.types.Object | None,
+    lod_objects: list[bpy.types.Object],
+) -> int:
+    """Retargets ARMATURE modifiers/parents/constraints to master_armature and removes duplicate rigs."""
+    if not master_armature:
+        return 0
+
+    redundant_armatures = _collect_redundant_armatures(master_armature, lod_objects)
+    retargeted_count = sum(_retarget_object_to_master(obj, master_armature, redundant_armatures) for obj in lod_objects)
+
+    bdata_objs = bpy.data.objects if bpy is not None else None
+    bdata_armatures = bpy.data.armatures if bpy is not None else None
+    for arm_obj in redundant_armatures:
+        if arm_obj == master_armature or bdata_objs is None:
+            continue
+        try:
+            arm_name = arm_obj.name
+            arm_data = cast("bpy.types.Armature | None", arm_obj.data)
+        except (RuntimeError, ReferenceError, AttributeError):
+            continue
+        if remove_datablock_safe(bdata_objs, arm_obj, do_unlink=True, label=f"redundant armature {arm_name}"):
+            if arm_data is not None and bdata_armatures is not None:
+                remove_datablock_safe(bdata_armatures, arm_data, only_if_unused=True, label=f"armature data {arm_name}")
+    return retargeted_count
 
 
 def count_mesh_triangles(mesh_obj: bpy.types.Object | None) -> int:

@@ -23,11 +23,11 @@ from typing import TYPE_CHECKING, Literal, Protocol, cast
 try:
     from ..core.exceptions import ExportPipelineError
     from ..core.io_utils import atomic_write_text
-    from ..core.material_analyzer import MSFSMaterialAnalyzer, MSFSMaterialKind
+    from ..core.material_analyzer import MSFSMaterialKind, STRING_TYPE_MAP, TYPE_ID_MAP, _classify_by_name
 except (ImportError, ValueError):
     from core.exceptions import ExportPipelineError
     from core.io_utils import atomic_write_text
-    from core.material_analyzer import MSFSMaterialAnalyzer, MSFSMaterialKind
+    from core.material_analyzer import MSFSMaterialKind, STRING_TYPE_MAP, TYPE_ID_MAP, _classify_by_name
 
 if TYPE_CHECKING:
     import bpy
@@ -108,15 +108,6 @@ class _MaterialWithRnaProto(Protocol):
     msfs_material_type: object
 
 
-class _MaterialSlotProto(Protocol):
-    material: object | None
-
-
-class _MeshWithSlotsProto(Protocol):
-    type: str
-    material_slots: Sequence[_MaterialSlotProto] | None
-
-
 def _is_enabled_flag(raw: object) -> bool:
     return isinstance(raw, (bool, int)) and bool(raw)
 
@@ -149,7 +140,7 @@ def _resolve_explicit_type_kind(raw_type: object) -> MSFSPatchKind | None:
         mapped = _EXPLICIT_INT_PATCH_KINDS.get(raw_type)
         if mapped is not None:
             return MSFSPatchKind(mapped)
-        if raw_type in MSFSMaterialAnalyzer.TYPE_ID_MAP:
+        if raw_type in TYPE_ID_MAP:
             return MSFSPatchKind.STANDARD
         return None
 
@@ -159,7 +150,7 @@ def _resolve_explicit_type_kind(raw_type: object) -> MSFSPatchKind | None:
     norm = raw_type.strip().lower()
     if norm in _EXPLICIT_STR_PATCH_KINDS:
         return MSFSPatchKind(_EXPLICIT_STR_PATCH_KINDS[norm])
-    if norm in MSFSMaterialAnalyzer.STRING_TYPE_MAP:
+    if norm in STRING_TYPE_MAP:
         return MSFSPatchKind.STANDARD
 
     try:
@@ -169,14 +160,14 @@ def _resolve_explicit_type_kind(raw_type: object) -> MSFSPatchKind | None:
     mapped_int = _EXPLICIT_INT_PATCH_KINDS.get(parsed_id)
     if mapped_int is not None:
         return MSFSPatchKind(mapped_int)
-    if parsed_id in MSFSMaterialAnalyzer.TYPE_ID_MAP:
+    if parsed_id in TYPE_ID_MAP:
         return MSFSPatchKind.STANDARD
     return None
 
 
 def _classify_by_name_fallback(name_lower: str) -> tuple[MSFSPatchKind, ClassificationSource]:
     """Fallback name heuristic invoked only when no explicit tag or MSFS type is present."""
-    analyzer_kind, _ = MSFSMaterialAnalyzer._classify_by_name(name_lower)
+    analyzer_kind, _ = _classify_by_name(name_lower)
     if analyzer_kind == MSFSMaterialKind.DECAL:
         return MSFSPatchKind.DECAL, "name_fallback"
     if analyzer_kind == MSFSMaterialKind.WINDSHIELD:
@@ -418,15 +409,14 @@ def collect_tier_materials(tier_objs: Sequence[bpy.types.Object]) -> list[bpy.ty
     for obj in tier_objs:
         if obj is None:
             continue
-        mesh_obj = cast("_MeshWithSlotsProto", obj)
-        if mesh_obj.type != "MESH" or not mesh_obj.material_slots:
+        if obj.type != "MESH" or not obj.material_slots:
             continue
-        for slot in mesh_obj.material_slots:
+        for slot in obj.material_slots:
             mat = slot.material
             if mat is None or id(mat) in seen_ids:
                 continue
             seen_ids.add(id(mat))
-            collected.append(cast("bpy.types.Material", mat))
+            collected.append(mat)
     return collected
 
 

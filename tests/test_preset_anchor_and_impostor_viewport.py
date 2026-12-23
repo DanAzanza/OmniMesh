@@ -342,15 +342,15 @@ def test_octahedral_viewport_billboard_attach_and_sync_without_preview_rig() -> 
     sc_children = _NamedCollection()
     ctx = SimpleNamespace(scene=SimpleNamespace(collection=SimpleNamespace(children=sc_children)))
 
-    fake_bpy = MagicMock()
+    fake_bpy = MagicMock(data=bdata)
     fake_bpy.app.background = False
     with (
         patch.object(hull_impostor_ops, "bpy", fake_bpy),
         patch.object(hull_impostor_ops, "start_impostor_viewport_timer") as start_timer,
     ):
-        hull_impostor_ops._attach_octahedral_viewport_billboard(imp_obj, "Plane", ctx, bdata)
+        hull_impostor_ops._attach_octahedral_viewport_billboard(imp_obj, "Plane", ctx)
         # Second call updates existing constraint rather than duplicating it
-        hull_impostor_ops._attach_octahedral_viewport_billboard(imp_obj, "Plane", ctx, bdata)
+        hull_impostor_ops._attach_octahedral_viewport_billboard(imp_obj, "Plane", ctx)
 
     assert len(imp_obj.constraints) == 1
     assert imp_obj.constraints[0].name == "OmniMesh_Viewport_Billboard"

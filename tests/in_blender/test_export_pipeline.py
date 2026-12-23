@@ -167,7 +167,6 @@ class TestExportPipeline(unittest.TestCase):
                     tmpdir,
                     "C172_Pkg",
                     full_package=True,
-                    blend_data=bpy.data,
                 )
                 self.assertTrue(ok, f"MSFS project package export failed: {msg}")
 
@@ -247,7 +246,6 @@ class TestExportPipeline(unittest.TestCase):
                     bpy.context,
                     tmpdir,
                     "Scenery_Beacon",
-                    blend_data=bpy.data,
                 )
                 self.assertTrue(ok, f"Scenery MSFS export failed: {msg}")
 
@@ -354,7 +352,6 @@ class TestExportPipeline(unittest.TestCase):
                         bpy.context,
                         tmpdir,
                         "C172_Skel",
-                        blend_data=bpy.data,
                     )
                     self.assertTrue(ok, f"Skeletal MSFS export failed: {msg}")
                     pkg = Path(tmpdir)

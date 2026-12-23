@@ -268,230 +268,221 @@ def _gpu_matrix_scope() -> Iterator[None]:
         gpu.matrix.pop()
 
 
-class GPUOcclusionRenderer:
-    """Offscreen hardware rasterizer for multi-view icosahedron visibility detection."""
+DEFAULT_MIN_RESOLUTION: int = 32
+DEFAULT_MAX_RESOLUTION: int = 1024
 
-    DEFAULT_MIN_RESOLUTION: int = 32
-    DEFAULT_MAX_RESOLUTION: int = 1024
 
-    @classmethod
-    def is_available(cls) -> bool:
-        """Returns True only when Blender runs with an active GUI/GPU context."""
-        if gpu is None or batch_for_shader is None or bmesh is None or Matrix is None:
-            return False
-        if bpy is None or bpy.app is None:
-            return False
-        return not bool(bpy.app.background)
+def is_available() -> bool:
+    """Returns True only when Blender runs with an active GUI/GPU context."""
+    if gpu is None or batch_for_shader is None or bmesh is None or Matrix is None:
+        return False
+    if bpy is None or bpy.app is None:
+        return False
+    return not bool(bpy.app.background)
 
-    @classmethod
-    def _resolve_resolution(cls, radius: float, delta_world: float | None, resolution: int | None) -> int:
-        if resolution is not None:
-            return max(1, int(resolution))
-        if delta_world is not None:
-            return compute_visibility_resolution(
-                radius,
-                delta_world,
-                min_res=cls.DEFAULT_MIN_RESOLUTION,
-                max_res=cls.DEFAULT_MAX_RESOLUTION,
-            )
-        return cls.DEFAULT_MAX_RESOLUTION
 
-    @classmethod
-    def render_visible_face_counts(
-        cls,
-        bm: bmesh.types.BMesh,
-        center: tuple[float, float, float],
-        radius: float,
-        trans_slots: dict[int, bool],
-        *,
-        num_views: int = 32,
-        delta_world: float | None = None,
-        resolution: int | None = None,
-    ) -> tuple[NDArray[np.int64], int] | None:
-        """
-        Renders triangulated face IDs from icosahedron viewpoints around ``(center, radius)``.
-        Returns ``(face_hit_counts, used_resolution)``, or ``None`` if GPU rendering is unavailable.
-        ``num_views > 12`` selects 32 icosahedron views (vertices + face centers); ``<= 12`` selects 12 vertex views.
-        """
-        if not cls.is_available() or len(bm.faces) == 0 or len(bm.faces) > _MAX_ENCODABLE_FACE_INDEX:
-            return None
+def _resolve_resolution(radius: float, delta_world: float | None, resolution: int | None) -> int:
+    if resolution is not None:
+        return max(1, int(resolution))
+    if delta_world is not None:
+        return compute_visibility_resolution(
+            radius,
+            delta_world,
+            min_res=DEFAULT_MIN_RESOLUTION,
+            max_res=DEFAULT_MAX_RESOLUTION,
+        )
+    return DEFAULT_MAX_RESOLUTION
 
-        bm.faces.index_update()
-        max_idx = max((f.index for f in bm.faces if f.is_valid), default=-1)
-        if max_idx < 0 or max_idx > _MAX_ENCODABLE_FACE_INDEX:
-            return None
 
-        opaque_pos, opaque_col, trans_pos, trans_col = cls._build_triangle_arrays(bm, trans_slots)
-        if not opaque_pos:
-            return None
+def render_visible_face_counts(
+    bm: bmesh.types.BMesh,
+    center: tuple[float, float, float],
+    radius: float,
+    trans_slots: dict[int, bool],
+    *,
+    num_views: int = 32,
+    delta_world: float | None = None,
+    resolution: int | None = None,
+) -> tuple[NDArray[np.int64], int] | None:
+    """
+    Renders triangulated face IDs from icosahedron viewpoints around ``(center, radius)``.
+    Returns ``(face_hit_counts, used_resolution)``, or ``None`` if GPU rendering is unavailable.
+    ``num_views > 12`` selects 32 icosahedron views (vertices + face centers); ``<= 12`` selects 12 vertex views.
+    """
+    if not is_available() or len(bm.faces) == 0 or len(bm.faces) > _MAX_ENCODABLE_FACE_INDEX:
+        return None
 
-        resolved_res = cls._resolve_resolution(radius, delta_world, resolution)
-        shader = gpu.shader.from_builtin("FLAT_COLOR")
-        offscreen = gpu.types.GPUOffScreen(resolved_res, resolved_res, format="RGBA8")
+    bm.faces.index_update()
+    max_idx = max((f.index for f in bm.faces if f.is_valid), default=-1)
+    if max_idx < 0 or max_idx > _MAX_ENCODABLE_FACE_INDEX:
+        return None
+
+    opaque_pos, opaque_col, trans_pos, trans_col = _build_triangle_arrays(bm, trans_slots)
+    if not opaque_pos:
+        return None
+
+    resolved_res = _resolve_resolution(radius, delta_world, resolution)
+    shader = gpu.shader.from_builtin("FLAT_COLOR")
+    offscreen = gpu.types.GPUOffScreen(resolved_res, resolved_res, format="RGBA8")
+    try:
         try:
-            try:
-                opaque_batch = batch_for_shader(shader, "TRIS", {"pos": opaque_pos, "color": opaque_col})
-                trans_batch = (
-                    batch_for_shader(shader, "TRIS", {"pos": trans_pos, "color": trans_col}) if trans_pos else None
-                )
-                directions = generate_icosahedron_directions(include_face_centers=num_views > 12)
-                counts = cls._render_all_views(
-                    offscreen,
+            opaque_batch = batch_for_shader(shader, "TRIS", {"pos": opaque_pos, "color": opaque_col})
+            trans_batch = (
+                batch_for_shader(shader, "TRIS", {"pos": trans_pos, "color": trans_col}) if trans_pos else None
+            )
+            directions = generate_icosahedron_directions(include_face_centers=num_views > 12)
+            counts = _render_all_views(
+                offscreen,
+                shader,
+                opaque_batch,
+                trans_batch,
+                directions,
+                center,
+                radius,
+                resolved_res,
+                max_face_index=max_idx,
+            )
+            return counts, resolved_res
+        finally:
+            gpu.state.depth_test_set("NONE")
+            gpu.state.depth_mask_set(True)
+            gpu.state.blend_set("NONE")
+            gpu.state.face_culling_set("NONE")
+    finally:
+        offscreen.free()
+
+
+def render_visible_face_indices(
+    bm: bmesh.types.BMesh,
+    center: tuple[float, float, float],
+    radius: float,
+    trans_slots: dict[int, bool],
+    *,
+    num_views: int = 32,
+    delta_world: float | None = None,
+    resolution: int | None = None,
+) -> set[int] | None:
+    """
+    Renders triangulated face IDs from icosahedron viewpoints around ``(center, radius)``.
+    Returns the visible face-index set, or ``None`` if GPU rendering is unavailable/unsupported.
+    """
+    rendered = render_visible_face_counts(
+        bm,
+        center,
+        radius,
+        trans_slots,
+        num_views=num_views,
+        delta_world=delta_world,
+        resolution=resolution,
+    )
+    if rendered is None:
+        return None
+    counts, _ = rendered
+    if counts.size == 0:
+        return set()
+    return {int(idx) for idx in np.flatnonzero(counts > 0)}
+
+
+def _build_triangle_arrays(
+    bm: bmesh.types.BMesh,
+    trans_slots: dict[int, bool],
+) -> tuple[list[tuple[float, float, float]], list[list[float]], list[tuple[float, float, float]], list[list[float]]]:
+    """Extracts ear-clipped loop-triangulated vertex positions and 24-bit face-ID RGBA colors."""
+    opaque_pts: list[tuple[float, float, float]] = []
+    opaque_ids: list[int] = []
+    trans_pts: list[tuple[float, float, float]] = []
+    trans_ids: list[int] = []
+
+    for lp0, lp1, lp2 in bm.calc_loop_triangles():
+        face = lp0.face
+        if not face.is_valid:
+            continue
+        is_trans = trans_slots.get(face.material_index, False)
+        target_pts = trans_pts if is_trans else opaque_pts
+        target_ids = trans_ids if is_trans else opaque_ids
+        for lp in (lp0, lp1, lp2):
+            co = lp.vert.co
+            target_pts.append((float(co[0]), float(co[1]), float(co[2])))
+        target_ids.extend((face.index, face.index, face.index))
+
+    op_col = cast("list[list[float]]", encode_face_ids_to_rgba(opaque_ids).tolist()) if opaque_ids else []
+    tr_col = cast("list[list[float]]", encode_face_ids_to_rgba(trans_ids).tolist()) if trans_ids else []
+    return opaque_pts, op_col, trans_pts, tr_col
+
+
+def _render_single_view(
+    fb: GPUFrameBuffer,
+    shader: GPUShader,
+    opaque_batch: GPUBatch,
+    trans_batch: GPUBatch | None,
+    center: tuple[float, float, float],
+    direction: tuple[float, float, float],
+    radius: float,
+    resolution: int,
+    *,
+    max_face_index: int,
+    counts: NDArray[np.int64],
+) -> None:
+    """Renders one orthographic icosahedron view into ``fb`` and accumulates pixel hits."""
+    view_arr, proj_arr = build_ortho_look_at_arrays(center, direction, radius)
+    gpu.matrix.load_projection_matrix(Matrix(proj_arr.tolist()))
+    gpu.matrix.load_matrix(Matrix(view_arr.tolist()))
+
+    gpu.state.depth_mask_set(True)
+    fb.clear(color=(0.0, 0.0, 0.0, 0.0), depth=1.0)
+    shader.bind()
+    opaque_batch.draw(shader)
+    buf = fb.read_color(0, 0, resolution, resolution, 4, 0, "UBYTE")
+    accumulate_rgba_buffer_face_hits(np.asarray(buf, dtype=np.uint8), max_face_index, counts=counts)
+
+    if trans_batch is not None:
+        gpu.state.depth_mask_set(False)
+        fb.clear(color=(0.0, 0.0, 0.0, 0.0))
+        shader.bind()
+        trans_batch.draw(shader)
+        t_buf = fb.read_color(0, 0, resolution, resolution, 4, 0, "UBYTE")
+        accumulate_rgba_buffer_face_hits(np.asarray(t_buf, dtype=np.uint8), max_face_index, counts=counts)
+
+
+def _render_all_views(
+    offscreen: GPUOffScreen,
+    shader: GPUShader,
+    opaque_batch: GPUBatch,
+    trans_batch: GPUBatch | None,
+    directions: Sequence[tuple[float, float, float]],
+    center: tuple[float, float, float],
+    radius: float,
+    resolution: int,
+    *,
+    max_face_index: int,
+) -> NDArray[np.int64]:
+    """Renders opaque and optional depth-tested transparent batches across all icosahedron directions."""
+    counts = np.zeros(max(0, max_face_index + 1), dtype=np.int64)
+    if Matrix is None:
+        return counts
+
+    offscreen.bind()
+    try:
+        fb: GPUFrameBuffer = gpu.state.active_framebuffer_get()
+        gpu.state.blend_set("NONE")
+        gpu.state.face_culling_set("NONE")
+        gpu.state.depth_test_set("LESS_EQUAL")
+
+        with _gpu_matrix_scope():
+            for direction in directions:
+                _render_single_view(
+                    fb,
                     shader,
                     opaque_batch,
                     trans_batch,
-                    directions,
                     center,
+                    direction,
                     radius,
-                    resolved_res,
-                    max_face_index=max_idx,
+                    resolution,
+                    max_face_index=max_face_index,
+                    counts=counts,
                 )
-                return counts, resolved_res
-            finally:
-                gpu.state.depth_test_set("NONE")
-                gpu.state.depth_mask_set(True)
-                gpu.state.blend_set("NONE")
-                gpu.state.face_culling_set("NONE")
-        finally:
-            offscreen.free()
+    finally:
+        offscreen.unbind()
 
-    @classmethod
-    def render_visible_face_indices(
-        cls,
-        bm: bmesh.types.BMesh,
-        center: tuple[float, float, float],
-        radius: float,
-        trans_slots: dict[int, bool],
-        *,
-        num_views: int = 32,
-        delta_world: float | None = None,
-        resolution: int | None = None,
-    ) -> set[int] | None:
-        """
-        Renders triangulated face IDs from icosahedron viewpoints around ``(center, radius)``.
-        Returns the visible face-index set, or ``None`` if GPU rendering is unavailable/unsupported.
-        """
-        rendered = cls.render_visible_face_counts(
-            bm,
-            center,
-            radius,
-            trans_slots,
-            num_views=num_views,
-            delta_world=delta_world,
-            resolution=resolution,
-        )
-        if rendered is None:
-            return None
-        counts, _ = rendered
-        if counts.size == 0:
-            return set()
-        return {int(idx) for idx in np.flatnonzero(counts > 0)}
-
-    @staticmethod
-    def _build_triangle_arrays(
-        bm: bmesh.types.BMesh,
-        trans_slots: dict[int, bool],
-    ) -> tuple[
-        list[tuple[float, float, float]], list[list[float]], list[tuple[float, float, float]], list[list[float]]
-    ]:
-        """Extracts ear-clipped loop-triangulated vertex positions and 24-bit face-ID RGBA colors."""
-        opaque_pts: list[tuple[float, float, float]] = []
-        opaque_ids: list[int] = []
-        trans_pts: list[tuple[float, float, float]] = []
-        trans_ids: list[int] = []
-
-        for lp0, lp1, lp2 in bm.calc_loop_triangles():
-            face = lp0.face
-            if not face.is_valid:
-                continue
-            is_trans = trans_slots.get(face.material_index, False)
-            target_pts = trans_pts if is_trans else opaque_pts
-            target_ids = trans_ids if is_trans else opaque_ids
-            for lp in (lp0, lp1, lp2):
-                co = lp.vert.co
-                target_pts.append((float(co[0]), float(co[1]), float(co[2])))
-            target_ids.extend((face.index, face.index, face.index))
-
-        op_col = cast("list[list[float]]", encode_face_ids_to_rgba(opaque_ids).tolist()) if opaque_ids else []
-        tr_col = cast("list[list[float]]", encode_face_ids_to_rgba(trans_ids).tolist()) if trans_ids else []
-        return opaque_pts, op_col, trans_pts, tr_col
-
-    @classmethod
-    def _render_single_view(
-        cls,
-        fb: GPUFrameBuffer,
-        shader: GPUShader,
-        opaque_batch: GPUBatch,
-        trans_batch: GPUBatch | None,
-        center: tuple[float, float, float],
-        direction: tuple[float, float, float],
-        radius: float,
-        resolution: int,
-        *,
-        max_face_index: int,
-        counts: NDArray[np.int64],
-    ) -> None:
-        """Renders one orthographic icosahedron view into ``fb`` and accumulates pixel hits."""
-        view_arr, proj_arr = build_ortho_look_at_arrays(center, direction, radius)
-        gpu.matrix.load_projection_matrix(Matrix(proj_arr.tolist()))
-        gpu.matrix.load_matrix(Matrix(view_arr.tolist()))
-
-        gpu.state.depth_mask_set(True)
-        fb.clear(color=(0.0, 0.0, 0.0, 0.0), depth=1.0)
-        shader.bind()
-        opaque_batch.draw(shader)
-        buf = fb.read_color(0, 0, resolution, resolution, 4, 0, "UBYTE")
-        accumulate_rgba_buffer_face_hits(np.asarray(buf, dtype=np.uint8), max_face_index, counts=counts)
-
-        if trans_batch is not None:
-            gpu.state.depth_mask_set(False)
-            fb.clear(color=(0.0, 0.0, 0.0, 0.0))
-            shader.bind()
-            trans_batch.draw(shader)
-            t_buf = fb.read_color(0, 0, resolution, resolution, 4, 0, "UBYTE")
-            accumulate_rgba_buffer_face_hits(np.asarray(t_buf, dtype=np.uint8), max_face_index, counts=counts)
-
-    @classmethod
-    def _render_all_views(
-        cls,
-        offscreen: GPUOffScreen,
-        shader: GPUShader,
-        opaque_batch: GPUBatch,
-        trans_batch: GPUBatch | None,
-        directions: Sequence[tuple[float, float, float]],
-        center: tuple[float, float, float],
-        radius: float,
-        resolution: int,
-        *,
-        max_face_index: int,
-    ) -> NDArray[np.int64]:
-        """Renders opaque and optional depth-tested transparent batches across all icosahedron directions."""
-        counts = np.zeros(max(0, max_face_index + 1), dtype=np.int64)
-        if Matrix is None:
-            return counts
-
-        offscreen.bind()
-        try:
-            fb: GPUFrameBuffer = gpu.state.active_framebuffer_get()
-            gpu.state.blend_set("NONE")
-            gpu.state.face_culling_set("NONE")
-            gpu.state.depth_test_set("LESS_EQUAL")
-
-            with _gpu_matrix_scope():
-                for direction in directions:
-                    cls._render_single_view(
-                        fb,
-                        shader,
-                        opaque_batch,
-                        trans_batch,
-                        center,
-                        direction,
-                        radius,
-                        resolution,
-                        max_face_index=max_face_index,
-                        counts=counts,
-                    )
-        finally:
-            offscreen.unbind()
-
-        return counts
+    return counts

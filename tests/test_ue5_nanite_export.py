@@ -101,7 +101,6 @@ def test_ue5_export_nanite_exports_lod0_and_ucx_without_lod_group(tmp_path: Path
             ctx,
             str(tmp_path),
             "SM_Rock",
-            blend_data=bdata,
             enable_nanite=True,
         )
 
@@ -142,7 +141,6 @@ def test_ue5_export_nanite_uses_lowest_tier_when_lod0_missing(tmp_path: Path) ->
             ctx,
             str(tmp_path),
             "SM_Prop",
-            blend_data=bdata,
             enable_nanite=True,
         )
 
@@ -181,7 +179,6 @@ def test_ue5_export_nanite_falls_back_on_skeletal_assets(
             ctx,
             str(tmp_path),
             "SK_Hero",
-            blend_data=bdata,
             enable_nanite=True,
         )
 
@@ -219,7 +216,7 @@ def test_export_operator_forwards_ue5_enable_nanite(tmp_path: Path) -> None:
         msfs_export_full_package=False,
         lods=[SimpleNamespace()],
     )
-    ctx = SimpleNamespace(blend_data=MagicMock())
+    ctx = SimpleNamespace()
 
     with (
         patch.object(export_ops, "bpy", MagicMock()),

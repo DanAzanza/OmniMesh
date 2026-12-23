@@ -325,7 +325,6 @@ def test_core_exports_and_exception_hierarchy() -> None:
         cls = getattr(exc_mod, sym)
         assert getattr(core, sym) is cls
         assert issubclass(cls, exc_mod.OmniMeshError)
-    assert issubclass(exc_mod.DependencyInjectionError, ValueError)
 
 
 @pytest.mark.parametrize("bad_val", [float("nan"), float("inf"), -float("inf"), True, False, "1.0"])

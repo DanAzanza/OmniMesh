@@ -123,11 +123,11 @@ def test_simulator_and_scanner_explicit_di_without_bpy_data(monkeypatch):
     from core.simulator import LODSimulatorEngine
     from tests.conftest import MockBlendData
 
-    mock_bpy = MagicMock()
+    bdata = MockBlendData()
+    mock_bpy = MagicMock(data=bdata)
     monkeypatch.setattr(asset_scanner, "bpy", mock_bpy)
     monkeypatch.setattr(simulator, "bpy", mock_bpy)
 
-    bdata = MockBlendData()
     mesh_obj = MagicMock(type="MESH")
     mesh_obj.name = "Prop_LOD0"
     mesh_obj.get.side_effect = lambda k, d=False: False
@@ -145,23 +145,22 @@ def test_simulator_and_scanner_explicit_di_without_bpy_data(monkeypatch):
 
     mock_ctx = MagicMock()
     mock_ctx.scene = mock_scene
-    mock_ctx.blend_data = bdata
 
     # Scanner with explicit blend_data
-    avail = get_available_asset_names(mock_ctx, blend_data=bdata)
+    avail = get_available_asset_names(mock_ctx)
     assert "Prop" in avail
 
-    coll = get_asset_collection(mock_ctx, "Prop", blend_data=bdata)
+    coll = get_asset_collection(mock_ctx, "Prop")
     assert coll == coll_lod0
 
-    meshes = get_asset_base_meshes(mock_ctx, "Prop", blend_data=bdata)
+    meshes = get_asset_base_meshes(mock_ctx, "Prop")
     assert meshes == [mesh_obj]
 
-    summary = scan_asset_state(mock_ctx, "Prop", blend_data=bdata)
+    summary = scan_asset_state(mock_ctx, "Prop")
     assert summary["base_meshes"] == [mesh_obj]
 
     # Simulator index with explicit blend_data
-    count = LODSimulatorEngine.index_scene_assets(mock_scene, blend_data=bdata)
+    count = LODSimulatorEngine.index_scene_assets(mock_scene)
     assert count >= 0
 
 

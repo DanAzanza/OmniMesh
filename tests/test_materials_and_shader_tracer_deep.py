@@ -13,12 +13,20 @@ import numpy as np
 import pytest
 
 from core import materials as materials_mod
-from core.material_hasher import DeepMaterialHasher
+from core.material_hasher import build_material_signature
 from core.materials import (
-    HeadlessSlotCompactor,
     MaterialCleanOptions,
-    MaterialOptimizer,
-    SemanticTextureAuditor,
+    compact_slots,
+    calculate_material_areas,
+    clean_materials_full,
+    clean_orphan_shader_nodes,
+    consolidate_micro_materials,
+    get_dominant_material_index,
+    is_material_protected,
+    purge_unused_materials,
+    is_image_valid,
+    remove_orphan_texture_nodes,
+    repair_missing_textures_in_material,
 )
 
 
@@ -203,20 +211,20 @@ class TestMaterialsDeep:
     def test_deep_material_hasher_edge_and_isomorphic_graphs(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(materials_mod, "bpy", SimpleNamespace(path=SimpleNamespace(abspath=lambda p: p)))
 
-        h_none = DeepMaterialHasher.hash_material(None)
-        assert h_none.startswith("") and len(h_none) == 64
+        s_none = build_material_signature(None)
+        assert isinstance(s_none, tuple) and hash(s_none) == hash(build_material_signature(None))
 
         bad_diffuse = _make_material("BadDiff", tree=None)
         bad_diffuse.diffuse_color = 12345  # non-iterable triggers TypeError fallback
         default_diff = _make_material("DefaultDiff", tree=None)
         default_diff.diffuse_color = (0.8, 0.8, 0.8, 1.0)
-        h_bad = DeepMaterialHasher.hash_material(bad_diffuse)
-        assert h_bad == DeepMaterialHasher.hash_material(default_diff)
-        assert h_bad != h_none
+        s_bad = build_material_signature(bad_diffuse)
+        assert s_bad == build_material_signature(default_diff)
+        assert s_bad != s_none
 
         empty_tree = _FakeNodeTree()
-        h_empty_out = DeepMaterialHasher.hash_material(_make_material("NoOut", tree=empty_tree))
-        assert len(h_empty_out) == 64 and h_empty_out != h_none
+        s_empty_out = build_material_signature(_make_material("NoOut", tree=empty_tree))
+        assert isinstance(s_empty_out, tuple) and s_empty_out != s_none
 
         def _build_graph(prefix: str, use_active_flag: bool) -> Any:
             tree = _FakeNodeTree()
@@ -248,7 +256,8 @@ class TestMaterialsDeep:
 
         mat_a = _build_graph("A", True)
         mat_b = _build_graph("B", True)
-        assert DeepMaterialHasher.hash_material(mat_a) == DeepMaterialHasher.hash_material(mat_b)
+        assert build_material_signature(mat_a) == build_material_signature(mat_b)
+        assert hash(build_material_signature(mat_a)) == hash(build_material_signature(mat_b))
 
         # Trigger bpy.path.abspath exception fallback & fallback inactive output selection
         monkeypatch.setattr(
@@ -257,11 +266,12 @@ class TestMaterialsDeep:
             SimpleNamespace(path=SimpleNamespace(abspath=lambda _p: (_ for _ in ()).throw(RuntimeError("bad path")))),
         )
         mat_c = _build_graph("C", False)
-        assert len(DeepMaterialHasher.hash_material(mat_c)) == 64
+        sig_c = build_material_signature(mat_c)
+        assert isinstance(sig_c, tuple) and isinstance(hash(sig_c), int)
 
     def test_headless_slot_compactor_numpy_fallback_and_dedup(self) -> None:
-        assert HeadlessSlotCompactor.compact_slots(None) == {"slots_removed": 0, "faces_remapped": 0}
-        assert HeadlessSlotCompactor.compact_slots(_ns(data=None, material_slots=[])) == {
+        assert compact_slots(None) == {"slots_removed": 0, "faces_remapped": 0}
+        assert compact_slots(_ns(data=None, material_slots=[])) == {
             "slots_removed": 0,
             "faces_remapped": 0,
         }
@@ -283,7 +293,7 @@ class TestMaterialsDeep:
             data=mesh_clean,
             material_slots=_Slots([SimpleNamespace(material=mat_a), SimpleNamespace(material=mat_b)]),
         )
-        assert HeadlessSlotCompactor.compact_slots(obj_clean) == {"slots_removed": 0, "faces_remapped": 0}
+        assert compact_slots(obj_clean) == {"slots_removed": 0, "faces_remapped": 0}
 
         # Scenario 2: empty slots + duplicate mat_a + fallback Python polygon remap + positional pop
         class _PositionalMaterialsList(list):
@@ -305,7 +315,7 @@ class TestMaterialsDeep:
             ]
         )
         obj: Any = SimpleNamespace(data=mesh, material_slots=slots)
-        res = HeadlessSlotCompactor.compact_slots(obj, purge_empty=True, deduplicate_identical=True)
+        res = compact_slots(obj, purge_empty=True, deduplicate_identical=True)
         assert res["slots_removed"] == 2
         assert res["faces_remapped"] == 3
         assert [s.material for s in slots[: len(mesh.materials)]] == [mat_a, mat_b]
@@ -325,7 +335,7 @@ class TestMaterialsDeep:
         np_slots = _Slots(
             [SimpleNamespace(material=mat_a), SimpleNamespace(material=mat_a), SimpleNamespace(material=mat_b)]
         )
-        res_np = HeadlessSlotCompactor.compact_slots(
+        res_np = compact_slots(
             _ns(data=SimpleNamespace(polygons=np_polys, materials=np_mats, users=1), material_slots=np_slots)
         )
         assert res_np == {"slots_removed": 1, "faces_remapped": 2}
@@ -339,13 +349,13 @@ class TestMaterialsDeep:
 
         monkeypatch.setattr(materials_mod, "bpy", SimpleNamespace(path=SimpleNamespace(abspath=lambda p: str(p))))
 
-        assert SemanticTextureAuditor.is_image_valid(None) is False
-        assert SemanticTextureAuditor.is_image_valid(_make_image(packed_file=object())) is True
-        assert SemanticTextureAuditor.is_image_valid(_make_image(has_data=True)) is True
-        assert SemanticTextureAuditor.is_image_valid(_make_image(source="GENERATED")) is True
-        assert SemanticTextureAuditor.is_image_valid(_make_image(filepath="")) is False
-        assert SemanticTextureAuditor.is_image_valid(_make_image(filepath=str(real_tex))) is True
-        assert SemanticTextureAuditor.is_image_valid(_make_image(filepath=str(tmp_path / "missing.png"))) is False
+        assert is_image_valid(None) is False
+        assert is_image_valid(_make_image(packed_file=object())) is True
+        assert is_image_valid(_make_image(has_data=True)) is True
+        assert is_image_valid(_make_image(source="GENERATED")) is True
+        assert is_image_valid(_make_image(filepath="")) is False
+        assert is_image_valid(_make_image(filepath=str(real_tex))) is True
+        assert is_image_valid(_make_image(filepath=str(tmp_path / "missing.png"))) is False
 
         with monkeypatch.context() as mp:
             mp.setattr(
@@ -354,10 +364,10 @@ class TestMaterialsDeep:
                 SimpleNamespace(path=SimpleNamespace(abspath=lambda _p: (_ for _ in ()).throw(RuntimeError("boom")))),
             )
             with pytest.raises(RuntimeError, match="boom"):
-                SemanticTextureAuditor.is_image_valid(_make_image(filepath=str(real_tex)))
+                is_image_valid(_make_image(filepath=str(real_tex)))
 
         # Build material with broken TEX_IMAGE feeding SEPARATE_COLOR -> Roughness/Metallic/Base Color/Normal/Other
-        assert SemanticTextureAuditor.repair_missing_textures_in_material(None) == 0
+        assert repair_missing_textures_in_material(None) == 0
         tree = _FakeNodeTree()
         bsdf = _FakeNode("BSDF_PRINCIPLED", "Principled")
         _add_in(bsdf, "Base Color", (0.1, 0.1, 0.1, 1.0))
@@ -396,7 +406,7 @@ class TestMaterialsDeep:
         _connect(tree, valid_tex, "Color", bsdf, "Base Color")
 
         mat = _make_material("RepairMat", tree=tree)
-        repaired = SemanticTextureAuditor.repair_missing_textures_in_material(mat)
+        repaired = repair_missing_textures_in_material(mat)
         assert repaired == 2  # broken_tex and orphan_tex had invalid images
         assert bsdf.inputs["Roughness"].default_value == 0.5
         assert bsdf.inputs["Metallic"].default_value == 0.0
@@ -407,24 +417,24 @@ class TestMaterialsDeep:
         extra_orphan = _FakeNode("TEX_IMAGE", "ExtraOrphan", image=None)
         _add_out(extra_orphan, "Color")
         tree.nodes.append(extra_orphan)
-        assert SemanticTextureAuditor.remove_orphan_texture_nodes(None) == 0
-        assert SemanticTextureAuditor.remove_orphan_texture_nodes(mat) == 1
+        assert remove_orphan_texture_nodes(None) == 0
+        assert remove_orphan_texture_nodes(mat) == 1
 
     def test_material_optimizer_areas_protection_consolidation_and_full_clean(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        assert MaterialOptimizer.calculate_material_areas(None) == {}
-        assert MaterialOptimizer.get_dominant_material_index({}) == 0
-        assert MaterialOptimizer.get_dominant_material_index({0: 1.5, 1: 4.0}) == 1
+        assert calculate_material_areas(None) == {}
+        assert get_dominant_material_index({}) == 0
+        assert get_dominant_material_index({0: 1.5, 1: 4.0}) == 1
 
         # Protection checks
-        assert MaterialOptimizer.is_material_protected(None) is False
-        assert MaterialOptimizer.is_material_protected(_make_material("Cockpit_Glass", tree=None)) is True
+        assert is_material_protected(None) is False
+        assert is_material_protected(_make_material("Cockpit_Glass", tree=None)) is True
         em_tree = _FakeNodeTree()
         princ = _FakeNode("BSDF_PRINCIPLED", "BSDF")
         _add_in(princ, "Emission Strength", 2.0)
         em_tree.nodes.append(princ)
-        assert MaterialOptimizer.is_material_protected(_make_material("Body", tree=em_tree)) is True
+        assert is_material_protected(_make_material("Body", tree=em_tree)) is True
         # Linked Emission Strength, high Transmission Weight, and low Alpha protect materials too
         linked_emit_tree = _FakeNodeTree()
         princ_em = _FakeNode("BSDF_PRINCIPLED", "BSDF")
@@ -433,9 +443,9 @@ class TestMaterialsDeep:
         _add_in(princ_em, "Emission Strength", 0.0)
         linked_emit_tree.nodes.extend([princ_em, em_src])
         _connect(linked_emit_tree, em_src, "Color", princ_em, "Emission Strength")
-        assert MaterialOptimizer.is_material_protected(_make_material("Dash", tree=linked_emit_tree)) is True
-        assert MaterialOptimizer.is_material_protected(_make_material("FlightDeck_Panel", tree=None)) is False
-        assert MaterialOptimizer.is_material_protected(_make_material("Paint", tree=None)) is False
+        assert is_material_protected(_make_material("Dash", tree=linked_emit_tree)) is True
+        assert is_material_protected(_make_material("FlightDeck_Panel", tree=None)) is False
+        assert is_material_protected(_make_material("Paint", tree=None)) is False
 
         # Areas with matrix_world scaling + out-of-range material index
         mat_big = _make_material("Big")
@@ -463,16 +473,14 @@ class TestMaterialsDeep:
                 SimpleNamespace(material=mat_glass),
             ],
         )
-        areas = MaterialOptimizer.calculate_material_areas(obj)
+        areas = calculate_material_areas(obj)
         assert areas[0] == pytest.approx(404.0)
         assert areas[1] == pytest.approx(0.4)
 
         # Consolidation directly on mesh polygons (no BMesh round-trip)
         monkeypatch.setattr(materials_mod, "bpy", SimpleNamespace(path=SimpleNamespace(abspath=lambda p: p)))
 
-        res_cons = MaterialOptimizer.consolidate_micro_materials(
-            obj, area_threshold_pct=1.0, protect_semantic_materials=True
-        )
+        res_cons = consolidate_micro_materials(obj, area_threshold_pct=1.0, protect_semantic_materials=True)
         assert res_cons == {"consolidated_slots": 1, "faces_reassigned": 1}
         assert polys[1].material_index == 0
         assert polys[2].material_index == 2  # protected Glass stayed at index 2
@@ -483,7 +491,7 @@ class TestMaterialsDeep:
             matrix_world=SimpleNamespace(to_scale=lambda: (_ for _ in ()).throw(ValueError("bad mat"))),
             material_slots=[SimpleNamespace(material=mat_glass), SimpleNamespace(material=_make_material("Decal"))],
         )
-        assert MaterialOptimizer.consolidate_micro_materials(obj_protected) == {
+        assert consolidate_micro_materials(obj_protected) == {
             "consolidated_slots": 0,
             "faces_reassigned": 0,
         }
@@ -511,6 +519,9 @@ class TestMaterialsDeep:
             matrix_world=None,
             material_slots=[SimpleNamespace(material=dup_a2)],
         )
+        from core import materials as mats_mod
+        from tests.conftest import mock_bpy_data
+
         bdata: Any = SimpleNamespace(materials=_FakeBDataMats([dup_a2, dup_a1, orphan_mat]), objects=[dup_obj])
 
         opts = MaterialCleanOptions(
@@ -522,17 +533,21 @@ class TestMaterialsDeep:
             repair_missing_textures=True,
             purge_orphans_blendfile=True,
         )
-        summary = MaterialOptimizer.clean_materials_full([dup_obj], options=opts, blend_data=bdata)
+        with mock_bpy_data(bdata, mats_mod):
+            summary = clean_materials_full([dup_obj], options=opts)
         assert summary["merged_datablocks"] == 1
         assert dup_obj.material_slots[0].material is dup_a1
         assert dup_a2 in removed_mats
         # orphan_mat fails removal with ReferenceError -> count accurately reflects 0 purged
+        from unittest.mock import patch
+
         assert summary["purged_orphans"] == 0
-        assert MaterialOptimizer.clean_orphan_shader_nodes(blend_data=bdata) == 0
-        assert MaterialOptimizer.purge_unused_materials(None) == {"slots_removed": 0, "faces_remapped": 0}
+        with patch.object(mats_mod, "bpy", None):
+            assert clean_orphan_shader_nodes() == 0
+        assert purge_unused_materials(None) == {"slots_removed": 0, "faces_remapped": 0}
 
     def test_merkle_dag_swapped_textures_udim_mix_and_post_merge_compaction(self, tmp_path: Path) -> None:
-        # 1. Swapped textures must NOT collide in DeepMaterialHasher
+        # 1. Swapped textures must NOT collide in build_material_signature
         img_a = _make_image("A.png", filepath=str(tmp_path / "a.png"), has_data=True)
         img_b = _make_image("B.png", filepath=str(tmp_path / "b.png"), has_data=True)
         (tmp_path / "a.png").write_bytes(b"PNG")
@@ -556,7 +571,7 @@ class TestMaterialsDeep:
             _connect(tr, bsdf, "BSDF", out, "Surface")
             return _make_material(mat_name, tree=tr)
 
-        assert DeepMaterialHasher.hash_material(_build_swapped(img_a, img_b, "M1")) != DeepMaterialHasher.hash_material(
+        assert build_material_signature(_build_swapped(img_a, img_b, "M1")) != build_material_signature(
             _build_swapped(img_b, img_a, "M2")
         )
 
@@ -566,16 +581,11 @@ class TestMaterialsDeep:
         (rel_dir / "albedo.png").write_bytes(b"x")
         (rel_dir / "tile_1001.png").write_bytes(b"x")
         blend_fp = str(tmp_path / "scene.blend")
-        assert (
-            SemanticTextureAuditor.is_image_valid(
-                _make_image("rel", filepath="//textures/albedo.png"), blend_filepath=blend_fp
-            )
-            is True
-        )
-        assert SemanticTextureAuditor.is_image_valid(_make_image("dir", filepath=str(rel_dir))) is False
+        assert is_image_valid(_make_image("rel", filepath="//textures/albedo.png"), blend_filepath=blend_fp) is True
+        assert is_image_valid(_make_image("dir", filepath=str(rel_dir))) is False
         udim_img = _make_image("udim", source="TILED", filepath=str(rel_dir / "tile_<UDIM>.png"))
         udim_img.tiles = [SimpleNamespace(number=1001)]
-        assert SemanticTextureAuditor.is_image_valid(udim_img, blend_filepath=blend_fp) is True
+        assert is_image_valid(udim_img, blend_filepath=blend_fp) is True
 
         # 3. MIX branch preservation + float socket safety on repair
         mix_tree = _FakeNodeTree()
@@ -597,7 +607,7 @@ class TestMaterialsDeep:
         _connect(mix_tree, tex_bad, "Color", mix_n, "B")
         _connect(mix_tree, mix_n, "Result", bsdf_m, "Base Color")
         _connect(mix_tree, tex_bad, "Color", bsdf_m, "Color Factor")
-        assert SemanticTextureAuditor.repair_missing_textures_in_material(_make_material("MixMat", tree=mix_tree)) == 1
+        assert repair_missing_textures_in_material(_make_material("MixMat", tree=mix_tree)) == 1
         assert bsdf_m.inputs["Base Color"].is_linked is True  # MIX -> BSDF link preserved!
         assert bsdf_m.inputs["Color Factor"].default_value == 0.25  # float socket not overwritten with 4-tuple!
 
@@ -619,12 +629,15 @@ class TestMaterialsDeep:
             def remove(self, m: Any, *, do_unlink: bool = True) -> None:
                 super().remove(m)
 
+        from core import materials as mats_mod
+        from tests.conftest import mock_bpy_data
+
         bdata2: Any = SimpleNamespace(materials=_MatsList([m_a, m_b]), objects=[obj_dup_slots], filepath="")
-        out2 = MaterialOptimizer.clean_materials_full(
-            [obj_dup_slots],
-            MaterialCleanOptions(merge_duplicate_datablocks=True, deduplicate_slots=True),
-            blend_data=bdata2,
-        )
+        with mock_bpy_data(bdata2, mats_mod):
+            out2 = clean_materials_full(
+                [obj_dup_slots],
+                MaterialCleanOptions(merge_duplicate_datablocks=True, deduplicate_slots=True),
+            )
         assert out2["merged_datablocks"] == 1
         assert out2["slots_removed"] == 1
         assert len(obj_dup_slots.data.materials) == 1

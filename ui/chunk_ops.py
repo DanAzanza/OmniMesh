@@ -23,37 +23,35 @@ else:
         Operator = object
 
 try:
-    from ..core.chunk_merger import HLODClusterMerger
-    from ..core.chunking import MeshChunkSlicer, SpatialGridSpec
-    from ..core.decimator import MeshDecimator
+    from ..core.chunk_merger import merge_chunks_for_hlod
+    from ..core.chunking import SpatialGridSpec, slice_and_partition
+    from ..core.decimator import execute_decimate_qem
     from ..core.exceptions import OmniMeshError
     from ..core.hierarchy import LayerCollectionGuard
-    from ..core.materials import MaterialOptimizer
-    from ..core.recursive_hlod import RecursiveHLODManager
+    from ..core.materials import consolidate_micro_materials
+    from ..core.recursive_hlod import build_hierarchical_tier, group_chunks_quadtree
     from .rna_helpers import register_classes, unregister_classes
     from .utils import (
         get_lod0_mesh_objects,
         get_selected_mesh_objects,
         resolve_asset_base_name,
-        resolve_blend_data,
         resolve_effective_asset_name,
         resolve_lod_context,
         safe_report,
     )
 except (ImportError, ValueError):
-    from core.chunk_merger import HLODClusterMerger
-    from core.chunking import MeshChunkSlicer, SpatialGridSpec
-    from core.decimator import MeshDecimator
+    from core.chunk_merger import merge_chunks_for_hlod
+    from core.chunking import SpatialGridSpec, slice_and_partition
+    from core.decimator import execute_decimate_qem
     from core.exceptions import OmniMeshError
     from core.hierarchy import LayerCollectionGuard
-    from core.materials import MaterialOptimizer
-    from core.recursive_hlod import RecursiveHLODManager
+    from core.materials import consolidate_micro_materials
+    from core.recursive_hlod import build_hierarchical_tier, group_chunks_quadtree
     from ui.rna_helpers import register_classes, unregister_classes
     from ui.utils import (
         get_lod0_mesh_objects,
         get_selected_mesh_objects,
         resolve_asset_base_name,
-        resolve_blend_data,
         resolve_effective_asset_name,
         resolve_lod_context,
         safe_report,
@@ -68,10 +66,10 @@ def _resolve_chunk_props(context: Any) -> Any | None:
     return getattr(scene, "lod_tool", None) if scene is not None else None
 
 
-def _get_or_create_collection(bdata: Any, scene: Any, name: str) -> Any:
-    coll = bdata.collections.get(name)
+def _get_or_create_collection(scene: Any, name: str) -> Any:
+    coll = bpy.data.collections.get(name)
     if coll is None:
-        coll = bdata.collections.new(name=name)
+        coll = bpy.data.collections.new(name=name)
         scene.collection.children.link(coll)
     return coll
 
@@ -178,13 +176,12 @@ class LOD_OT_spatial_chunk_and_generate(Operator):
     def _slice_lod0_chunks(
         self,
         context: Any,
-        bdata: Any,
         mesh_objs: list[Any],
         grid_spec: SpatialGridSpec,
         base_name: str,
         props: Any,
     ) -> tuple[Any, list[Any]] | None:
-        lod0_coll = _get_or_create_collection(bdata, context.scene, f"{base_name}_Chunks_LOD0")
+        lod0_coll = _get_or_create_collection(context.scene, f"{base_name}_Chunks_LOD0")
         part_mode = props.chunk_partitioning_mode
         target_polys = int(props.adaptive_cluster_target_polys)
         chunk_objs_lod0: list[Any] = []
@@ -194,7 +191,7 @@ class LOD_OT_spatial_chunk_and_generate(Operator):
                 obj_base = (
                     source_obj.name.split("_LOD")[0].split("_Chunk")[0] if multi_mesh and source_obj.name else base_name
                 )
-                objs = MeshChunkSlicer.slice_and_partition(
+                objs = slice_and_partition(
                     source_obj=source_obj,
                     grid_spec=grid_spec,
                     base_name=obj_base,
@@ -202,7 +199,6 @@ class LOD_OT_spatial_chunk_and_generate(Operator):
                     partitioning_mode=part_mode,
                     target_cluster_polys=target_polys,
                     context=context,
-                    blend_data=bdata,
                 )
                 chunk_objs_lod0.extend(objs)
         except (OmniMeshError, ValueError, RuntimeError) as exc:
@@ -217,26 +213,25 @@ class LOD_OT_spatial_chunk_and_generate(Operator):
     @staticmethod
     def _generate_lod1_chunks(
         context: Any,
-        bdata: Any,
         chunk_objs_lod0: list[Any],
         lod0_coll: Any,
         base_name: str,
         lod1_ratio: float,
     ) -> tuple[Any, list[Any]]:
-        lod1_coll = _get_or_create_collection(bdata, context.scene, f"{base_name}_Chunks_LOD1")
+        lod1_coll = _get_or_create_collection(context.scene, f"{base_name}_Chunks_LOD1")
         chunk_objs_lod1: list[Any] = []
         with LayerCollectionGuard(getattr(context, "view_layer", None), [lod0_coll, lod1_coll]):
             for chunk_lod0 in chunk_objs_lod0:
                 c_data = chunk_lod0.data.copy()
                 c_data.name = f"{chunk_lod0.name}_LOD1_Mesh"
-                c_obj = bdata.objects.new(name=f"{chunk_lod0.name}_LOD1", object_data=c_data)
+                c_obj = bpy.data.objects.new(name=f"{chunk_lod0.name}_LOD1", object_data=c_data)
                 c_obj.matrix_world = chunk_lod0.matrix_world.copy()
                 lod1_coll.objects.link(c_obj)
                 try:
-                    MaterialOptimizer.consolidate_micro_materials(c_obj, area_threshold_pct=0.5)
+                    consolidate_micro_materials(c_obj, area_threshold_pct=0.5)
                 except OmniMeshError as exc:
                     logger.debug("Material consolidation skipped for chunk %s: %s", c_obj.name, exc)
-                MeshDecimator.execute_decimate_qem(
+                execute_decimate_qem(
                     obj=c_obj,
                     target_ratio=lod1_ratio,
                     use_curvature_weight=True,
@@ -251,7 +246,6 @@ class LOD_OT_spatial_chunk_and_generate(Operator):
     def _build_single_hlod_tier(
         self,
         context: Any,
-        bdata: Any,
         current_input_chunks: list[Any],
         base_name: str,
         tier_idx: int,
@@ -262,12 +256,10 @@ class LOD_OT_spatial_chunk_and_generate(Operator):
         use_voxel_shell: bool,
         voxel_size: float,
     ) -> list[Any]:
-        hlod_coll = _get_or_create_collection(bdata, context.scene, f"{base_name}_HLOD_LOD{tier_idx}")
-        clusters = RecursiveHLODManager.group_chunks_quadtree(
-            chunk_objs=current_input_chunks, grid_spec=grid_spec, stride=2
-        )
+        hlod_coll = _get_or_create_collection(context.scene, f"{base_name}_HLOD_LOD{tier_idx}")
+        clusters = group_chunks_quadtree(chunk_objs=current_input_chunks, grid_spec=grid_spec, stride=2)
         with LayerCollectionGuard(getattr(context, "view_layer", None), [hlod_coll]):
-            tier_hlod_objs = RecursiveHLODManager.build_hierarchical_tier(
+            tier_hlod_objs = build_hierarchical_tier(
                 parent_clusters=clusters,
                 base_name=base_name,
                 tier_index=tier_idx,
@@ -278,7 +270,6 @@ class LOD_OT_spatial_chunk_and_generate(Operator):
                 use_voxel_shell=(is_terminal and use_voxel_shell),
                 voxel_size=voxel_size,
                 context=context,
-                blend_data=bdata,
             )
         logger.info(
             "Generated Hierarchical HLOD LOD%d: %d clusters (ratio %.3f)",
@@ -291,7 +282,6 @@ class LOD_OT_spatial_chunk_and_generate(Operator):
     def _generate_hierarchical_hlod(
         self,
         context: Any,
-        bdata: Any,
         chunk_objs_lod1: list[Any],
         base_name: str,
         props: Any,
@@ -307,7 +297,6 @@ class LOD_OT_spatial_chunk_and_generate(Operator):
             try:
                 tier_hlod_objs = self._build_single_hlod_tier(
                     context,
-                    bdata,
                     current_input_chunks,
                     base_name,
                     tier_idx,
@@ -327,23 +316,21 @@ class LOD_OT_spatial_chunk_and_generate(Operator):
     def _generate_flat_hlod(
         self,
         context: Any,
-        bdata: Any,
         chunk_objs_lod1: list[Any],
         base_name: str,
         hlod_ratio: float,
     ) -> None:
-        hlod_coll = _get_or_create_collection(bdata, context.scene, f"{base_name}_HLOD_LOD2")
+        hlod_coll = _get_or_create_collection(context.scene, f"{base_name}_HLOD_LOD2")
         with LayerCollectionGuard(getattr(context, "view_layer", None), [hlod_coll]):
             try:
-                hlod_obj = HLODClusterMerger.merge_chunks_for_hlod(
+                hlod_obj = merge_chunks_for_hlod(
                     chunk_objs=chunk_objs_lod1,
                     hlod_name=f"{base_name}_HLOD_LOD2",
                     target_collection=hlod_coll,
                     weld_dist=0.002,
-                    blend_data=bdata,
                 )
                 if hlod_obj:
-                    MeshDecimator.execute_decimate_qem(
+                    execute_decimate_qem(
                         obj=hlod_obj,
                         target_ratio=hlod_ratio,
                         use_curvature_weight=False,
@@ -358,7 +345,6 @@ class LOD_OT_spatial_chunk_and_generate(Operator):
     def _generate_hlod_tiers(
         self,
         context: Any,
-        bdata: Any,
         chunk_objs_lod1: list[Any],
         base_name: str,
         props: Any,
@@ -370,7 +356,6 @@ class LOD_OT_spatial_chunk_and_generate(Operator):
         if bool(props.enable_hierarchical_hlod) and len(props.lods) >= 3:
             self._generate_hierarchical_hlod(
                 context=context,
-                bdata=bdata,
                 chunk_objs_lod1=chunk_objs_lod1,
                 base_name=base_name,
                 props=props,
@@ -381,7 +366,6 @@ class LOD_OT_spatial_chunk_and_generate(Operator):
             return
         self._generate_flat_hlod(
             context=context,
-            bdata=bdata,
             chunk_objs_lod1=chunk_objs_lod1,
             base_name=base_name,
             hlod_ratio=hlod_ratio,
@@ -393,7 +377,7 @@ class LOD_OT_spatial_chunk_and_generate(Operator):
         props = _resolve_chunk_props(context)
         if props is None:
             return {"CANCELLED"}
-        bdata = resolve_blend_data(context)
+        bdata = bpy.data if bpy is not None else None
         if bdata is None:
             safe_report(self, {"ERROR"}, "BlendData is not available for spatial chunking.")
             return {"CANCELLED"}
@@ -419,20 +403,18 @@ class LOD_OT_spatial_chunk_and_generate(Operator):
             grid_spec.cell_size_y,
         )
 
-        lod0_result = self._slice_lod0_chunks(context, bdata, mesh_objs, grid_spec, base_name, props)
+        lod0_result = self._slice_lod0_chunks(context, mesh_objs, grid_spec, base_name, props)
         if lod0_result is None:
             return {"CANCELLED"}
         lod0_coll, chunk_objs_lod0 = lod0_result
         lod1_ratio, hlod_ratio = self._resolve_decimation_ratios(props)
         try:
-            _, chunk_objs_lod1 = self._generate_lod1_chunks(
-                context, bdata, chunk_objs_lod0, lod0_coll, base_name, lod1_ratio
-            )
+            _, chunk_objs_lod1 = self._generate_lod1_chunks(context, chunk_objs_lod0, lod0_coll, base_name, lod1_ratio)
         except OmniMeshError as exc:
             safe_report(self, {"ERROR"}, f"LOD1 chunk generation failed: {exc}")
             return {"CANCELLED"}
 
-        self._generate_hlod_tiers(context, bdata, chunk_objs_lod1, base_name, props, grid_spec, hlod_ratio)
+        self._generate_hlod_tiers(context, chunk_objs_lod1, base_name, props, grid_spec, hlod_ratio)
         safe_report(
             self, {"INFO"}, f"Successfully generated {len(chunk_objs_lod0)} chunks with seam protection and HLOD."
         )

@@ -23,12 +23,12 @@ try:
     from ..core.metrics import compute_vertical_fov
     from ..core.simulator import LODSimulatorEngine, extract_viewport_camera_params
     from .rna_helpers import register_classes, unregister_classes
-    from .utils import resolve_blend_data, safe_report, tag_view3d_redraw
+    from .utils import safe_report, tag_view3d_redraw
 except (ImportError, ValueError):
     from core.metrics import compute_vertical_fov
     from core.simulator import LODSimulatorEngine, extract_viewport_camera_params
     from ui.rna_helpers import register_classes, unregister_classes
-    from ui.utils import resolve_blend_data, safe_report, tag_view3d_redraw
+    from ui.utils import safe_report, tag_view3d_redraw
 
 
 def _extract_area_view3d(area: Any) -> tuple[Any | None, Any | None, Any | None]:
@@ -177,11 +177,11 @@ class LOD_OT_toggle_simulator(Operator):
             except (RuntimeError, AttributeError) as exc:
                 logger.debug("Side-by-side reset skipped before simulator start: %s", exc)
 
-        bdata = resolve_blend_data(context)
+        bdata = bpy.data if bpy is not None else None
         if bdata is None:
             safe_report(self, {"ERROR"}, "BlendData is not available for LOD Simulator.")
             return {"CANCELLED"}
-        tracked_count = LODSimulatorEngine.index_scene_assets(scene, blend_data=bdata)
+        tracked_count = LODSimulatorEngine.index_scene_assets(scene)
         if tracked_count == 0:
             safe_report(self, {"WARNING"}, "No LOD collections found in scene. Generate LODs first.")
             props.is_simulator_active = False
@@ -244,11 +244,11 @@ class LOD_OT_reset_virtual_distance(Operator):
 
         props.virtual_distance_override = 0.0
         props.last_scrub_status = ""
-        bdata = resolve_blend_data(context)
+        bdata = bpy.data if bpy is not None else None
         if bdata is None:
             safe_report(self, {"ERROR"}, "BlendData is not available to reset virtual distance.")
             return {"CANCELLED"}
-        LODSimulatorEngine.reset_distance_scrub(context, blend_data=bdata)
+        LODSimulatorEngine.reset_distance_scrub(context)
         tag_view3d_redraw(context)
         return {"FINISHED"}
 

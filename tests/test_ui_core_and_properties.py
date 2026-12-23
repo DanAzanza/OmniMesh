@@ -188,9 +188,6 @@ def test_utils_is_object_valid_and_quad_triangle_count_and_dedup() -> None:
         items = utils.get_asset_enum_items(None, ctx)
         assert any(it[0] == "NONE" for it in items)
 
-    # resolve_blend_data prefers context.blend_data
-    ctx.blend_data = "explicit_bdata"
-    assert utils.resolve_blend_data(ctx) == "explicit_bdata"
     utils.invalidate_asset_cache()
     assert utils._CACHED_ASSET_ITEMS == []
 

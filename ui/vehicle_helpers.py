@@ -4,7 +4,15 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    import bpy
+else:
+    try:
+        import bpy
+    except ImportError:
+        bpy = None
 
 try:
     from ..exporters._msfs_cfg_helpers import read_obj_euler_xyz, relative_pos_bu
@@ -55,7 +63,6 @@ def _find_datum_in_objects(objects: Any) -> Any | None:
 
 def find_scene_datum(
     context: Any,
-    bdata: Any,
     *,
     preferred_col: Any = None,
     asset_name: str = "",
@@ -65,7 +72,7 @@ def find_scene_datum(
         found = _find_datum_in_objects(preferred_col.objects)
         if found is not None:
             return found
-    bdata_objs = getattr(bdata, "objects", None) if bdata is not None else None
+    bdata_objs = getattr(bpy.data, "objects", None) if bpy is not None else None
     if bdata_objs is not None:
         if asset_name and asset_name not in ("AUTO", "NONE"):
             scoped = bdata_objs.get(f"{asset_name}_Datum")

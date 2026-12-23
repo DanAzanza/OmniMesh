@@ -100,6 +100,7 @@ def test_engine_import_collection_hierarchy(monkeypatch: pytest.MonkeyPatch):
     and Cameras directly under LOD0, while LOD1..N remain siblings under root.
     """
     from unittest.mock import MagicMock
+    import core.hierarchy as hierarchy_mod
     import ui.utils as ui_utils
 
     class MockCollection:
@@ -134,10 +135,10 @@ def test_engine_import_collection_hierarchy(monkeypatch: pytest.MonkeyPatch):
 
     mock_scene_col = MockCollection("Scene Collection")
     mock_context = MagicMock()
-    mock_context.blend_data = mock_bpy.data
     mock_context.scene.collection = mock_scene_col
 
     monkeypatch.setattr(ui_utils, "bpy", mock_bpy)
+    monkeypatch.setattr(hierarchy_mod, "bpy", mock_bpy)
 
     # 1. Create root and LOD0
     root = ui_utils.get_or_create_engine_import_collection(mock_context, "Aircraft", "PACKAGE_ROOT")
@@ -185,6 +186,7 @@ def test_variante_a_multi_model_and_variant_collections(monkeypatch: pytest.Monk
     for Exterior, Interior, and Variants, with config collections properly nested under _Config.
     """
     from unittest.mock import MagicMock
+    import core.hierarchy as hierarchy_mod
     import ui.utils as ui_utils
 
     class MockCollection:
@@ -223,10 +225,10 @@ def test_variante_a_multi_model_and_variant_collections(monkeypatch: pytest.Monk
 
     mock_scene_col = MockCollection("Scene Collection")
     mock_context = MagicMock()
-    mock_context.blend_data = mock_bpy.data
     mock_context.scene.collection = mock_scene_col
 
     monkeypatch.setattr(ui_utils, "bpy", mock_bpy)
+    monkeypatch.setattr(hierarchy_mod, "bpy", mock_bpy)
 
     # 1. Base / Exterior Model
     ext_root = ui_utils.get_or_create_engine_import_collection(mock_context, "Wasm_Aircraft", "ROOT")

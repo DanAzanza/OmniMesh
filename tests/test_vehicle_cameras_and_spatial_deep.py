@@ -202,7 +202,6 @@ def _make_context(mock_bpy: _MockBpy, props: _MockCamProps) -> Any:
 
     return SimpleNamespace(
         scene=_MockScene(),
-        blend_data=mock_bpy.data,
         active_object=None,
         screen=screen,
         evaluated_depsgraph_get=lambda: object(),
@@ -275,7 +274,7 @@ def test_vehicle_cameras_import_export_look_restore_align_and_errors(tmp_path: P
         assert props.msfs_spatial_status == "Imported 2 cameras"
 
         # Parse error branch during import
-        with patch.object(vehicle_camera_ops.MSFSCSTParser, "parse_cameras_file", side_effect=OSError("bad cam")):
+        with patch.object(vehicle_camera_ops, "parse_cameras_file", side_effect=OSError("bad cam")):
             assert imp_op.execute(ctx) == {"CANCELLED"}
             assert "ERROR" in imp_reports[-1][0]
 
@@ -319,9 +318,7 @@ def test_vehicle_cameras_import_export_look_restore_align_and_errors(tmp_path: P
         assert exp_op.execute(ctx) == {"FINISHED"}
         assert "Synced 2 cameras" in props.msfs_spatial_status
 
-        with patch.object(
-            vehicle_camera_ops.MSFSCSTParser, "serialize_and_save_cameras", side_effect=OSError("disk full")
-        ):
+        with patch.object(vehicle_camera_ops, "serialize_and_save_cameras", side_effect=OSError("disk full")):
             assert exp_op.execute(ctx) == {"CANCELLED"}
             assert "ERROR" in exp_reports[-1][0]
 

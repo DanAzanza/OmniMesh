@@ -15,23 +15,20 @@ from dataclasses import dataclass
 import logging
 import math
 import re
-from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from .compat import set_length_unit
-from .exceptions import CollectionHierarchyError, DependencyInjectionError
+from .exceptions import CollectionHierarchyError
 
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     import bpy
-    from bpy.types import BlendData
 else:
     try:
         import bpy
-        from bpy.types import BlendData
     except ImportError:
         bpy = None
-        BlendData = object
 
 CollectionColorTag = Literal[
     "NONE",
@@ -77,10 +74,6 @@ _TECH_SUFFIXES: tuple[str, ...] = (
     "_HLOD",
     "_Mesh",
 )
-
-
-class _ColorTagProto(Protocol):
-    color_tag: CollectionColorTag
 
 
 def sanitize_asset_name(raw_name: str) -> str:
@@ -236,7 +229,7 @@ def _ensure_root_asset_collection(
 
     root_col["_omnimesh_role"] = "MODEL_ROOT"
     if apply_color_tags:
-        cast(_ColorTagProto, root_col).color_tag = COLLECTION_COLOR_TAGS.get("ROOT", "COLOR_08")
+        root_col.color_tag = COLLECTION_COLOR_TAGS.get("ROOT", "COLOR_08")
     return root_col
 
 
@@ -271,7 +264,7 @@ def _ensure_sub_collection(
 
     sub_col["_omnimesh_role"] = role_key
     if apply_color_tags:
-        cast(_ColorTagProto, sub_col).color_tag = COLLECTION_COLOR_TAGS.get(role_key, "NONE")
+        sub_col.color_tag = COLLECTION_COLOR_TAGS.get(role_key, "NONE")
     return sub_col
 
 
@@ -279,18 +272,12 @@ def setup_asset_collections(
     context: bpy.types.Context | None,
     asset_name: str,
     options: AssetCollectionOptions | None = None,
-    *,
-    bpy_module: object = None,
-    blend_data: BlendData,
 ) -> dict[str, bpy.types.Collection]:
     """Creates or retrieves the standardized OmniMesh asset collection hierarchy."""
-    if blend_data is None:
-        raise DependencyInjectionError("setup_asset_collections requires explicit blend_data injection.")
-    _bpy = bpy_module if bpy_module is not None else bpy
-    if not _bpy or not context:
+    if bpy is None or not context:
         return {}
 
-    bdata_cols = blend_data.collections
+    bdata_cols = bpy.data.collections
     if bdata_cols is None:
         return {}
 

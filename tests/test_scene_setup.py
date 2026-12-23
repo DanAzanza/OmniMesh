@@ -255,23 +255,24 @@ def test_configure_game_scene_settings_with_viewports():
 
 
 def test_setup_asset_collections_hierarchy():
+    from unittest.mock import patch
+
     dummy_bpy = DummyBpy()
     scene = DummyScene()
     ctx = DummyContext(scene=scene)
 
-    colls = setup_asset_collections(
-        ctx,
-        "SuperCar",
-        options=AssetCollectionOptions(
-            create_lod0=True,
-            create_colliders=True,
-            create_helpers=True,
-            create_config=True,
-            apply_color_tags=True,
-        ),
-        bpy_module=dummy_bpy,
-        blend_data=dummy_bpy.data,
-    )
+    with patch("core.scene_setup.bpy", dummy_bpy):
+        colls = setup_asset_collections(
+            ctx,
+            "SuperCar",
+            options=AssetCollectionOptions(
+                create_lod0=True,
+                create_colliders=True,
+                create_helpers=True,
+                create_config=True,
+                apply_color_tags=True,
+            ),
+        )
 
     assert "root" in colls
     assert "lod0" in colls
@@ -311,22 +312,23 @@ def test_setup_asset_collections_hierarchy():
 
 
 def test_assign_objects_to_asset_hierarchy():
+    from unittest.mock import patch
+
     dummy_bpy = DummyBpy()
     scene = DummyScene()
     ctx = DummyContext(scene=scene)
 
-    colls = setup_asset_collections(
-        ctx,
-        "Drone",
-        options=AssetCollectionOptions(
-            create_lod0=True,
-            create_colliders=True,
-            create_helpers=True,
-            create_config=True,
-        ),
-        bpy_module=dummy_bpy,
-        blend_data=dummy_bpy.data,
-    )
+    with patch("core.scene_setup.bpy", dummy_bpy):
+        colls = setup_asset_collections(
+            ctx,
+            "Drone",
+            options=AssetCollectionOptions(
+                create_lod0=True,
+                create_colliders=True,
+                create_helpers=True,
+                create_config=True,
+            ),
+        )
 
     # Prepare loose objects in scene collection
     initial_col = DummyCollection("Collection")
@@ -385,16 +387,17 @@ def test_assign_objects_to_asset_hierarchy():
 
 def test_assign_objects_to_asset_hierarchy_records_link_warnings() -> None:
     """Verify collection link failures are surfaced in summary['link_warnings'] instead of dropped."""
+    from unittest.mock import patch
+
     dummy_bpy = DummyBpy()
     scene = DummyScene()
     ctx = DummyContext(scene=scene)
-    colls = setup_asset_collections(
-        ctx,
-        "WarnAsset",
-        options=AssetCollectionOptions(create_lod0=True),
-        bpy_module=dummy_bpy,
-        blend_data=dummy_bpy.data,
-    )
+    with patch("core.scene_setup.bpy", dummy_bpy):
+        colls = setup_asset_collections(
+            ctx,
+            "WarnAsset",
+            options=AssetCollectionOptions(create_lod0=True),
+        )
 
     def _fail_link(_obj: Any) -> None:
         raise RuntimeError("link rejected")
@@ -410,7 +413,7 @@ def test_assign_objects_to_asset_hierarchy_records_link_warnings() -> None:
 def test_scene_setup_validation_cavity_di_and_clean_return() -> None:
     """Verify SceneStandardOptions validation, cavity preservation, DI fail-closed, and clean collection dicts."""
     import pytest
-    from core.exceptions import CollectionHierarchyError, DependencyInjectionError
+    from core.exceptions import CollectionHierarchyError
 
     with pytest.raises(ValueError, match="unit_scale"):
         SceneStandardOptions(unit_scale=0.0)
@@ -430,10 +433,6 @@ def test_scene_setup_validation_cavity_di_and_clean_return() -> None:
     assert space.shading.show_cavity is False
     assert space.shading.cavity_type == "WORLD"
 
-    # blend_data=None fails closed with DependencyInjectionError
-    with pytest.raises(DependencyInjectionError, match="blend_data"):
-        setup_asset_collections(ctx, "Test", blend_data=None)  # type: ignore[arg-type]
-
     # Collection link failure raises CollectionHierarchyError instead of polluting collection dict
     dummy_bpy = DummyBpy()
     dummy_bpy.data.collections.new("OrphanRoot")
@@ -441,6 +440,8 @@ def test_scene_setup_validation_cavity_di_and_clean_return() -> None:
     def _fail_scene_link(_col: Any) -> None:
         raise RuntimeError("scene locked")
 
+    from unittest.mock import patch
+
     scene.collection.children.link = _fail_scene_link  # type: ignore[method-assign]
-    with pytest.raises(CollectionHierarchyError, match="OrphanRoot"):
-        setup_asset_collections(ctx, "OrphanRoot", bpy_module=dummy_bpy, blend_data=dummy_bpy.data)
+    with patch("core.scene_setup.bpy", dummy_bpy), pytest.raises(CollectionHierarchyError, match="OrphanRoot"):
+        setup_asset_collections(ctx, "OrphanRoot")

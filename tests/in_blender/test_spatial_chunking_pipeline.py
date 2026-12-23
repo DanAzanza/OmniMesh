@@ -57,7 +57,7 @@ class TestSpatialChunkingPipeline(unittest.TestCase):
 
     def test_spatial_chunk_and_hlod_generation(self) -> None:
         """Verify spatial chunking partitions meshes and builds HLOD clusters."""
-        from core.chunk_merger import HLODClusterMerger
+        from core.chunk_merger import merge_chunks_for_hlod
 
         with in_blender_sandbox() as scene:
             if scene is None or bpy is None:
@@ -71,12 +71,11 @@ class TestSpatialChunkingPipeline(unittest.TestCase):
             hlod_col = bpy.data.collections.new("SM_ChunkTest_HLOD")
             scene.collection.children.link(hlod_col)
 
-            merged = HLODClusterMerger.merge_chunks_for_hlod(
+            merged = merge_chunks_for_hlod(
                 chunk_objs=mesh_objs,
                 hlod_name="SM_ChunkTest_HLOD_Merged",
                 target_collection=hlod_col,
                 weld_dist=0.005,
-                blend_data=bpy.data,
             )
             self.assertIsNotNone(merged)
             if merged:
@@ -86,7 +85,7 @@ class TestSpatialChunkingPipeline(unittest.TestCase):
     def test_mirrored_chunk_merge_preserves_positive_signed_volume(self) -> None:
         """Verify negative-determinant chunk merges reverse winding so outward mesh volume remains positive."""
         import bmesh
-        from core.chunk_merger import HLODClusterMerger
+        from core.chunk_merger import merge_chunks_for_hlod
 
         with in_blender_sandbox() as scene:
             if scene is None or bpy is None:
@@ -109,11 +108,10 @@ class TestSpatialChunkingPipeline(unittest.TestCase):
             obj_mirrored = _make_cube("MirroredChunk", (3.0, 0.0, 0.0), (-1.0, 1.0, 1.0))
             scene.view_layers[0].update()
 
-            merged = HLODClusterMerger.merge_chunks_for_hlod(
+            merged = merge_chunks_for_hlod(
                 [obj_ref, obj_mirrored],
                 "SM_Mirrored_HLOD",
                 None,
-                blend_data=bpy.data,
             )
             self.assertIsNotNone(merged)
             if merged is not None:

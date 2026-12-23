@@ -26,12 +26,12 @@ try:
     from ..core.exceptions import OmniMeshError
     from ..core.interaction_volumes import create_interaction_volume
     from .rna_helpers import register_classes, unregister_classes
-    from .utils import resolve_asset_base_name, resolve_blend_data, resolve_effective_asset_name, safe_report
+    from .utils import resolve_asset_base_name, resolve_effective_asset_name, safe_report
 except (ImportError, ValueError):
     from core.exceptions import OmniMeshError
     from core.interaction_volumes import create_interaction_volume
     from ui.rna_helpers import register_classes, unregister_classes
-    from ui.utils import resolve_asset_base_name, resolve_blend_data, resolve_effective_asset_name, safe_report
+    from ui.utils import resolve_asset_base_name, resolve_effective_asset_name, safe_report
 
 
 class OMNIMESH_OT_add_interaction_volume(Operator):
@@ -77,10 +77,6 @@ class OMNIMESH_OT_add_interaction_volume(Operator):
             parent_to_active = True
 
         parent_obj = active_obj if (parent_to_active and active_is_mesh) else None
-        bdata = resolve_blend_data(context)
-        if bdata is None:
-            safe_report(self, {"ERROR"}, "BlendData is not available for creating interaction volume.")
-            return {"CANCELLED"}
 
         try:
             vol = create_interaction_volume(
@@ -91,7 +87,6 @@ class OMNIMESH_OT_add_interaction_volume(Operator):
                 role=role,
                 size=size,
                 parent_obj=parent_obj,
-                blend_data=bdata,
             )
         except (OmniMeshError, ValueError, RuntimeError) as exc:
             safe_report(self, {"ERROR"}, f"Failed creating interaction volume: {exc}")

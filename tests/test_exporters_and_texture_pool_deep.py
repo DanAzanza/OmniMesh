@@ -17,7 +17,7 @@ from core.msfs.project_scanner import _safe_glob
 from core.msfs.spatial_parsers import _parse_legacy_light_fields
 from core.msfs.transforms import parse_float_triple, parse_float_value
 from core.texture_pool import TexturePoolManager
-from core.texture_resolver import PBRTextureResolver
+from core.texture_resolver import deduce_texture_type
 from exporters import ue5_export, unity_export
 from exporters.engine_export import AssetMeshResolver
 
@@ -99,14 +99,12 @@ def _make_ue5_context(bdata_objs: _FakeBDataObjs) -> Any:
     )
     vl = SimpleNamespace(objects=SimpleNamespace(active=None), layer_collection=layer_col)
     scene = SimpleNamespace(collection=scene_collection)
-    bdata = SimpleNamespace(objects=bdata_objs)
     return SimpleNamespace(
         mode="EDIT_MESH",
         selected_objects=[],
         active_object=None,
         view_layer=vl,
         scene=scene,
-        blend_data=bdata,
     )
 
 
@@ -132,7 +130,7 @@ def test_ue5_exporter_skinned_impostor_chunked_and_existing_empty(tmp_path: Path
         armature_obj=arm,
     )
 
-    fake_bpy = MagicMock()
+    fake_bpy = MagicMock(data=SimpleNamespace(objects=bdata_objs))
     with (
         patch.object(ue5_export, "bpy", fake_bpy),
         patch.object(AssetMeshResolver, "resolve_payload", return_value=payload),
@@ -212,8 +210,8 @@ def test_ue5_and_unity_negative_boundaries_and_rollback_warnings(
     # OSError creating export_dir (file blocking directory creation)
     blocking_file = tmp_path / "blocker"
     blocking_file.write_text("file", encoding="utf-8")
-    fake_bpy = MagicMock()
-    ctx = _make_ue5_context(_FakeBDataObjs())
+    fake_bpy = MagicMock(data=SimpleNamespace(objects=_FakeBDataObjs()))
+    ctx = _make_ue5_context(fake_bpy.data.objects)
     with patch.object(ue5_export, "bpy", fake_bpy):
         ok, msg = ue5_export.UE5Exporter.export_asset(ctx, str(blocking_file), "Asset")
         assert ok is False and "Failed creating export directory" in msg
@@ -228,7 +226,6 @@ def test_ue5_and_unity_negative_boundaries_and_rollback_warnings(
         active_object=None,
         view_layer=SimpleNamespace(objects=SimpleNamespace(active=None)),
         scene=SimpleNamespace(collection=SimpleNamespace(objects=SimpleNamespace(link=lambda o: None))),
-        blend_data=SimpleNamespace(objects=None),
     )
     mesh_obj = _ObjMock("M0")
     payload_single = SimpleNamespace(
@@ -240,7 +237,7 @@ def test_ue5_and_unity_negative_boundaries_and_rollback_warnings(
         armature_obj=None,
     )
     with (
-        patch.object(ue5_export, "bpy", fake_bpy),
+        patch.object(ue5_export, "bpy", MagicMock(data=SimpleNamespace(objects=None))),
         patch.object(AssetMeshResolver, "resolve_payload", return_value=payload_single),
     ):
         ok_no_empty, msg_no_empty = ue5_export.UE5Exporter.export_asset(ctx_no_bdata, str(tmp_path), "Asset")
@@ -321,14 +318,14 @@ def test_texture_pool_manager_roundtrip_and_negative_boundaries(tmp_path: Path) 
 def test_megascans_naming_and_refactored_msfs_preset_guards(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     """Verify realistic FabLibrary/MSFS PBR texture resolution and newly extracted parser/preset guards."""
     dummy_node = SimpleNamespace(label="", name="TexNode", outputs=[])
-    assert PBRTextureResolver.deduce_texture_type(dummy_node, "Concrete_Basecolor.JPG") == "ALBEDO"  # type: ignore[arg-type]
-    assert PBRTextureResolver.deduce_texture_type(dummy_node, "Concrete_Normal.JPG") == "NORMAL"  # type: ignore[arg-type]
-    assert PBRTextureResolver.deduce_texture_type(dummy_node, "Concrete_Roughness.JPG") == "ROUGHNESS"  # type: ignore[arg-type]
-    assert PBRTextureResolver.deduce_texture_type(dummy_node, "Concrete_Metalness.JPG") == "METALLIC"  # type: ignore[arg-type]
-    assert PBRTextureResolver.deduce_texture_type(dummy_node, "Concrete_AO.JPG") == "OCCLUSION"  # type: ignore[arg-type]
-    assert PBRTextureResolver.deduce_texture_type(dummy_node, "Concrete_Displacement.JPG") == "HEIGHT"  # type: ignore[arg-type]
-    assert PBRTextureResolver.deduce_texture_type(dummy_node, "Foliage_Opacity.PNG") == "ALPHA"  # type: ignore[arg-type]
-    assert PBRTextureResolver.deduce_texture_type(dummy_node, "T_Wing_COMP.PNG") == "COMP"  # type: ignore[arg-type]
+    assert deduce_texture_type(dummy_node, "Concrete_Basecolor.JPG") == "ALBEDO"  # type: ignore[arg-type]
+    assert deduce_texture_type(dummy_node, "Concrete_Normal.JPG") == "NORMAL"  # type: ignore[arg-type]
+    assert deduce_texture_type(dummy_node, "Concrete_Roughness.JPG") == "ROUGHNESS"  # type: ignore[arg-type]
+    assert deduce_texture_type(dummy_node, "Concrete_Metalness.JPG") == "METALLIC"  # type: ignore[arg-type]
+    assert deduce_texture_type(dummy_node, "Concrete_AO.JPG") == "OCCLUSION"  # type: ignore[arg-type]
+    assert deduce_texture_type(dummy_node, "Concrete_Displacement.JPG") == "HEIGHT"  # type: ignore[arg-type]
+    assert deduce_texture_type(dummy_node, "Foliage_Opacity.PNG") == "ALPHA"  # type: ignore[arg-type]
+    assert deduce_texture_type(dummy_node, "T_Wing_COMP.PNG") == "COMP"  # type: ignore[arg-type]
 
     # parse_float_value & parse_float_triple malformed boundaries
     with caplog.at_level(logging.WARNING):
@@ -373,22 +370,19 @@ def test_megascans_naming_and_refactored_msfs_preset_guards(tmp_path: Path, capl
 
 def test_passthrough_copy_raises_export_error_on_os_error(tmp_path: Path) -> None:
     from core.exceptions import ExportPipelineError
-    from core.textures import TextureChannelPacker
-    from tests.conftest import MockBlendData
+    from core.textures import _try_passthrough_copy
 
     src_png = tmp_path / "src.png"
     src_png.write_bytes(b"png")
     img = MagicMock(filepath=str(src_png), size=(16, 16))
     channels = {"rgb": {"target": "Base Color"}}
     with (
-        patch.object(TextureChannelPacker, "trace_upstream_channel", return_value=(img, 0, False, None)),
+        patch("core.textures.trace_upstream_channel", return_value=(img, 0, False, None)),
         patch("core.textures.bpy", MagicMock(path=MagicMock(abspath=lambda p, **_kw: p))),
         patch("core.textures.shutil.copy2", side_effect=OSError("disk full")),
         pytest.raises(ExportPipelineError),
     ):
-        TextureChannelPacker._try_passthrough_copy(
-            MagicMock(), channels, (16, 16), 8, str(tmp_path / "out.png"), blend_data=MockBlendData()
-        )
+        _try_passthrough_copy(MagicMock(), channels, (16, 16), 8, str(tmp_path / "out.png"))
 
 
 def test_impostor_export_per_engine_contract_and_negative(tmp_path: Path) -> None:

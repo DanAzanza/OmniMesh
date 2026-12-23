@@ -13,10 +13,21 @@ import math
 from typing import TYPE_CHECKING, cast
 
 from .compat import safe_free_bmesh
-from .decimator import DecimateDelimit, MeshDecimator
-from .exceptions import CollectionHierarchyError, DependencyInjectionError, OmniMeshError
-from .gpu_occlusion import GPUOcclusionRenderer
-from .hierarchy import CollectionCloneDAG, LayerCollectionGuard, safe_remove_collection_objects
+from .decimator import (
+    DecimateDelimit,
+    apply_planar_limited_dissolve,
+    execute_decimate_qem,
+    purge_all_shape_keys,
+    reset_shape_keys_to_basis,
+)
+from .exceptions import CollectionHierarchyError, OmniMeshError
+from .gpu_occlusion import is_available
+from .hierarchy import (
+    LayerCollectionGuard,
+    safe_remove_collection_objects,
+    clone_collection_hierarchy,
+    get_or_create_sibling_collection,
+)
 from .lod_protocols import LODSettingsProtocol, LODTierProtocol
 from .lod_setup import (
     cleanup_stale_lod_collections,
@@ -35,15 +46,15 @@ from .lod_stats import (
     _count_triangles,
     _will_run_qem,
 )
-from .material_analyzer import MSFSMaterialAnalyzer
-from .materials import MaterialOptimizer
+from .material_analyzer import is_decal_mesh
+from .materials import consolidate_micro_materials
 from .metrics import CoupledTolerances, compute_coupled_tolerances, compute_distance_from_screen_size
-from .modifiers import ModifierManager
-from .normals import NormalManager
-from .occlusion import HardenedOcclusionCuller
-from .rigging import KinematicBonePruner, WeightSanitizer, armature_rest_pose_context
-from .sanitizer import MeshSanitizer, SanitizeOptions
-from .slender import SlenderFeatureCuller
+from .modifiers import apply_all_modifiers_in_place, has_unapplied_modifiers
+from .normals import reproject_custom_split_normals
+from .occlusion import cull_interior_faces
+from .rigging import armature_rest_pose_context, prune_kinematic_subtrees, normalize_and_clamp_weights
+from .sanitizer import SanitizeOptions, sanitize_mesh_full
+from .slender import MAX_RELATIVE_CULL_FRACTION, cull_slender_features
 from .units import get_scene_unit_scale, meters_to_bu
 
 logger = logging.getLogger(__name__)
@@ -51,16 +62,13 @@ logger = logging.getLogger(__name__)
 if TYPE_CHECKING:
     import bmesh
     import bpy
-    from bpy.types import BlendData
 else:
     try:
         import bmesh
         import bpy
-        from bpy.types import BlendData
     except ImportError:
         bpy = None
         bmesh = None
-        BlendData = object
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,14 +86,13 @@ class _LODRunContext:
     fov_v: float
     max_influences: int
     context: bpy.types.Context
-    blend_data: BlendData
     unit_scale: float = 1.0
     total_lod0_tris: int = 0
 
 
 def _run_bmesh_sanitize_pass(bm: bmesh.types.BMesh) -> bool:
     """Runs full LOD0 mesh sanitization and returns True if geometry was altered."""
-    san_stats = MeshSanitizer.sanitize_mesh_full(bm, options=SanitizeOptions())
+    san_stats = sanitize_mesh_full(bm, options=SanitizeOptions())
     return any((v is True or (isinstance(v, int) and not isinstance(v, bool) and v > 0)) for v in san_stats.values())
 
 
@@ -108,9 +115,9 @@ def _run_bmesh_visibility_cull_pass(
 
     if run_occlusion:
         delta_world_bu = meters_to_bu(tolerances.delta_world, run_ctx.unit_scale)
-        max_cull_delta = max(1e-4, run_ctx.radius_bu * SlenderFeatureCuller.MAX_RELATIVE_CULL_FRACTION)
+        max_cull_delta = max(1e-4, run_ctx.radius_bu * MAX_RELATIVE_CULL_FRACTION)
         occ_delta_bu = min(delta_world_bu, max_cull_delta) if use_unified_gpu else None
-        occ_res = HardenedOcclusionCuller.cull_interior_faces(
+        occ_res = cull_interior_faces(
             target_obj,
             bm,
             ray_density=int(props.occlusion_ray_density),
@@ -124,7 +131,7 @@ def _run_bmesh_visibility_cull_pass(
             bm_dirty = True
 
     if run_slender and not gpu_subpixel_handled:
-        res_slender = SlenderFeatureCuller.cull_slender_features(
+        res_slender = cull_slender_features(
             bm,
             screen_size_pct=screen_pct,
             root_radius_m=run_ctx.radius_bu,
@@ -157,7 +164,7 @@ def _run_bmesh_planar_pass(
         if pin_uv:
             planar_delimit.add("UV")
         faces_before = len(bm.faces)
-        MeshDecimator.apply_planar_limited_dissolve(bm, math.radians(planar_deg), delimit=planar_delimit)
+        apply_planar_limited_dissolve(bm, math.radians(planar_deg), delimit=planar_delimit)
         if len(bm.faces) != faces_before:
             planar_applied = True
             bm_dirty = True
@@ -190,7 +197,7 @@ def _run_tier_bmesh_stage(
     screen_pct = float(tier.screen_size_pct)
     initial_tris = _count_triangles(target_mesh)
     run_sanitize = is_from_lod0
-    gpu_visibility_available = GPUOcclusionRenderer.is_available()
+    gpu_visibility_available = is_available()
     occlusion_start = int(props.occlusion_lod_start)
     use_unified_gpu = gpu_visibility_available and bool(props.enable_slender_culling)
     run_occlusion = bool(props.enable_occlusion_culling) and (
@@ -249,7 +256,7 @@ def _prune_subpixel_bones_for_tier(
         if float(tier.distance_m) > 0.0
         else compute_distance_from_screen_size(run_ctx.radius, float(tier.screen_size_pct) / 100.0, run_ctx.fov_v)
     )
-    KinematicBonePruner.prune_kinematic_subtrees(
+    prune_kinematic_subtrees(
         target_obj,
         run_ctx.armature_obj,
         screen_distance_m=meters_to_bu(screen_dist_m, run_ctx.unit_scale),
@@ -284,7 +291,7 @@ def _apply_tier_qem(
     if bool(run_ctx.props.pin_material_borders):
         delimit.add("MATERIAL")
 
-    MeshDecimator.execute_decimate_qem(
+    execute_decimate_qem(
         target_obj,
         effective_qem_ratio,
         use_curvature_weight=False,
@@ -326,7 +333,7 @@ def _sanitize_and_decimate_tier_mesh(
     )
 
     area_crit_bu2 = tolerances.area_crit / (run_ctx.unit_scale * run_ctx.unit_scale)
-    MaterialOptimizer.consolidate_micro_materials(
+    consolidate_micro_materials(
         target_obj,
         area_crit=area_crit_bu2,
         preserve_slot_indexing=bool(props.preserve_slot_indexing),
@@ -386,7 +393,7 @@ def _process_tier_object(
     lod0_count = len(run_ctx.lod0_mesh_objs)
     is_from_lod0 = source_obj == lod0_obj
     sub_name = f"{lod0_obj.name}_LOD{tier_idx}" if lod0_count > 1 else f"{run_ctx.base_name}_LOD{tier_idx}"
-    remove_existing_tier_object(sub_name, protected, blend_data=run_ctx.blend_data)
+    remove_existing_tier_object(sub_name, protected)
 
     lod_obj = clone_mesh_object(source_obj, sub_name, tier_coll, tier_pivot, prev_pivots, run_ctx.context)
     if lod_obj is None or lod_obj.data is None:
@@ -396,15 +403,15 @@ def _process_tier_object(
 
     if is_from_lod0:
         if bool(props.purge_shape_keys):
-            MeshDecimator.purge_all_shape_keys(lod_obj, context=run_ctx.context)
+            purge_all_shape_keys(lod_obj, context=run_ctx.context)
         else:
-            MeshDecimator.reset_shape_keys_to_basis(lod_obj)
+            reset_shape_keys_to_basis(lod_obj)
 
-    if ModifierManager.has_unapplied_modifiers(lod_obj):
-        ModifierManager.apply_all_modifiers_in_place(lod_obj, preserve_armature=True, context=run_ctx.context)
+    if has_unapplied_modifiers(lod_obj):
+        apply_all_modifiers_in_place(lod_obj, preserve_armature=True, context=run_ctx.context)
 
     lod_mesh = cast("bpy.types.Mesh", lod_obj.data)
-    is_decal = MSFSMaterialAnalyzer.is_decal_mesh(lod0_obj)
+    is_decal = is_decal_mesh(lod0_obj)
     desired_ratio = _resolve_desired_ratio(tier, tier_idx, tolerances, props, is_decal=is_decal)
     obj_lod0_tris = run_ctx.lod0_tris_per_obj[obj_idx] if obj_idx < len(run_ctx.lod0_tris_per_obj) else 0
 
@@ -421,13 +428,13 @@ def _process_tier_object(
     )
 
     if run_ctx.armature_obj and len(lod_obj.vertex_groups) > 0:
-        WeightSanitizer.normalize_and_clamp_weights(lod_obj, max_influences=run_ctx.max_influences)
+        normalize_and_clamp_weights(lod_obj, max_influences=run_ctx.max_influences)
         if had_custom_normals:
             needs_normal_reprojection = True
 
     if needs_normal_reprojection:
         delta_world_bu = meters_to_bu(tolerances.delta_world, run_ctx.unit_scale)
-        NormalManager.reproject_custom_split_normals(lod_obj, lod0_obj, delta_world_bu, context=run_ctx.context)
+        reproject_custom_split_normals(lod_obj, lod0_obj, delta_world_bu, context=run_ctx.context)
 
     return lod_obj, culled_count
 
@@ -508,7 +515,6 @@ def _clear_stale_tier_objects(
     safe_remove_collection_objects(
         tier_coll,
         predicate=lambda o, _keep=protected_objs: o not in _keep,
-        blend_data=run_ctx.blend_data,
     )
 
 
@@ -546,7 +552,7 @@ def _process_lod_tiers(
             )
         _clear_stale_tier_objects(src_coll, tier_coll, prev_tier_meshes, run_ctx, root_pivot)
 
-        dag_info = CollectionCloneDAG.clone_collection_hierarchy(
+        dag_info = clone_collection_hierarchy(
             src_coll,
             tier_coll,
             i,
@@ -554,7 +560,6 @@ def _process_lod_tiers(
             armature_obj=run_ctx.armature_obj,
             pivot_obj=root_pivot,
             context=run_ctx.context,
-            blend_data=run_ctx.blend_data,
         )
         tier_pivot = dag_info.get("pivot")
         gen_objs = _process_tier(
@@ -580,7 +585,6 @@ def _create_tier_collections(
     lods_list: list[LODTierProtocol],
     props: LODSettingsProtocol,
     context: bpy.types.Context,
-    blend_data: BlendData,
 ) -> list[bpy.types.Collection | None]:
     """Resolves or creates sibling LOD1..N collections, leaving impostor slots as None."""
     all_tier_collections: list[bpy.types.Collection | None] = [src_coll]
@@ -588,11 +592,7 @@ def _create_tier_collections(
         if _is_impostor_tier(i, lods_list[i], len(lods_list), props):
             all_tier_collections.append(None)
             continue
-        all_tier_collections.append(
-            CollectionCloneDAG.get_or_create_sibling_collection(
-                src_coll, i, clean_base, scene=context.scene, blend_data=blend_data
-            )
-        )
+        all_tier_collections.append(get_or_create_sibling_collection(src_coll, i, clean_base, scene=context.scene))
     return all_tier_collections
 
 
@@ -620,16 +620,13 @@ def _execute_lod_pipeline(
     mesh_objs: list[bpy.types.Object],
     armature_obj: bpy.types.Object | None,
     base_name: str,
-    blend_data: BlendData,
     impostor_callback: Callable[[bpy.types.Context], object] | None,
     progress_callback: Callable[[int, int], None] | None,
 ) -> tuple[bool, str]:
     """Coordinates bounds computation, tier collection setup, cascading generation, and cleanup."""
     raw_prefix = base_name.split("_LOD")[0].strip() if base_name else ""
     clean_base = raw_prefix or mesh_objs[0].name.split("_LOD")[0].strip() or "Asset"
-    src_coll, root_pivot = resolve_source_collection_and_pivot(
-        context, mesh_objs, armature_obj, clean_base, blend_data=blend_data
-    )
+    src_coll, root_pivot = resolve_source_collection_and_pivot(context, mesh_objs, armature_obj, clean_base)
     if context.view_layer is not None:
         context.view_layer.update()
     radius, fov_v = compute_scene_camera_fov_and_bounds(context.scene, mesh_objs)
@@ -648,12 +645,11 @@ def _execute_lod_pipeline(
         fov_v=fov_v,
         max_influences=int(props.max_bone_influences),
         context=context,
-        blend_data=blend_data,
         unit_scale=unit_scale,
         total_lod0_tris=sum(lod0_tris_per_obj),
     )
 
-    all_tier_collections = _create_tier_collections(src_coll, clean_base, lods_list, props, context, blend_data)
+    all_tier_collections = _create_tier_collections(src_coll, clean_base, lods_list, props, context)
     valid_tier_collections = [c for c in all_tier_collections if c is not None]
     with LayerCollectionGuard(context.view_layer, valid_tier_collections):
         _process_lod_tiers(src_coll, root_pivot, lods_list, all_tier_collections, run_ctx, progress_callback)
@@ -666,7 +662,7 @@ def _execute_lod_pipeline(
         if bool(props.enable_impostor_lod)
         else None
     )
-    cleanup_stale_lod_collections(clean_base, len(lods_list), skip_tier_idx=impostor_skip_idx, blend_data=blend_data)
+    cleanup_stale_lod_collections(clean_base, len(lods_list), skip_tier_idx=impostor_skip_idx)
     update_lod_summary_metrics(props, lods_list)
     return True, msg
 
@@ -678,16 +674,10 @@ def generate_all_lods(
     armature_obj: bpy.types.Object | None = None,
     base_name: str = "",
     *,
-    blend_data: BlendData,
     impostor_callback: Callable[[bpy.types.Context], object] | None = None,
     progress_callback: Callable[[int, int], None] | None = None,
 ) -> tuple[bool, str]:
     """Execute the cascading multi-tier LOD generation pipeline across selected meshes."""
-    if blend_data is None:
-        raise DependencyInjectionError(
-            "blend_data must be provided explicitly to generate_all_lods. "
-            "Pass context.blend_data or an explicit BlendData instance."
-        )
     if not bpy or not context:
         return True, "Blender context not available."
     if not mesh_objs:
@@ -700,7 +690,7 @@ def generate_all_lods(
     try:
         with armature_rest_pose_context(armature_obj, context=context):
             return _execute_lod_pipeline(
-                context, props, mesh_objs, armature_obj, base_name, blend_data, impostor_callback, progress_callback
+                context, props, mesh_objs, armature_obj, base_name, impostor_callback, progress_callback
             )
     except (
         OmniMeshError,
@@ -723,16 +713,5 @@ __all__ = [
     "LODSettingsProtocol",
     "_count_triangles",
     "_process_tier",
-    "MeshDecimator",
-    "MeshSanitizer",
-    "SlenderFeatureCuller",
-    "HardenedOcclusionCuller",
-    "MaterialOptimizer",
-    "NormalManager",
-    "KinematicBonePruner",
-    "WeightSanitizer",
-    "CollectionCloneDAG",
     "LayerCollectionGuard",
-    "ModifierManager",
-    "MSFSMaterialAnalyzer",
 ]

@@ -37,16 +37,18 @@ else:
 
 try:
     from core.material_presets import create_or_update_material_preset
-    from core.msfs.attachments_cst import MSFSAttachmentsCST
-    from core.msfs.cst_parser import MSFSCSTParser
+    from core.msfs.attachments_cst import parse_attachments_file
+    from core.msfs.camera_cst import parse_cameras_file
+    from core.msfs.cst_parser import parse_file
     from core.msfs.transforms import blender_to_msfs
     from core.units import vec_bu_to_meters
     from exporters.msfs_export import MSFSExporter
     from exporters.ue5_export import UE5Exporter
 except (ImportError, ValueError):
     from ...core.material_presets import create_or_update_material_preset
-    from ...core.msfs.attachments_cst import MSFSAttachmentsCST
-    from ...core.msfs.cst_parser import MSFSCSTParser
+    from ...core.msfs.attachments_cst import parse_attachments_file
+    from ...core.msfs.camera_cst import parse_cameras_file
+    from ...core.msfs.cst_parser import parse_file
     from ...core.msfs.transforms import blender_to_msfs
     from ...core.units import vec_bu_to_meters
     from ...exporters.msfs_export import MSFSExporter
@@ -377,7 +379,7 @@ class TestV1E2EContractsPipeline(unittest.TestCase):
                 self.assertTrue(attachments_path.is_file(), f"Missing {attachments_path}")
 
                 # 1. Verify systems.cfg light coordinates (feet relative to parent Fuselage via light_rel_pos_bu)
-                sys_cfg = MSFSCSTParser.parse_file(str(systems_path))
+                sys_cfg = parse_file(str(systems_path))
                 self.assertEqual(len(sys_cfg.lights), 1)
                 expected_light_ft = blender_to_msfs(
                     float(light_eval.x - fuselage_eval.x),
@@ -390,7 +392,7 @@ class TestV1E2EContractsPipeline(unittest.TestCase):
                 )
 
                 # 2. Verify cameras.cfg coordinates (meters, (x, z, y) axis swap, evaluated constraint pos)
-                cam_cfg = MSFSCSTParser.parse_cameras_file(str(cameras_path))
+                cam_cfg = parse_cameras_file(str(cameras_path))
                 self.assertEqual(len(cam_cfg.cameras), 1)
                 cam_rel_m = vec_bu_to_meters(
                     (
@@ -406,7 +408,7 @@ class TestV1E2EContractsPipeline(unittest.TestCase):
                 )
 
                 # 3. Verify attached_objects.cfg initial coordinates (feet relative to parent Fuselage)
-                att_cfg_1 = MSFSAttachmentsCST.parse_attachments_file(str(attachments_path))
+                att_cfg_1 = parse_attachments_file(str(attachments_path))
                 self.assertEqual(len(att_cfg_1.attachments), 1)
                 self.assertEqual(att_cfg_1.attachments[0].section.lower(), "sim_attachment.0")
                 expected_att_ft_1 = blender_to_msfs(
@@ -432,7 +434,7 @@ class TestV1E2EContractsPipeline(unittest.TestCase):
 
                 raw_att_text = attachments_path.read_text(encoding="utf-8")
                 self.assertNotIn("[sim_attachment.1]", raw_att_text.lower())
-                att_cfg_2 = MSFSAttachmentsCST.parse_attachments_file(str(attachments_path))
+                att_cfg_2 = parse_attachments_file(str(attachments_path))
                 self.assertEqual(len(att_cfg_2.attachments), 1)
                 expected_att_ft_2 = blender_to_msfs(
                     float(att_eval_2.x - fuselage_eval_2.x),
@@ -474,19 +476,16 @@ class TestV1E2EContractsPipeline(unittest.TestCase):
             lod0_coll.objects.link(obj)
 
             mats = [
-                create_or_update_material_preset("Canopy_Glass", "GLASS_TRANSPARENT", blend_data=bpy.data),
-                create_or_update_material_preset(
-                    "Warning_Decal", "FLOATING_DECAL", base_color=(0.9, 0.8, 0.1, 0.8), blend_data=bpy.data
-                ),
-                create_or_update_material_preset("Click_Volume", "INVISIBLE_COLLIDER", blend_data=bpy.data),
+                create_or_update_material_preset("Canopy_Glass", "GLASS_TRANSPARENT"),
+                create_or_update_material_preset("Warning_Decal", "FLOATING_DECAL", base_color=(0.9, 0.8, 0.1, 0.8)),
+                create_or_update_material_preset("Click_Volume", "INVISIBLE_COLLIDER"),
                 create_or_update_material_preset(
                     "Beacon_Glow",
                     "EMISSIVE_LIGHT",
                     base_color=(1.0, 0.2, 0.1, 1.0),
                     emission_strength=8.0,
-                    blend_data=bpy.data,
                 ),
-                create_or_update_material_preset("Cockpit_Glass_Frame_Metal", "PBR_STANDARD", blend_data=bpy.data),
+                create_or_update_material_preset("Cockpit_Glass_Frame_Metal", "PBR_STANDARD"),
             ]
             for mat in mats:
                 assert mat is not None
@@ -573,11 +572,8 @@ class TestV1E2EContractsPipeline(unittest.TestCase):
                 bm.free()
             mesh_data.update()
 
-            dom_mat = create_or_update_material_preset("Mat_Dominant", "PBR_STANDARD", blend_data=bpy.data)
-            accent_mats = [
-                create_or_update_material_preset(f"Mat_Accent_{i}", "PBR_STANDARD", blend_data=bpy.data)
-                for i in range(1, 4)
-            ]
+            dom_mat = create_or_update_material_preset("Mat_Dominant", "PBR_STANDARD")
+            accent_mats = [create_or_update_material_preset(f"Mat_Accent_{i}", "PBR_STANDARD") for i in range(1, 4)]
             assert dom_mat is not None
             mesh_data.materials.append(dom_mat)
             for mat in accent_mats:

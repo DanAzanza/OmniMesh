@@ -8,8 +8,9 @@ import math
 import os
 import tempfile
 
-from core.impostor import ImpostorMath, ImpostorMeshBuilder
+from core.impostor import build_octahedral_cutout_polygon
 from core.impostor_math import (
+    compute_camera_basis,
     compute_impostor_atlas_resolution,
     normalize_impostor_grid_size,
     resolve_effective_impostor_mode,
@@ -21,7 +22,7 @@ def test_camera_basis_computation_polar_stability():
     """Verifies that compute_camera_basis avoids polar singularities and produces orthonormal frames."""
     # 1. Zenith pole (0, 0, 1)
     d_pole = (0.0, 0.0, 1.0)
-    right, up, forward = ImpostorMath.compute_camera_basis(d_pole)
+    right, up, forward = compute_camera_basis(d_pole)
 
     # Forward must be -Z
     assert math.isclose(forward.x, 0.0, abs_tol=1e-5)
@@ -39,7 +40,7 @@ def test_camera_basis_computation_polar_stability():
 
     # 2. Cardinal Horizon (1, 0, 0)
     d_horizon = (1.0, 0.0, 0.0)
-    right_h, up_h, fwd_h = ImpostorMath.compute_camera_basis(d_horizon)
+    right_h, up_h, fwd_h = compute_camera_basis(d_horizon)
     assert math.isclose(right_h.dot(up_h), 0.0, abs_tol=1e-5)
     assert math.isclose(right_h.dot(fwd_h), 0.0, abs_tol=1e-5)
     assert math.isclose(up_h.dot(fwd_h), 0.0, abs_tol=1e-5)
@@ -47,7 +48,7 @@ def test_camera_basis_computation_polar_stability():
     # 3. Arbitrary diagonal
     val = 1.0 / math.sqrt(3.0)
     d_diag = (val, val, val)
-    right_d, up_d, fwd_d = ImpostorMath.compute_camera_basis(d_diag)
+    right_d, up_d, fwd_d = compute_camera_basis(d_diag)
     assert math.isclose(right_d.dot(up_d), 0.0, abs_tol=1e-5)
     assert math.isclose(right_d.dot(fwd_d), 0.0, abs_tol=1e-5)
     assert math.isclose(up_d.dot(fwd_d), 0.0, abs_tol=1e-5)
@@ -58,7 +59,7 @@ def test_build_octahedral_cutout_polygon():
     min_c = (-2.0, -1.5, 0.0)
     max_c = (2.0, 1.5, 5.0)
 
-    bm = ImpostorMeshBuilder.build_octahedral_cutout_polygon(
+    bm = build_octahedral_cutout_polygon(
         min_coords=min_c,
         max_coords=max_c,
         padding_pct=0.04,

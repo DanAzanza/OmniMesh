@@ -293,7 +293,6 @@ class TestLODGenerationPipeline(unittest.TestCase):
                     cast(Any, sse_props),
                     [obj],
                     base_name="SM_TauSphere",
-                    blend_data=bpy.data,
                 )
                 self.assertTrue(ok, msg)
 
@@ -423,7 +422,7 @@ class TestLODGenerationPipeline(unittest.TestCase):
     def test_slender_culls_open_ended_cable_with_protect_silhouettes(self) -> None:
         """Verify SlenderFeatureCuller culls thin open-ended cables even when protect_silhouettes=True."""
         import bmesh
-        from core.slender import SlenderFeatureCuller
+        from core.slender import cull_slender_features
 
         with in_blender_sandbox() as scene:
             if scene is None or bpy is None:
@@ -462,7 +461,7 @@ class TestLODGenerationPipeline(unittest.TestCase):
                     gv.co.z = gv.co.z * 0.004
                 glass_faces = [f for f in bm.faces if any(v in glass_verts for v in f.verts)]
                 bm.faces.ensure_lookup_table()
-                res = SlenderFeatureCuller.cull_slender_features(
+                res = cull_slender_features(
                     bm,
                     screen_size_pct=10.0,
                     root_radius_m=5.0,
@@ -484,15 +483,15 @@ class TestLODGenerationPipeline(unittest.TestCase):
             assert flat_copy is not None
             flat_copy.data = cast(Any, flat_cube.data).copy()
             scene.collection.objects.link(flat_copy)
-            from core.normals import NormalManager
+            from core.normals import reproject_custom_split_normals
 
-            self.assertFalse(NormalManager.reproject_custom_split_normals(flat_copy, flat_cube, context=bpy.context))
+            self.assertFalse(reproject_custom_split_normals(flat_copy, flat_cube, context=bpy.context))
             self.assertFalse(cast(Any, flat_copy.data).has_custom_normals)
 
     def test_occlusion_preserves_exterior_glass_and_culls_interior(self) -> None:
         """Verify HardenedOcclusionCuller keeps unblocked transparent exterior faces while culling interior shells."""
         import bmesh
-        from core.occlusion import HardenedOcclusionCuller
+        from core.occlusion import cull_interior_faces
 
         with in_blender_sandbox() as scene:
             if scene is None or bpy is None:
@@ -540,7 +539,7 @@ class TestLODGenerationPipeline(unittest.TestCase):
                 glass_face = bm.faces.new(g_verts)
                 glass_face.material_index = 1
 
-                res = HardenedOcclusionCuller.cull_interior_faces(obj, bm, ray_density=16, evaluate_alpha=True)
+                res = cull_interior_faces(obj, bm, ray_density=16, evaluate_alpha=True)
                 self.assertEqual(res["culled_islands"], 1)
                 remaining_glass = [f for f in bm.faces if f.material_index == 1]
                 self.assertEqual(len(remaining_glass), 1)
@@ -551,7 +550,7 @@ class TestLODGenerationPipeline(unittest.TestCase):
         """Verify rigged custom split normals survive LODs, >=25% materials stay, and planar skips leave no N-gons."""
         import bmesh
         from core.lod_generator import generate_all_lods
-        from core.materials import MaterialOptimizer
+        from core.materials import consolidate_micro_materials
 
         with in_blender_sandbox() as scene:
             if scene is None or bpy is None:
@@ -584,7 +583,6 @@ class TestLODGenerationPipeline(unittest.TestCase):
                 [mesh_obj],
                 armature_obj=arm_obj,
                 base_name="SM_CustomNormSkinned",
-                blend_data=bpy.data,
             )
             self.assertTrue(ok_rig, msg_rig)
             for lod_name in ("SM_CustomNormSkinned_LOD1", "SM_CustomNormSkinned_LOD2"):
@@ -617,7 +615,7 @@ class TestLODGenerationPipeline(unittest.TestCase):
                     poly.material_index = 0  # 3/6 = 50.0% dominant
             cube_mesh.normals_split_custom_set([(0.0, 0.0, 1.0)] * len(cube_mesh.loops))
 
-            cons = MaterialOptimizer.consolidate_micro_materials(
+            cons = consolidate_micro_materials(
                 cube_obj, area_crit=10.0, protect_semantic_materials=False, preserve_slot_indexing=True
             )
             self.assertEqual(cons, {"consolidated_slots": 1, "faces_reassigned": 1})
@@ -639,7 +637,7 @@ class TestLODGenerationPipeline(unittest.TestCase):
                 item.screen_size_pct = s_pct
                 item.target_tris_pct = t_pct
             ok_grid, msg_grid = generate_all_lods(
-                bpy.context, props, [grid_obj], armature_obj=None, base_name="SM_FlatGrid", blend_data=bpy.data
+                bpy.context, props, [grid_obj], armature_obj=None, base_name="SM_FlatGrid"
             )
             self.assertTrue(ok_grid, msg_grid)
             lod1_grid = bpy.data.objects.get("SM_FlatGrid_LOD1")

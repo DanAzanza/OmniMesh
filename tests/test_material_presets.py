@@ -153,7 +153,7 @@ def test_create_pbr_standard_preset(monkeypatch):
     mock_bdata = MagicMock()
     mock_bdata.materials.get.return_value = None
     mock_bdata.materials.new.return_value = mock_mat
-    monkeypatch.setattr(mp, "bpy", MagicMock())
+    monkeypatch.setattr(mp, "bpy", MagicMock(data=mock_bdata))
 
     mat: Any = create_or_update_material_preset(
         material_name="Aircraft_Fuselage",
@@ -161,7 +161,6 @@ def test_create_pbr_standard_preset(monkeypatch):
         base_color=(0.5, 0.5, 0.5, 1.0),
         roughness=0.3,
         metallic=0.8,
-        blend_data=mock_bdata,
     )
     assert mat is not None
     assert mat["_omnimesh_shader_preset"] == "PBR_STANDARD"
@@ -176,13 +175,12 @@ def test_create_glass_preset(monkeypatch):
     mock_bdata = MagicMock()
     mock_bdata.materials.get.return_value = None
     mock_bdata.materials.new.return_value = mock_mat
-    monkeypatch.setattr(mp, "bpy", MagicMock())
+    monkeypatch.setattr(mp, "bpy", MagicMock(data=mock_bdata))
 
     mat: Any = create_or_update_material_preset(
         material_name="Cockpit_Canopy",
         preset_type="GLASS_TRANSPARENT",
         roughness=0.05,
-        blend_data=mock_bdata,
     )
     assert mat is not None
     assert mat["_omnimesh_shader_preset"] == "GLASS_TRANSPARENT"
@@ -200,13 +198,13 @@ def test_create_decal_and_invisible_presets(monkeypatch):
     mock_bdata = MagicMock()
     mock_bdata.materials.get.return_value = None
     mock_bdata.materials.new.side_effect = lambda name: mock_mat_decal if "Decal" in name else mock_mat_invis
-    monkeypatch.setattr(mp, "bpy", MagicMock())
+    monkeypatch.setattr(mp, "bpy", MagicMock(data=mock_bdata))
 
-    decal: Any = create_or_update_material_preset("Decal", "FLOATING_DECAL", blend_data=mock_bdata)
+    decal: Any = create_or_update_material_preset("Decal", "FLOATING_DECAL")
     assert decal["_omnimesh_decal"] is True
     assert decal["msfs_material_type"] == 2
 
-    invis: Any = create_or_update_material_preset("Invis", "INVISIBLE_COLLIDER", blend_data=mock_bdata)
+    invis: Any = create_or_update_material_preset("Invis", "INVISIBLE_COLLIDER")
     assert invis["_omnimesh_invisible"] is True
     assert invis["msfs_material_type"] == 12
     assert invis.bsdf.inputs["Alpha"].default_value == 0.0
@@ -218,14 +216,13 @@ def test_create_emissive_preset(monkeypatch):
     mock_bdata = MagicMock()
     mock_bdata.materials.get.return_value = None
     mock_bdata.materials.new.return_value = mock_mat
-    monkeypatch.setattr(mp, "bpy", MagicMock())
+    monkeypatch.setattr(mp, "bpy", MagicMock(data=mock_bdata))
 
     mat: Any = create_or_update_material_preset(
         material_name="Warning_Annunciator",
         preset_type="EMISSIVE_LIGHT",
         base_color=(1.0, 0.2, 0.0, 1.0),
         emission_strength=12.0,
-        blend_data=mock_bdata,
     )
     assert mat["_omnimesh_emissive"] is True
     assert mat.bsdf.inputs["Emission Strength"].default_value == 12.0
@@ -259,43 +256,29 @@ def test_assign_material_to_objects():
     assert mesh_obj2.data.materials[0] == mat
 
 
-def test_create_material_preset_without_blend_data_fails_closed(monkeypatch):
-    """Verify calling create_or_update_material_preset without blend_data fails fast with DependencyInjectionError."""
-    from typing import Any, cast
-    from core.exceptions import DependencyInjectionError
-
-    monkeypatch.setattr(mp, "bpy", MagicMock())
-
-    with pytest.raises(DependencyInjectionError):
-        create_or_update_material_preset("FailMat", "PBR_STANDARD", blend_data=cast(Any, None))
-
-
 def test_preset_validation_state_reset_and_rna_assignment(monkeypatch):
-    from tests.conftest import MockBlendData
-
-    monkeypatch.setattr(mp, "bpy", MagicMock())
-    bdata = MockBlendData()
-
     # Unknown preset & short base_color raise MaterialError; invalid transparency mode raises MaterialError
-    with pytest.raises(MaterialError):
-        create_or_update_material_preset("Bad", "UNKNOWN_PRESET", blend_data=bdata)
-    with pytest.raises(MaterialError):
-        create_or_update_material_preset("Short", "PBR_STANDARD", base_color=(0.5, 0.5), blend_data=bdata)
-    with pytest.raises(MaterialError):
-        configure_material_transparency(MockMaterial("M"), mode="INVALID_MODE")
-
-    # Switching GLASS_TRANSPARENT / EMISSIVE_LIGHT -> PBR_STANDARD clears stale tags & resets sockets
     dyn_mat = MockMaterial("DynMat")
     mock_bdata_dyn = MagicMock()
     mock_bdata_dyn.materials.get.side_effect = lambda n: dyn_mat if dyn_mat.get("_omnimesh_shader_preset") else None
     mock_bdata_dyn.materials.new.return_value = dyn_mat
+    monkeypatch.setattr(mp, "bpy", MagicMock(data=mock_bdata_dyn))
 
-    mat = create_or_update_material_preset("DynMat", "EMISSIVE_LIGHT", emission_strength=9.0, blend_data=mock_bdata_dyn)
+    with pytest.raises(MaterialError):
+        create_or_update_material_preset("Bad", "UNKNOWN_PRESET")
+    with pytest.raises(MaterialError):
+        create_or_update_material_preset("Short", "PBR_STANDARD", base_color=(0.5, 0.5))
+    with pytest.raises(MaterialError):
+        configure_material_transparency(MockMaterial("M"), mode="INVALID_MODE")
+
+    # Switching GLASS_TRANSPARENT / EMISSIVE_LIGHT -> PBR_STANDARD clears stale tags & resets sockets
+
+    mat = create_or_update_material_preset("DynMat", "EMISSIVE_LIGHT", emission_strength=9.0)
     assert mat is not None and mat.get("_omnimesh_emissive") is True
     bsdf = get_or_create_principled_node(mat)
     assert bsdf is not None and cast(Any, bsdf.inputs["Emission Strength"]).default_value == 9.0
 
-    mat2 = create_or_update_material_preset("DynMat", "PBR_STANDARD", blend_data=mock_bdata_dyn)
+    mat2 = create_or_update_material_preset("DynMat", "PBR_STANDARD")
     assert mat2 is mat
     assert mat2 is not None and "_omnimesh_emissive" not in cast(Any, mat2)
     assert cast(Any, bsdf.inputs["Emission Strength"]).default_value == 0.0

@@ -215,19 +215,15 @@ class TestCollisionPipeline(unittest.TestCase):
 
     def test_collider_removal_preserves_other_asset_colliders(self) -> None:
         """Verify removing colliders for one asset preserves sibling asset colliders in Blender."""
-        from core.collision import CollisionManager
+        from core.collision import generate_colliders_for_objects, remove_colliders_for_objects
 
         with in_blender_sandbox() as scene:
             if scene is None or bpy is None:
                 return
             objs_a = create_hierarchy_fixture("SM_KeepAsset")
             objs_b = create_hierarchy_fixture("SM_PurgeAsset")
-            CollisionManager.generate_colliders_for_objects(
-                objs_a, "SM_KeepAsset", hull_count=1, scene=scene, blend_data=bpy.data
-            )
-            CollisionManager.generate_colliders_for_objects(
-                objs_b, "SM_PurgeAsset", hull_count=1, scene=scene, blend_data=bpy.data
-            )
+            generate_colliders_for_objects(objs_a, "SM_KeepAsset", hull_count=1, scene=scene)
+            generate_colliders_for_objects(objs_b, "SM_PurgeAsset", hull_count=1, scene=scene)
             keep_coll = bpy.data.collections.get("SM_KeepAsset_Colliders")
             purge_coll = bpy.data.collections.get("SM_PurgeAsset_Colliders")
             self.assertIsNotNone(keep_coll)
@@ -235,7 +231,7 @@ class TestCollisionPipeline(unittest.TestCase):
             keep_count_before = len(list(keep_coll.objects)) if keep_coll else 0
             self.assertGreater(keep_count_before, 0)
 
-            removed = CollisionManager.remove_colliders_for_objects(objs_b, "SM_PurgeAsset", blend_data=bpy.data)
+            removed = remove_colliders_for_objects(objs_b, "SM_PurgeAsset")
             self.assertGreater(removed, 0)
             self.assertEqual(len(list(keep_coll.objects)) if keep_coll else 0, keep_count_before)
             self.assertEqual(len(list(purge_coll.objects)) if purge_coll else 0, 0)

@@ -17,11 +17,20 @@ import uuid
 
 try:
     from ..core.msfs.attachments_cst import (
-        MSFSAttachmentsCST,
         attachment_identity_key,
         build_unclaimed_attachment_identities,
+        build_new_config,
+        parse_attachments_file,
+        serialize_and_save_attachments,
     )
-    from ..core.msfs.cst_parser import MSFSCSTParser
+    from ..core.msfs.camera_cst import (
+        parse_cameras_file,
+        serialize_and_save_cameras,
+    )
+    from ..core.msfs.cst_parser import (
+        parse_file,
+        serialize_and_save,
+    )
     from ..core.msfs.models import CameraConfigFile, CameraDefinition, SimAttachmentPoint
     from ..core.msfs.transforms import (
         blender_empty_rotation_to_msfs_pbh,
@@ -32,11 +41,14 @@ try:
     from ..core.units import get_scene_unit_scale, vec_bu_to_meters
 except (ImportError, ValueError):
     from core.msfs.attachments_cst import (
-        MSFSAttachmentsCST,
         attachment_identity_key,
         build_unclaimed_attachment_identities,
+        build_new_config,
+        parse_attachments_file,
+        serialize_and_save_attachments,
     )
-    from core.msfs.cst_parser import MSFSCSTParser
+    from core.msfs.camera_cst import parse_cameras_file, serialize_and_save_cameras
+    from core.msfs.cst_parser import parse_file, serialize_and_save
     from core.msfs.models import CameraConfigFile, CameraDefinition, SimAttachmentPoint
     from core.msfs.transforms import (
         blender_empty_rotation_to_msfs_pbh,
@@ -70,15 +82,16 @@ from ._msfs_cfg_helpers import (
 
 if TYPE_CHECKING:
     import bpy
-    from bpy.types import BlendData
 else:
-    BlendData = object
+    try:
+        import bpy
+    except ImportError:
+        bpy = None
 
 logger = logging.getLogger(__name__)
 
 
 def _export_flight_model_cfg(
-    bdata: BlendData | None,
     config_dir: str,
     clean_base: str,
     unit_scale: float,
@@ -86,16 +99,16 @@ def _export_flight_model_cfg(
     depsgraph: bpy.types.Depsgraph | None = None,
 ) -> bool:
     """Exports ``{clean_base}_Spatial`` markers into ``{config_dir}/flight_model.cfg``."""
-    spatial_objs = collect_role_objects(bdata, clean_base, "SPATIAL", "Spatial")
+    spatial_objs = collect_role_objects(clean_base, "SPATIAL", "Spatial")
     if not spatial_objs:
         return False
 
     dest_path = os.path.join(config_dir, "flight_model.cfg")
-    src_path = resolve_cfg_path(props, "msfs_spatial_cfg_path", dest_path, bdata=bdata)
+    src_path = resolve_cfg_path(props, "msfs_spatial_cfg_path", dest_path)
     datum_empty = find_datum_empty(spatial_objs, clean_base)
 
     if src_path is not None:
-        cfg = MSFSCSTParser.parse_file(src_path)
+        cfg = parse_file(src_path)
         active_datum = (
             blender_to_msfs(*read_obj_world_pos(datum_empty, depsgraph), unit_scale=unit_scale)
             if datum_empty is not None
@@ -113,7 +126,7 @@ def _export_flight_model_cfg(
                 updated_coords[point_id] = blender_to_msfs(wp[0], wp[1], wp[2], active_datum, unit_scale=unit_scale)
         if not updated_coords:
             return False
-        MSFSCSTParser.serialize_and_save(cfg, updated_coords, target_path=dest_path)
+        serialize_and_save(cfg, updated_coords, target_path=dest_path)
         return True
 
     active_datum = (
@@ -126,7 +139,6 @@ def _export_flight_model_cfg(
 
 
 def _export_systems_cfg(
-    bdata: BlendData | None,
     config_dir: str,
     clean_base: str,
     unit_scale: float,
@@ -134,19 +146,19 @@ def _export_systems_cfg(
     depsgraph: bpy.types.Depsgraph | None = None,
 ) -> bool:
     """Exports ``{clean_base}_Lights`` markers into ``{config_dir}/systems.cfg``."""
-    light_objs = collect_role_objects(bdata, clean_base, "LIGHTS", "Lights", include_interior=True)
+    light_objs = collect_role_objects(clean_base, "LIGHTS", "Lights", include_interior=True)
     if not light_objs:
         return False
 
-    spatial_objs = collect_role_objects(bdata, clean_base, "SPATIAL", "Spatial")
+    spatial_objs = collect_role_objects(clean_base, "SPATIAL", "Spatial")
     datum_empty = find_datum_empty(spatial_objs, clean_base)
     dest_path = os.path.join(config_dir, "systems.cfg")
-    src_path = resolve_cfg_path(props, "msfs_systems_cfg_path", dest_path, bdata=bdata)
+    src_path = resolve_cfg_path(props, "msfs_systems_cfg_path", dest_path)
     if src_path is None:
         synthesize_systems_cfg(dest_path, light_objs, datum_empty, unit_scale, depsgraph)
         return True
 
-    cfg = MSFSCSTParser.parse_file(src_path)
+    cfg = parse_file(src_path)
     updated_coords: dict[str, tuple[float, float, float]] = {}
     updated_rotations: dict[str, tuple[float, float, float]] = {}
     for obj in light_objs:
@@ -158,9 +170,7 @@ def _export_systems_cfg(
         updated_rotations[point_id] = light_rotation_pbh(obj, depsgraph)
     if not updated_coords:
         return False
-    MSFSCSTParser.serialize_and_save(
-        cfg, updated_points=updated_coords, updated_rotations=updated_rotations, target_path=dest_path
-    )
+    serialize_and_save(cfg, updated_points=updated_coords, updated_rotations=updated_rotations, target_path=dest_path)
     return True
 
 
@@ -241,11 +251,10 @@ def _write_greenfield_cameras_cfg(
         for i, obj in enumerate(camera_entries)
     ]
     cam_cfg = CameraConfigFile(eyepoint_ft=eye_val, preamble_lines=preamble, cameras=defs, line_ending=nl)
-    MSFSCSTParser.serialize_and_save_cameras(config=cam_cfg, target_path=dest_path)
+    serialize_and_save_cameras(config=cam_cfg, target_path=dest_path)
 
 
 def _export_cameras_cfg(
-    bdata: BlendData | None,
     config_dir: str,
     clean_base: str,
     unit_scale: float,
@@ -253,11 +262,11 @@ def _export_cameras_cfg(
     depsgraph: bpy.types.Depsgraph | None = None,
 ) -> bool:
     """Exports ``{clean_base}_Cameras`` markers into ``{config_dir}/cameras.cfg``."""
-    cam_objs = collect_role_objects(bdata, clean_base, "CAMERAS", "Cameras", include_interior=True)
+    cam_objs = collect_role_objects(clean_base, "CAMERAS", "Cameras", include_interior=True)
     if not cam_objs:
         return False
 
-    spatial_objs = collect_role_objects(bdata, clean_base, "SPATIAL", "Spatial")
+    spatial_objs = collect_role_objects(clean_base, "SPATIAL", "Spatial")
     datum_empty = find_datum_empty(spatial_objs, clean_base)
     eye_empty = next((o for o in cam_objs if is_eyepoint_obj(o)), None)
     eyepoint_ft: tuple[float, float, float] | None = None
@@ -266,7 +275,7 @@ def _export_cameras_cfg(
         eyepoint_ft = blender_to_msfs(eye_bu[0], eye_bu[1], eye_bu[2], unit_scale=unit_scale)
 
     dest_path = os.path.join(config_dir, "cameras.cfg")
-    src_path = resolve_cfg_path(props, "msfs_cameras_cfg_path", dest_path, bdata=bdata)
+    src_path = resolve_cfg_path(props, "msfs_cameras_cfg_path", dest_path)
     camera_entries = [o for o in cam_objs if o != eye_empty]
     if src_path is None:
         _write_greenfield_cameras_cfg(
@@ -274,7 +283,7 @@ def _export_cameras_cfg(
         )
         return True
 
-    cam_cfg = MSFSCSTParser.parse_cameras_file(src_path)
+    cam_cfg = parse_cameras_file(src_path)
     updated_cams: dict[str, CameraDefinition] = {}
     for obj in camera_entries:
         guid = first_prop_str(obj, ("msfs_camera_guid", "msfs_guid"), "")
@@ -291,7 +300,7 @@ def _export_cameras_cfg(
                 _build_camera_definition(obj, len(cam_cfg.cameras), origin, initial_xyz_m, pbh, zoom)
             )
 
-    MSFSCSTParser.serialize_and_save_cameras(
+    serialize_and_save_cameras(
         config=cam_cfg, updated_cameras=updated_cams, updated_eyepoint_ft=eyepoint_ft, target_path=dest_path
     )
     return True
@@ -330,7 +339,6 @@ def _build_sim_attachment(
 
 
 def _export_attached_objects_cfg(
-    bdata: BlendData | None,
     config_dir: str,
     clean_base: str,
     unit_scale: float,
@@ -338,14 +346,14 @@ def _export_attached_objects_cfg(
     depsgraph: bpy.types.Depsgraph | None = None,
 ) -> bool:
     """Exports ``{clean_base}_Attachments`` empties into ``{config_dir}/attached_objects.cfg``."""
-    raw_objs = collect_role_objects(bdata, clean_base, "ATTACHMENTS", "Attachments", include_interior=True)
+    raw_objs = collect_role_objects(clean_base, "ATTACHMENTS", "Attachments", include_interior=True)
     att_objs = [o for o in raw_objs if o.get("msfs_type") == "ATTACHMENT"]
     if not att_objs:
         return False
 
     dest_path = os.path.join(config_dir, "attached_objects.cfg")
-    src_path = resolve_cfg_path(props, "attached_objects_cfg_path", dest_path, bdata=bdata)
-    cfg = MSFSAttachmentsCST.parse_attachments_file(src_path) if src_path is not None else None
+    src_path = resolve_cfg_path(props, "attached_objects_cfg_path", dest_path)
+    cfg = parse_attachments_file(src_path) if src_path is not None else None
 
     explicit_secs = {
         str(o.get("msfs_section", "") or "").strip().lower()
@@ -381,7 +389,7 @@ def _export_attached_objects_cfg(
         synthesized.append(entry)
 
     if cfg is not None:
-        MSFSAttachmentsCST.serialize_and_save(
+        serialize_and_save_attachments(
             config=cfg,
             updated_points=updated_points,
             updated_rotations=updated_rotations,
@@ -389,8 +397,8 @@ def _export_attached_objects_cfg(
             target_path=dest_path,
         )
         return True
-    new_cfg = MSFSAttachmentsCST.build_new_config(attachments=synthesized)
-    MSFSAttachmentsCST.serialize_and_save(config=new_cfg, target_path=dest_path)
+    new_cfg = build_new_config(attachments=synthesized)
+    serialize_and_save_attachments(config=new_cfg, target_path=dest_path)
     return True
 
 
@@ -399,14 +407,12 @@ def export_msfs_package_configs(
     package_root: str,
     clean_base: str,
     *,
-    blend_data: BlendData | None = None,
     props: object = None,
 ) -> tuple[list[str], list[str]]:
     """Exports active asset ``_Config`` collections into ``{package_root}/config/*.cfg``."""
     if context is None:
         return [], []
 
-    bdata = blend_data if blend_data is not None else context.blend_data
     config_dir = os.path.join(package_root, "config")
     try:
         scene = context.scene
@@ -426,7 +432,7 @@ def export_msfs_package_configs(
 
     for cfg_name, export_fn in jobs:
         try:
-            if export_fn(bdata, config_dir, clean_base, unit_scale, props, depsgraph):
+            if export_fn(config_dir, clean_base, unit_scale, props, depsgraph):
                 written.append(cfg_name)
         except (OSError, ValueError, TypeError, AttributeError, LookupError, RuntimeError) as exc:
             warnings.append(f"{cfg_name}: {exc}")

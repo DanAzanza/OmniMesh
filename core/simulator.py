@@ -10,7 +10,6 @@ import re
 from typing import TYPE_CHECKING, Any, cast
 
 from .compat import Vector, count_mesh_triangles, get_lod_tool
-from .exceptions import DependencyInjectionError
 from .metrics import compute_bounding_sphere
 from .simulator_math import (
     calculate_effective_distance_pure,
@@ -21,13 +20,11 @@ from .simulator_math import (
 
 if TYPE_CHECKING:
     import bpy
-    from bpy.types import BlendData
 else:
     try:
         import bpy
     except ImportError:
         bpy = None
-    BlendData = object
 
 __all__ = [
     "LODAssetRecord",
@@ -55,12 +52,10 @@ class LODAssetRecord:
         self.current_tier: int = 0
         self.is_valid: bool = False
 
-    def update_bounds_and_tiers(self, *, blend_data: BlendData) -> None:
-        if blend_data is None:
-            raise DependencyInjectionError("LODAssetRecord.update_bounds_and_tiers requires explicit blend_data.")
+    def update_bounds_and_tiers(self) -> None:
         if not bpy:
             return
-        bdata_cols = blend_data.collections
+        bdata_cols = bpy.data.collections
         if bdata_cols is None:
             self.is_valid = False
             return
@@ -370,9 +365,7 @@ class LODSimulatorEngine:
         )
 
     @classmethod
-    def index_scene_assets(cls, scene: bpy.types.Scene | None = None, *, blend_data: BlendData) -> int:
-        if blend_data is None:
-            raise DependencyInjectionError("LODSimulatorEngine.index_scene_assets requires explicit blend_data.")
+    def index_scene_assets(cls, scene: bpy.types.Scene | None = None) -> int:
         if not bpy:
             return 0
         cls._tracked_assets.clear()
@@ -383,7 +376,7 @@ class LODSimulatorEngine:
             [float(t.screen_size_pct) for t in sc_lods] if len(sc_lods) > 0 else list(_DEFAULT_SCREEN_PCTS)
         )
 
-        bdata_cols = blend_data.collections
+        bdata_cols = bpy.data.collections
         scene_colls = cls._gather_scene_collections(scene, bdata_cols)
         higher_lods = tuple(f"_LOD{n}" for n in range(1, 11))
 
@@ -403,7 +396,7 @@ class LODSimulatorEngine:
                     cls._index_sibling_group(coll.name, coll, bdata_cols, default_tiers_pct)
             elif coll.name.endswith("_LODs"):
                 record = LODAssetRecord(coll.name, coll.name[:-5])
-                record.update_bounds_and_tiers(blend_data=blend_data)
+                record.update_bounds_and_tiers()
                 record.tier_screen_pcts = list(default_tiers_pct)
                 if record.is_valid:
                     cls._tracked_assets[coll.name] = record
@@ -462,23 +455,19 @@ class LODSimulatorEngine:
         cls,
         context: bpy.types.Context | None,
         distance_m: float,
-        *,
-        blend_data: BlendData,
     ) -> dict[str, Any]:
         """Applies distance-based LOD visibility without a modal timer loop using a non-destructive snapshot."""
-        if blend_data is None:
-            raise DependencyInjectionError("LODSimulatorEngine.evaluate_distance_scrub requires explicit blend_data.")
         if not bpy or not context or not math.isfinite(distance_m):
             return {}
         if distance_m <= 0.0:
-            cls.reset_distance_scrub(context, blend_data=blend_data)
+            cls.reset_distance_scrub(context)
             return {}
 
         scene = context.scene
         if not scene:
             return {}
         if not cls._tracked_assets or any(_is_record_stale(r) for r in cls._tracked_assets.values()):
-            cls.index_scene_assets(scene, blend_data=blend_data)
+            cls.index_scene_assets(scene)
         if not cls._tracked_assets:
             return {}
 
@@ -518,14 +507,12 @@ class LODSimulatorEngine:
         return updates[0]
 
     @classmethod
-    def reset_distance_scrub(cls, context: bpy.types.Context | None, *, blend_data: BlendData) -> None:
+    def reset_distance_scrub(cls, context: bpy.types.Context | None) -> None:
         """Restores exact pre-scrub visibility state from snapshot."""
-        if blend_data is None:
-            raise DependencyInjectionError("LODSimulatorEngine.reset_distance_scrub requires explicit blend_data.")
         if not bpy or not context:
             return
 
-        bdata_objs = blend_data.objects
+        bdata_objs = bpy.data.objects
         if bdata_objs is None:
             return
         view_layer = context.view_layer

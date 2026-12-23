@@ -10,8 +10,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.msfs.attachments_cst import MSFSAttachmentsCST
-from core.msfs.cst_parser import MSFSCSTParser
+from core.msfs.attachments_cst import parse_attachments_file, serialize_and_save_attachments
+from core.msfs.camera_cst import parse_cameras_file
+from core.msfs.cst_parser import parse_file
 from core.msfs.models import SimAttachmentPoint
 from core.msfs.transforms import FEET_TO_METERS
 from exporters._msfs_cfg_helpers import light_rel_pos_bu, relative_pos_bu
@@ -161,25 +162,30 @@ def test_keep_transform_uses_matrix_world_not_stale_location(tmp_path: Path) -> 
     )
     ctx = SimpleNamespace(
         scene=SimpleNamespace(unit_settings=SimpleNamespace(scale_length=1.0)),
-        blend_data=bdata,
     )
 
-    written, warnings = export_msfs_package_configs(
-        ctx,  # pyright: ignore[reportArgumentType]
-        str(tmp_path),
-        "Airframe",
-        blend_data=bdata,  # pyright: ignore[reportArgumentType]
-    )
+    from unittest.mock import MagicMock, patch
+
+    with (
+        patch("exporters.msfs_cfg_export.bpy", MagicMock(data=bdata)),
+        patch("exporters._msfs_cfg_helpers.bpy", MagicMock(data=bdata)),
+    ):
+        written, warnings = export_msfs_package_configs(
+            ctx,  # pyright: ignore[reportArgumentType]
+            str(tmp_path),
+            "Airframe",
+            # pyright: ignore[reportArgumentType]
+        )
     assert warnings == []
     assert written == ["flight_model.cfg", "systems.cfg", "cameras.cfg", "attached_objects.cfg"]
 
-    sys_parsed = MSFSCSTParser.parse_file(str(tmp_path / "config" / "systems.cfg"))
+    sys_parsed = parse_file(str(tmp_path / "config" / "systems.cfg"))
     assert sys_parsed.lights[0].coords_msfs_rel_ft == pytest.approx((4.0, -1.0, 0.5), abs=1e-3)
 
-    cam_parsed = MSFSCSTParser.parse_cameras_file(str(tmp_path / "config" / "cameras.cfg"))
+    cam_parsed = parse_cameras_file(str(tmp_path / "config" / "cameras.cfg"))
     assert cam_parsed.cameras[0].initial_xyz_m == pytest.approx((0.5, 0.2, 0.3), abs=1e-4)
 
-    att_parsed = MSFSAttachmentsCST.parse_attachments_file(str(tmp_path / "config" / "attached_objects.cfg"))
+    att_parsed = parse_attachments_file(str(tmp_path / "config" / "attached_objects.cfg"))
     assert att_parsed.attachments[0].attach_offset_ft == pytest.approx((2.0, 1.0, 0.5), abs=1e-3)
 
 
@@ -203,27 +209,32 @@ def test_repeated_greenfield_attachment_export_updates_in_place(tmp_path: Path) 
     )
     ctx = SimpleNamespace(
         scene=SimpleNamespace(unit_settings=SimpleNamespace(scale_length=1.0)),
-        blend_data=bdata,
     )
 
-    # First export synthesizes [sim_attachment.0].
-    written_1, warn_1 = export_msfs_package_configs(
-        ctx,  # pyright: ignore[reportArgumentType]
-        str(tmp_path),
-        "Airframe",
-        blend_data=bdata,  # pyright: ignore[reportArgumentType]
-    )
-    assert warn_1 == []
-    assert written_1 == ["attached_objects.cfg"]
+    from unittest.mock import MagicMock, patch
 
-    # Move empty and export a second time into the same package directory.
-    att_empty.matrix_world = _TranslationMatrix(3.0 * FEET_TO_METERS, 4.0 * FEET_TO_METERS, 1.5 * FEET_TO_METERS)
-    written_2, warn_2 = export_msfs_package_configs(
-        ctx,  # pyright: ignore[reportArgumentType]
-        str(tmp_path),
-        "Airframe",
-        blend_data=bdata,  # pyright: ignore[reportArgumentType]
-    )
+    with (
+        patch("exporters.msfs_cfg_export.bpy", MagicMock(data=bdata)),
+        patch("exporters._msfs_cfg_helpers.bpy", MagicMock(data=bdata)),
+    ):
+        # First export synthesizes [sim_attachment.0].
+        written_1, warn_1 = export_msfs_package_configs(
+            ctx,  # pyright: ignore[reportArgumentType]
+            str(tmp_path),
+            "Airframe",
+            # pyright: ignore[reportArgumentType]
+        )
+        assert warn_1 == []
+        assert written_1 == ["attached_objects.cfg"]
+
+        # Move empty and export a second time into the same package directory.
+        att_empty.matrix_world = _TranslationMatrix(3.0 * FEET_TO_METERS, 4.0 * FEET_TO_METERS, 1.5 * FEET_TO_METERS)
+        written_2, warn_2 = export_msfs_package_configs(
+            ctx,  # pyright: ignore[reportArgumentType]
+            str(tmp_path),
+            "Airframe",
+            # pyright: ignore[reportArgumentType]
+        )
     assert warn_2 == []
     assert written_2 == ["attached_objects.cfg"]
 
@@ -232,7 +243,7 @@ def test_repeated_greenfield_attachment_export_updates_in_place(tmp_path: Path) 
     assert "[sim_attachment.0]" in cfg_text
     assert "[sim_attachment.1]" not in cfg_text
 
-    parsed = MSFSAttachmentsCST.parse_attachments_file(str(cfg_path))
+    parsed = parse_attachments_file(str(cfg_path))
     assert len(parsed.attachments) == 1
     assert parsed.attachments[0].attach_offset_ft == pytest.approx((4.0, 3.0, 1.5), abs=1e-3)
     # Blender custom properties must not be mutated during export.
@@ -240,7 +251,7 @@ def test_repeated_greenfield_attachment_export_updates_in_place(tmp_path: Path) 
 
 
 def test_attachments_cst_defense_in_depth_deduplicates_empty_section(tmp_path: Path) -> None:
-    """Direct MSFSAttachmentsCST.serialize_and_save skips duplicate empty-section candidates."""
+    """Direct serialize_and_save_attachments skips duplicate empty-section candidates."""
     cfg_path = tmp_path / "attached_objects.cfg"
     cfg_path.write_text(
         "[VERSION]\r\nmajor = 1\r\nminor = 0\r\n\r\n"
@@ -251,7 +262,7 @@ def test_attachments_cst_defense_in_depth_deduplicates_empty_section(tmp_path: P
         'alias = "PilotSeat"\r\n',
         encoding="utf-8",
     )
-    cfg = MSFSAttachmentsCST.parse_attachments_file(str(cfg_path))
+    cfg = parse_attachments_file(str(cfg_path))
     duplicate_candidate = SimAttachmentPoint(
         point_id="",
         section="",
@@ -262,7 +273,7 @@ def test_attachments_cst_defense_in_depth_deduplicates_empty_section(tmp_path: P
         attach_to_node="attach_point_seat",
         alias="pilotseat",
     )
-    MSFSAttachmentsCST.serialize_and_save(
+    serialize_and_save_attachments(
         config=cfg,
         new_attachments=[duplicate_candidate],
         target_path=str(cfg_path),

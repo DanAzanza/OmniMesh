@@ -217,10 +217,9 @@ def test_clean_and_repair_mesh_with_apply_modifiers_opt_in(monkeypatch):
     monkeypatch.setattr(cleanup_ops, "bmesh", mock_bmesh)
     monkeypatch.setattr(cleanup_ops, "safe_report", mock_report)
 
-    mock_mod_mgr = MagicMock()
-    mock_mod_mgr.has_unapplied_modifiers.return_value = True
-    mock_mod_mgr.apply_all_modifiers_in_place.return_value = True
-    monkeypatch.setattr(cleanup_ops, "ModifierManager", mock_mod_mgr)
+    mock_apply_mods = MagicMock(return_value=True)
+    monkeypatch.setattr(cleanup_ops, "has_unapplied_modifiers", MagicMock(return_value=True))
+    monkeypatch.setattr(cleanup_ops, "apply_all_modifiers_in_place", mock_apply_mods)
 
     op = cleanup_ops.LOD_OT_clean_and_repair_mesh()
     mock_context, mock_props = MagicMock(), MagicMock()
@@ -241,7 +240,7 @@ def test_clean_and_repair_mesh_with_apply_modifiers_opt_in(monkeypatch):
 
     res = op.execute(mock_context)
     assert res == {"FINISHED"}
-    mock_mod_mgr.apply_all_modifiers_in_place.assert_called_once_with(
+    mock_apply_mods.assert_called_once_with(
         mock_mesh, preserve_armature=True, context=mock_context, sync_viewport_settings=True
     )
     assert "modifier(s) baked" in mock_report.call_args.args[2]
@@ -289,9 +288,8 @@ def test_lod_ot_apply_all_modifiers(monkeypatch):
     mock_bpy = MagicMock()
     monkeypatch.setattr(cleanup_ops, "bpy", mock_bpy)
 
-    mock_mod_mgr = MagicMock()
-    mock_mod_mgr.apply_all_modifiers_in_place.return_value = True
-    monkeypatch.setattr(cleanup_ops, "ModifierManager", mock_mod_mgr)
+    mock_apply_mods = MagicMock(return_value=True)
+    monkeypatch.setattr(cleanup_ops, "apply_all_modifiers_in_place", mock_apply_mods)
 
     op = cleanup_ops.LOD_OT_apply_all_modifiers()
     mock_context = MagicMock()
@@ -304,9 +302,7 @@ def test_lod_ot_apply_all_modifiers(monkeypatch):
 
     res = op.execute(mock_context)
     assert res == {"FINISHED"}
-    mock_mod_mgr.apply_all_modifiers_in_place.assert_called_once_with(
-        mock_mesh, preserve_armature=True, context=mock_context
-    )
+    mock_apply_mods.assert_called_once_with(mock_mesh, preserve_armature=True, context=mock_context)
 
 
 def test_preset_delete_button_disabled_for_factory_presets(monkeypatch):
@@ -557,9 +553,8 @@ def test_cull_interior_faces_and_multi_mesh_modify_ops(monkeypatch):
     m1.data.shape_keys = None
     m2.data.shape_keys = None
     monkeypatch.setattr(cleanup_ops, "get_lod0_mesh_objects", lambda ctx: [m1, m2])
-    mock_occ = MagicMock()
-    mock_occ.cull_interior_faces.return_value = {"culled_faces": 5, "culled_islands": 1}
-    monkeypatch.setattr(cleanup_ops, "HardenedOcclusionCuller", mock_occ)
+    mock_cull = MagicMock(return_value={"culled_faces": 5, "culled_islands": 1})
+    monkeypatch.setattr(cleanup_ops, "cull_interior_faces", mock_cull)
 
     mock_props = MagicMock()
     mock_props.occlusion_ray_density = 16
@@ -568,7 +563,7 @@ def test_cull_interior_faces_and_multi_mesh_modify_ops(monkeypatch):
 
     assert cleanup_ops.LOD_OT_cull_interior_faces.poll(mock_ctx) is True
     assert op_cull.execute(mock_ctx) == {"FINISHED"}
-    assert mock_occ.cull_interior_faces.call_count == 2
+    assert mock_cull.call_count == 2
     assert mock_props.last_culled_faces_count == 10
     assert mock_props.last_culled_islands_count == 2
 
@@ -709,10 +704,9 @@ def test_clean_and_repair_materials_forwards_all_options_and_cancels_when_empty(
 
     captured = {}
 
-    def _fake_clean(mesh_objs, options=None, *, blend_data):
+    def _fake_clean(mesh_objs, options=None):
         captured["mesh_objs"] = mesh_objs
         captured["options"] = options
-        captured["blend_data"] = blend_data
         return {
             "slots_removed": 2,
             "merged_datablocks": 1,
@@ -722,7 +716,7 @@ def test_clean_and_repair_materials_forwards_all_options_and_cancels_when_empty(
             "purged_orphans": 1,
         }
 
-    monkeypatch.setattr(cleanup_ops.MaterialOptimizer, "clean_materials_full", _fake_clean)
+    monkeypatch.setattr(cleanup_ops, "clean_materials_full", _fake_clean)
 
     props = mock_ctx.scene.lod_tool
     props.mat_cleanup_purge_unused_slots = False

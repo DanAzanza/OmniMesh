@@ -146,62 +146,6 @@ def test_audit_catches_unallowed_cast_any_and_evasions(tmp_path: Path) -> None:
     assert any("cast(Any, obj.baz)" in str(r) for r in reasons)
 
 
-def test_audit_catches_bpy_data_and_ignores_obj_data(tmp_path: Path) -> None:
-    core_dir = tmp_path / "core"
-    core_dir.mkdir(parents=True)
-    # File with standard obj.data which must NOT trigger bpy.data
-    (core_dir / "normal_mesh_access.py").write_text(
-        "def inspect_mesh(obj):\n    d = obj.data\n    d2 = getattr(obj, 'data', None)\n    return d, d2\n",
-        encoding="utf-8",
-    )
-
-    violations = scan_repository(tmp_path)
-    assert violations["bpy_data_ratchet_in_core_exporters"] == []
-
-    # File with direct and indirect bpy.data
-    (core_dir / "leaky_db.py").write_text(
-        "import bpy\n"
-        "from bpy import data\n"
-        "def get_mats():\n"
-        "    m1 = bpy.data.materials\n"
-        "    m2 = getattr(bpy, 'data')\n"
-        "    return m1, m2\n",
-        encoding="utf-8",
-    )
-
-    # With baseline locked at 0, any references violate the ratchet
-    violations2 = scan_repository(tmp_path)
-    assert len(violations2["bpy_data_ratchet_in_core_exporters"]) == 1
-    assert "bpy.data references (3) exceed ratchet baseline (0)" in str(
-        violations2["bpy_data_ratchet_in_core_exporters"][0][2]
-    )
-
-
-def test_audit_catches_context_blend_data_leak_in_core(tmp_path: Path) -> None:
-    core_dir = tmp_path / "core"
-    core_dir.mkdir(parents=True)
-    # File with legitimate self.blend_data
-    (core_dir / "clean_instance.py").write_text(
-        "class Rig:\n    def __init__(self, bdata):\n        self.blend_data = bdata\n",
-        encoding="utf-8",
-    )
-    violations = scan_repository(tmp_path)
-    assert violations["context_blend_data_leak_in_core"] == []
-
-    # File with context.blend_data backdoors
-    (core_dir / "leaky_blend_data.py").write_text(
-        "def bad(context, ctx):\n"
-        "    a = context.blend_data\n"
-        "    b = ctx.blend_data\n"
-        '    c = getattr(context, "blend_data", None)\n'
-        "    return a, b, c\n",
-        encoding="utf-8",
-    )
-    violations2 = scan_repository(tmp_path)
-    leaks = violations2["context_blend_data_leak_in_core"]
-    assert len(leaks) == 3
-
-
 def test_audit_catches_ui_import_layer_violations(tmp_path: Path) -> None:
     core_dir = tmp_path / "core"
     core_dir.mkdir(parents=True, exist_ok=True)
@@ -212,22 +156,6 @@ def test_audit_catches_ui_import_layer_violations(tmp_path: Path) -> None:
     violations = scan_repository(tmp_path)
     ui_violations = violations["layer_violation_ui_in_core_exporters"]
     assert len(ui_violations) == 2
-
-
-def test_audit_catches_hasattr_blend_data_leak(tmp_path: Path) -> None:
-    core_dir = tmp_path / "core"
-    core_dir.mkdir(parents=True, exist_ok=True)
-    (core_dir / "bad_hasattr.py").write_text(
-        "def bad(blend_data, obj):\n"
-        '    if hasattr(blend_data, "collections"):\n'
-        "        pass\n"
-        '    if hasattr(obj, "blend_data"):\n'
-        "        pass\n",
-        encoding="utf-8",
-    )
-    violations = scan_repository(tmp_path)
-    leaks = violations["hasattr_blend_data_leak_in_core_exporters"]
-    assert len(leaks) == 2
 
 
 def test_audit_catches_hasattr_ratchet_overflow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -262,23 +190,6 @@ def test_audit_catches_getattr_ratchet_overflow(tmp_path: Path, monkeypatch: pyt
     ratchet = violations["getattr_ratchet_in_core_exporters"]
     assert len(ratchet) == 1
     assert "exceed ratchet baseline" in str(ratchet[0][2])
-
-
-def test_audit_catches_optional_blend_data_in_core(tmp_path: Path) -> None:
-    core_dir = tmp_path / "core"
-    core_dir.mkdir(parents=True, exist_ok=True)
-    (core_dir / "optional_bdata.py").write_text(
-        "def bad1(*, blend_data: BlendData | None = None):\n"
-        "    pass\n"
-        "def bad2(blend_data: BlendData | None):\n"
-        "    pass\n"
-        "def good(*, blend_data: BlendData):\n"
-        "    pass\n",
-        encoding="utf-8",
-    )
-    violations = scan_repository(tmp_path)
-    opt_violations = violations["optional_blend_data_in_core"]
-    assert len(opt_violations) == 2
 
 
 def test_audit_catches_log_only_except_ratchet_overflow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -492,13 +403,7 @@ def test_audit_log_only_allowlist_valid_and_violations(tmp_path: Path, monkeypat
     assert any("exceeds allowlist quota" in msg for msg in unallowed)
 
 
-def test_audit_catches_pyright_suppression_bpy_alias_and_nested_any(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import scripts.audit_architecture as audit_mod
-
-    monkeypatch.setattr(audit_mod, "BPY_DATA_RATCHET_BASELINE", 0)
-
+def test_audit_catches_pyright_suppression_bpy_alias_and_nested_any(tmp_path: Path) -> None:
     core_dir = tmp_path / "core"
     core_dir.mkdir(parents=True, exist_ok=True)
     (core_dir / "evasion.py").write_text(
@@ -513,7 +418,6 @@ def test_audit_catches_pyright_suppression_bpy_alias_and_nested_any(
     violations = scan_repository(tmp_path)
     assert len(violations["pyright_suppression_in_core_exporters"]) == 1
     assert violations["context_leak_in_core_exporters"][0][2] == "b.context"
-    assert len(violations["bpy_data_ratchet_in_core_exporters"]) == 1
     assert len(violations["any_in_core_exporter_signatures"]) == 2
 
 

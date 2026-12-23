@@ -271,284 +271,280 @@ def temporary_vertex_group(obj: bpy.types.Object | None, group_name: str) -> Ite
         _remove_vertex_group_safe(obj, group_name)
 
 
-class MeshDecimator:
-    @staticmethod
-    def tag_boundaries_and_uv_seams(
-        bm: bmesh.types.BMesh | None,
-        *,
-        pin_uv_seams: bool = True,
-        pin_material_borders: bool = True,
-        pin_sharp_edges: bool = True,
-    ) -> set[int]:
-        """Identifies open boundaries, non-manifold junctions, sharp/seam edges, material borders, and UV seams."""
-        pinned_vert_indices: set[int] = set()
-        if not bm or bm.verts is None or bm.edges is None:
-            return pinned_vert_indices
-
-        try:
-            bm.verts.ensure_lookup_table()
-            bm.edges.ensure_lookup_table()
-            bm.faces.ensure_lookup_table()
-            bm.verts.index_update()
-        except (RuntimeError, ValueError, AttributeError) as exc:
-            raise DecimationError(
-                f"Failed to initialize BMesh lookup tables for boundary tagging: {exc}. "
-                "Verify BMesh geometry is still valid and not freed."
-            ) from exc
-
-        uv_layers: list[bmesh.types.BMLayerItem] = []
-        if pin_uv_seams and bm.loops is not None and bm.loops.layers is not None and bm.loops.layers.uv is not None:
-            uv_layers = list(bm.loops.layers.uv.values())
-
-        for edge in bm.edges:
-            if not edge.is_valid:
-                continue
-            if _is_structural_boundary_edge(
-                edge,
-                pin_sharp_edges=pin_sharp_edges,
-                pin_material_borders=pin_material_borders,
-            ):
-                for v in edge.verts:
-                    pinned_vert_indices.add(v.index)
-                continue
-            if not uv_layers or len(edge.link_faces) != 2:
-                continue
-            if edge.verts[0].index in pinned_vert_indices and edge.verts[1].index in pinned_vert_indices:
-                continue
-            if _edge_has_uv_seam(edge, uv_layers):
-                pinned_vert_indices.add(edge.verts[0].index)
-                pinned_vert_indices.add(edge.verts[1].index)
-
+def tag_boundaries_and_uv_seams(
+    bm: bmesh.types.BMesh | None,
+    *,
+    pin_uv_seams: bool = True,
+    pin_material_borders: bool = True,
+    pin_sharp_edges: bool = True,
+) -> set[int]:
+    """Identifies open boundaries, non-manifold junctions, sharp/seam edges, material borders, and UV seams."""
+    pinned_vert_indices: set[int] = set()
+    if not bm or bm.verts is None or bm.edges is None:
         return pinned_vert_indices
 
-    @staticmethod
-    def apply_planar_limited_dissolve(
-        bm: bmesh.types.BMesh | None,
-        angle_limit_rad: float,
-        delimit: set[DecimateDelimit] | None = None,
-    ) -> None:
-        """Executes coplanar face decimation up to angle_limit_rad, preserving seam/sharp/material borders."""
-        if not bmesh or not bm or isinstance(angle_limit_rad, bool):
-            return
-        if not math.isfinite(angle_limit_rad) or angle_limit_rad < 1e-4:
-            return
-        if bm.faces is None or bm.edges is None:
-            return
-        if len(bm.faces) <= 1 or len(bm.edges) == 0:
-            return
+    try:
+        bm.verts.ensure_lookup_table()
+        bm.edges.ensure_lookup_table()
+        bm.faces.ensure_lookup_table()
+        bm.verts.index_update()
+    except (RuntimeError, ValueError, AttributeError) as exc:
+        raise DecimationError(
+            f"Failed to initialize BMesh lookup tables for boundary tagging: {exc}. "
+            "Verify BMesh geometry is still valid and not freed."
+        ) from exc
 
-        active_delimit: set[DecimateDelimit] = (
-            set(delimit) if delimit is not None else {"SEAM", "SHARP", "MATERIAL", "UV"}
+    uv_layers: list[bmesh.types.BMLayerItem] = []
+    if pin_uv_seams and bm.loops is not None and bm.loops.layers is not None and bm.loops.layers.uv is not None:
+        uv_layers = list(bm.loops.layers.uv.values())
+
+    for edge in bm.edges:
+        if not edge.is_valid:
+            continue
+        if _is_structural_boundary_edge(
+            edge,
+            pin_sharp_edges=pin_sharp_edges,
+            pin_material_borders=pin_material_borders,
+        ):
+            for v in edge.verts:
+                pinned_vert_indices.add(v.index)
+            continue
+        if not uv_layers or len(edge.link_faces) != 2:
+            continue
+        if edge.verts[0].index in pinned_vert_indices and edge.verts[1].index in pinned_vert_indices:
+            continue
+        if _edge_has_uv_seam(edge, uv_layers):
+            pinned_vert_indices.add(edge.verts[0].index)
+            pinned_vert_indices.add(edge.verts[1].index)
+
+    return pinned_vert_indices
+
+
+def apply_planar_limited_dissolve(
+    bm: bmesh.types.BMesh | None,
+    angle_limit_rad: float,
+    delimit: set[DecimateDelimit] | None = None,
+) -> None:
+    """Executes coplanar face decimation up to angle_limit_rad, preserving seam/sharp/material borders."""
+    if not bmesh or not bm or isinstance(angle_limit_rad, bool):
+        return
+    if not math.isfinite(angle_limit_rad) or angle_limit_rad < 1e-4:
+        return
+    if bm.faces is None or bm.edges is None:
+        return
+    if len(bm.faces) <= 1 or len(bm.edges) == 0:
+        return
+
+    active_delimit: set[DecimateDelimit] = set(delimit) if delimit is not None else {"SEAM", "SHARP", "MATERIAL", "UV"}
+
+    try:
+        bm.verts.ensure_lookup_table()
+        bm.edges.ensure_lookup_table()
+        bm.faces.ensure_lookup_table()
+
+        bmesh.ops.dissolve_limit(
+            bm,
+            angle_limit=min(math.radians(89.0), max(1e-4, angle_limit_rad)),
+            use_dissolve_boundaries=False,
+            delimit=active_delimit,
+            edges=bm.edges[:],
+            verts=bm.verts[:],
         )
 
+        bm.verts.ensure_lookup_table()
+        bm.edges.ensure_lookup_table()
+        bm.faces.ensure_lookup_table()
+        bm.verts.index_update()
+        bm.edges.index_update()
+        bm.faces.index_update()
+        bm.normal_update()
+    except (RuntimeError, ValueError, AttributeError) as exc:
+        raise DecimationError(
+            f"Planar limited dissolve operation failed: {exc}. "
+            "Verify BMesh faces are valid and free of corrupted topology before dissolving."
+        ) from exc
+
+
+def inject_curvature_weights(
+    obj: bpy.types.Object | None,
+    bm: bmesh.types.BMesh | None,
+    pinned_vert_indices: set[int],
+    group_name: str = "OmniMesh_Protection",
+) -> None:
+    """Computes maximum dihedral angle per vertex and writes normalized protection weights to deform layer.
+
+    Note: Updates the BMesh deform layer in place; callers operating on a Mesh datablock must flush via
+    ``bm.to_mesh(mesh)`` before executing modifier-based QEM decimation.
+    """
+    if not obj or not bm or bm.verts is None or obj.vertex_groups is None:
+        return
+
+    vg = obj.vertex_groups.get(group_name)
+    if vg is None:
+        vg = obj.vertex_groups.new(name=group_name)
+
+    try:
+        bm.verts.index_update()
+        bm.edges.index_update()
+        bm.faces.index_update()
+        bm.verts.ensure_lookup_table()
+        bm.edges.ensure_lookup_table()
+        bm.faces.ensure_lookup_table()
+        bm.normal_update()
+    except (RuntimeError, ValueError, AttributeError) as exc:
+        raise DecimationError(
+            f"Failed to initialize BMesh tables for curvature weights: {exc}. "
+            "Ensure BMesh vertices and faces are writable."
+        ) from exc
+
+    if bm.verts.layers is None or bm.verts.layers.deform is None:
+        return
+
+    num_verts = len(bm.verts)
+    if num_verts == 0:
+        return
+
+    dvert_lay = bm.verts.layers.deform.verify()
+    if num_verts > _VECTORIZED_CURVATURE_VERT_THRESHOLD:
         try:
-            bm.verts.ensure_lookup_table()
-            bm.edges.ensure_lookup_table()
-            bm.faces.ensure_lookup_table()
-
-            bmesh.ops.dissolve_limit(
-                bm,
-                angle_limit=min(math.radians(89.0), max(1e-4, angle_limit_rad)),
-                use_dissolve_boundaries=False,
-                delimit=active_delimit,
-                edges=bm.edges[:],
-                verts=bm.verts[:],
-            )
-
-            bm.verts.ensure_lookup_table()
-            bm.edges.ensure_lookup_table()
-            bm.faces.ensure_lookup_table()
-            bm.verts.index_update()
-            bm.edges.index_update()
-            bm.faces.index_update()
-            bm.normal_update()
-        except (RuntimeError, ValueError, AttributeError) as exc:
-            raise DecimationError(
-                f"Planar limited dissolve operation failed: {exc}. "
-                "Verify BMesh faces are valid and free of corrupted topology before dissolving."
-            ) from exc
-
-    @staticmethod
-    def inject_curvature_weights(
-        obj: bpy.types.Object | None,
-        bm: bmesh.types.BMesh | None,
-        pinned_vert_indices: set[int],
-        group_name: str = "OmniMesh_Protection",
-    ) -> None:
-        """Computes maximum dihedral angle per vertex and writes normalized protection weights to deform layer.
-
-        Note: Updates the BMesh deform layer in place; callers operating on a Mesh datablock must flush via
-        ``bm.to_mesh(mesh)`` before executing modifier-based QEM decimation.
-        """
-        if not obj or not bm or bm.verts is None or obj.vertex_groups is None:
-            return
-
-        vg = obj.vertex_groups.get(group_name)
-        if vg is None:
-            vg = obj.vertex_groups.new(name=group_name)
-
-        try:
-            bm.verts.index_update()
-            bm.edges.index_update()
-            bm.faces.index_update()
-            bm.verts.ensure_lookup_table()
-            bm.edges.ensure_lookup_table()
-            bm.faces.ensure_lookup_table()
-            bm.normal_update()
-        except (RuntimeError, ValueError, AttributeError) as exc:
-            raise DecimationError(
-                f"Failed to initialize BMesh tables for curvature weights: {exc}. "
-                "Ensure BMesh vertices and faces are writable."
-            ) from exc
-
-        if bm.verts.layers is None or bm.verts.layers.deform is None:
-            return
-
-        num_verts = len(bm.verts)
-        if num_verts == 0:
-            return
-
-        dvert_lay = bm.verts.layers.deform.verify()
-        if num_verts > _VECTORIZED_CURVATURE_VERT_THRESHOLD:
-            try:
-                weights: list[float] | np.ndarray = _compute_curvature_weights_vectorized(bm, num_verts)
-            except (ValueError, TypeError, IndexError) as exc:
-                logger.debug("Vectorized curvature fallback to scalar BMesh: %s", exc)
-                weights = _compute_curvature_weights_scalar(bm, num_verts)
-        else:
+            weights: list[float] | np.ndarray = _compute_curvature_weights_vectorized(bm, num_verts)
+        except (ValueError, TypeError, IndexError) as exc:
+            logger.debug("Vectorized curvature fallback to scalar BMesh: %s", exc)
             weights = _compute_curvature_weights_scalar(bm, num_verts)
+    else:
+        weights = _compute_curvature_weights_scalar(bm, num_verts)
 
-        _write_deform_weights(bm, dvert_lay, vg.index, weights, pinned_vert_indices)
+    _write_deform_weights(bm, dvert_lay, vg.index, weights, pinned_vert_indices)
 
-    @staticmethod
-    def lock_chunk_boundaries(obj: bpy.types.Object | None, group_name: str = "OMNIMESH_SEAM_LOCKED") -> set[int]:
-        """Tags all open boundary vertices into the specified vertex group with weight 1.0."""
-        tagged_indices: set[int] = set()
-        if not obj or obj.type != "MESH" or not obj.data or obj.vertex_groups is None:
-            return tagged_indices
 
-        mesh = cast("bpy.types.Mesh", obj.data)
-        if not mesh.edges or not mesh.vertices or bmesh is None:
-            return tagged_indices
-
-        _remove_vertex_group_safe(obj, group_name)
-        bm = bmesh.new()
-        try:
-            bm.from_mesh(mesh)
-            bm.verts.index_update()
-            bm.edges.ensure_lookup_table()
-            bm.verts.ensure_lookup_table()
-            tagged_indices = {v.index for edge in bm.edges if edge.is_valid and edge.is_boundary for v in edge.verts}
-        except (RuntimeError, ValueError, AttributeError) as exc:
-            raise DecimationError(
-                f"Failed scanning chunk boundaries on '{obj.name}': {exc}. "
-                "Verify mesh geometry is readable before locking boundary vertices."
-            ) from exc
-        finally:
-            safe_free_bmesh(bm)
-
-        if tagged_indices:
-            vg = obj.vertex_groups.new(name=group_name)
-            vg.add(sorted(tagged_indices), 1.0, "REPLACE")
-
+def lock_chunk_boundaries(obj: bpy.types.Object | None, group_name: str = "OMNIMESH_SEAM_LOCKED") -> set[int]:
+    """Tags all open boundary vertices into the specified vertex group with weight 1.0."""
+    tagged_indices: set[int] = set()
+    if not obj or obj.type != "MESH" or not obj.data or obj.vertex_groups is None:
         return tagged_indices
 
-    @staticmethod
-    def execute_decimate_qem(
-        obj: bpy.types.Object | None,
-        target_ratio: float,
-        *,
-        use_curvature_weight: bool = True,
-        group_name: str = "OmniMesh_Protection",
-        vertex_group_factor: float = 0.5,
-        cleanup_group: bool = True,
-        delimit: set[DecimateDelimit] | None = None,
-        context: bpy.types.Context | None = None,
-    ) -> None:
-        """Applies QEM edge-collapse decimation using a temporary Collapse Decimate modifier."""
-        if not obj or obj.type != "MESH":
-            return
-        if isinstance(target_ratio, bool) or not math.isfinite(target_ratio):
-            raise DecimationError(
-                f"Invalid non-finite target_ratio={target_ratio!r} on '{obj.name or 'Unnamed'}'. "
-                "Provide a finite ratio within [0.001, 1.0]."
+    mesh = cast("bpy.types.Mesh", obj.data)
+    if not mesh.edges or not mesh.vertices or bmesh is None:
+        return tagged_indices
+
+    _remove_vertex_group_safe(obj, group_name)
+    bm = bmesh.new()
+    try:
+        bm.from_mesh(mesh)
+        bm.verts.index_update()
+        bm.edges.ensure_lookup_table()
+        bm.verts.ensure_lookup_table()
+        tagged_indices = {v.index for edge in bm.edges if edge.is_valid and edge.is_boundary for v in edge.verts}
+    except (RuntimeError, ValueError, AttributeError) as exc:
+        raise DecimationError(
+            f"Failed scanning chunk boundaries on '{obj.name}': {exc}. "
+            "Verify mesh geometry is readable before locking boundary vertices."
+        ) from exc
+    finally:
+        safe_free_bmesh(bm)
+
+    if tagged_indices:
+        vg = obj.vertex_groups.new(name=group_name)
+        vg.add(sorted(tagged_indices), 1.0, "REPLACE")
+
+    return tagged_indices
+
+
+def execute_decimate_qem(
+    obj: bpy.types.Object | None,
+    target_ratio: float,
+    *,
+    use_curvature_weight: bool = True,
+    group_name: str = "OmniMesh_Protection",
+    vertex_group_factor: float = 0.5,
+    cleanup_group: bool = True,
+    delimit: set[DecimateDelimit] | None = None,
+    context: bpy.types.Context | None = None,
+) -> None:
+    """Applies QEM edge-collapse decimation using a temporary Collapse Decimate modifier."""
+    if not obj or obj.type != "MESH":
+        return
+    if isinstance(target_ratio, bool) or not math.isfinite(target_ratio):
+        raise DecimationError(
+            f"Invalid non-finite target_ratio={target_ratio!r} on '{obj.name or 'Unnamed'}'. "
+            "Provide a finite ratio within [0.001, 1.0]."
+        )
+
+    clamped_ratio = max(0.001, min(1.0, float(target_ratio)))
+    if clamped_ratio >= 0.999:
+        if cleanup_group:
+            _remove_vertex_group_safe(obj, group_name)
+        return
+    if not bpy:
+        return
+
+    ensure_unique_mesh_data(obj)
+    dec_mod = cast("bpy.types.DecimateModifier", obj.modifiers.new(name="OmniMesh_Decimate", type="DECIMATE"))
+    orig_armature_states: dict[bpy.types.Modifier, bool] = {}
+    try:
+        _configure_decimate_modifier(
+            obj,
+            dec_mod,
+            clamped_ratio,
+            delimit=delimit,
+            use_curvature_weight=use_curvature_weight,
+            group_name=group_name,
+            vertex_group_factor=vertex_group_factor,
+        )
+        orig_armature_states = _disable_armature_modifiers(obj)
+        _apply_qem_modifier_pipeline(obj, dec_mod, clamped_ratio, context)
+    finally:
+        restore_warnings: list[str] = []
+        for mod, orig_state in orig_armature_states.items():
+            run_cleanup_step(
+                restore_warnings,
+                "armature_show_viewport",
+                lambda m=mod, s=orig_state: setattr(m, "show_viewport", s),
             )
+        if restore_warnings:
+            logger.debug("Restoring armature show_viewport warnings: %s", "; ".join(restore_warnings))
+        if cleanup_group:
+            _remove_vertex_group_safe(obj, group_name)
 
-        clamped_ratio = max(0.001, min(1.0, float(target_ratio)))
-        if clamped_ratio >= 0.999:
-            if cleanup_group:
-                _remove_vertex_group_safe(obj, group_name)
-            return
-        if not bpy:
-            return
 
-        ensure_unique_mesh_data(obj)
-        dec_mod = cast("bpy.types.DecimateModifier", obj.modifiers.new(name="OmniMesh_Decimate", type="DECIMATE"))
-        orig_armature_states: dict[bpy.types.Modifier, bool] = {}
+def reset_shape_keys_to_basis(obj: bpy.types.Object | None) -> None:
+    """Resets all shape key evaluation values to 0.0 (neutral Basis pose)."""
+    mesh_data = cast("bpy.types.Mesh | None", obj.data) if obj else None
+    shape_keys = mesh_data.shape_keys if mesh_data else None
+    if not obj or not shape_keys:
+        return
+
+    key_blocks = shape_keys.key_blocks or []
+    reset_errors = 0
+    for kb in key_blocks:
         try:
-            _configure_decimate_modifier(
-                obj,
-                dec_mod,
-                clamped_ratio,
-                delimit=delimit,
-                use_curvature_weight=use_curvature_weight,
-                group_name=group_name,
-                vertex_group_factor=vertex_group_factor,
-            )
-            orig_armature_states = _disable_armature_modifiers(obj)
-            _apply_qem_modifier_pipeline(obj, dec_mod, clamped_ratio, context)
-        finally:
-            restore_warnings: list[str] = []
-            for mod, orig_state in orig_armature_states.items():
-                run_cleanup_step(
-                    restore_warnings,
-                    "armature_show_viewport",
-                    lambda m=mod, s=orig_state: setattr(m, "show_viewport", s),
-                )
-            if restore_warnings:
-                logger.debug("Restoring armature show_viewport warnings: %s", "; ".join(restore_warnings))
-            if cleanup_group:
-                _remove_vertex_group_safe(obj, group_name)
+            kb.value = 0.0
+        except (TypeError, ValueError, AttributeError) as exc:
+            reset_errors += 1
+            logger.debug("Failed resetting shape key value: %s", exc)
+    if reset_errors > 0:
+        logger.warning("Failed resetting %d shape key block(s) to basis", reset_errors)
 
-    @staticmethod
-    def reset_shape_keys_to_basis(obj: bpy.types.Object | None) -> None:
-        """Resets all shape key evaluation values to 0.0 (neutral Basis pose)."""
-        mesh_data = cast("bpy.types.Mesh | None", obj.data) if obj else None
-        shape_keys = mesh_data.shape_keys if mesh_data else None
-        if not obj or not shape_keys:
-            return
 
-        key_blocks = shape_keys.key_blocks or []
-        reset_errors = 0
-        for kb in key_blocks:
-            try:
-                kb.value = 0.0
-            except (TypeError, ValueError, AttributeError) as exc:
-                reset_errors += 1
-                logger.debug("Failed resetting shape key value: %s", exc)
-        if reset_errors > 0:
-            logger.warning("Failed resetting %d shape key block(s) to basis", reset_errors)
+def purge_all_shape_keys(obj: bpy.types.Object | None, context: bpy.types.Context | None = None) -> None:
+    """Purges all shape keys after isolating shared mesh data and resetting keys to Basis."""
+    mesh_data = cast("bpy.types.Mesh | None", obj.data) if obj else None
+    if not obj or not mesh_data or not mesh_data.shape_keys or not bpy:
+        return
 
-    @classmethod
-    def purge_all_shape_keys(cls, obj: bpy.types.Object | None, context: bpy.types.Context | None = None) -> None:
-        """Purges all shape keys after isolating shared mesh data and resetting keys to Basis."""
-        mesh_data = cast("bpy.types.Mesh | None", obj.data) if obj else None
-        if not obj or not mesh_data or not mesh_data.shape_keys or not bpy:
-            return
+    ensure_unique_mesh_data(obj)
+    reset_shape_keys_to_basis(obj)
+    unique_mesh = cast("bpy.types.Mesh | None", obj.data)
 
-        ensure_unique_mesh_data(obj)
-        cls.reset_shape_keys_to_basis(obj)
-        unique_mesh = cast("bpy.types.Mesh | None", obj.data)
+    def _clear_keys() -> None:
+        obj.shape_key_clear()
+        if unique_mesh is not None and unique_mesh.shape_keys is not None:
+            bpy.ops.object.shape_key_remove(all=True)
 
-        def _clear_keys() -> None:
-            obj.shape_key_clear()
-            if unique_mesh is not None and unique_mesh.shape_keys is not None:
-                bpy.ops.object.shape_key_remove(all=True)
-
-        try:
-            _apply_with_object_override(context, obj, _clear_keys)
-        except (RuntimeError, AttributeError, TypeError) as exc:
-            raise DecimationError(
-                f"Failed purging shape keys on '{obj.name}': {exc}. "
-                "Verify the mesh datablock is local and unlocked before purging shape keys."
-            ) from exc
+    try:
+        _apply_with_object_override(context, obj, _clear_keys)
+    except (RuntimeError, AttributeError, TypeError) as exc:
+        raise DecimationError(
+            f"Failed purging shape keys on '{obj.name}': {exc}. "
+            "Verify the mesh datablock is local and unlocked before purging shape keys."
+        ) from exc

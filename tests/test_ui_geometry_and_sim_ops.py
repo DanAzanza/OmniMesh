@@ -47,18 +47,17 @@ def test_setup_ops_negative_boundaries() -> None:
         assert setup_ops.OMNIMESH_OT_initialize_asset.poll(None) is False
         assert setup_ops.OMNIMESH_OT_initialize_asset.poll(SimpleNamespace(scene=SimpleNamespace())) is True
         assert op.invoke(SimpleNamespace(window_manager=None), MagicMock()) == {"CANCELLED"}
-        assert op.execute(SimpleNamespace(scene=SimpleNamespace(), blend_data=MagicMock())) == {"CANCELLED"}
+        assert op.execute(SimpleNamespace(scene=SimpleNamespace())) == {"CANCELLED"}
 
         op.asset_name = "Hero"
         with (
-            patch.object(setup_ops, "resolve_blend_data", return_value=None),
+            patch.object(setup_ops, "bpy", MagicMock(data=None)),
             patch.object(setup_ops, "configure_game_scene_settings") as m_cfg,
         ):
             assert op.execute(SimpleNamespace(scene=SimpleNamespace())) == {"CANCELLED"}
             m_cfg.assert_not_called()
 
         with (
-            patch.object(setup_ops, "resolve_blend_data", return_value=MagicMock()),
             patch.object(setup_ops, "configure_game_scene_settings"),
             patch.object(setup_ops, "setup_asset_collections", side_effect=OmniMeshError("boom")),
         ):
@@ -88,7 +87,7 @@ def test_cleanup_ops_cow_isolation_and_error_handling() -> None:
         mat_cleanup_repair_missing_textures=False,
         mat_cleanup_purge_orphans_blendfile=False,
     )
-    ctx = SimpleNamespace(scene=SimpleNamespace(lod_tool=props), blend_data=MagicMock())
+    ctx = SimpleNamespace(scene=SimpleNamespace(lod_tool=props))
     op_mat: Any = cleanup_ops.LOD_OT_clean_and_repair_materials()
     with (
         patch.object(cleanup_ops, "bpy", None),
@@ -98,7 +97,7 @@ def test_cleanup_ops_cow_isolation_and_error_handling() -> None:
         patch.object(cleanup_ops, "bpy", MagicMock()),
         patch.object(cleanup_ops, "_resolve_cleanup_props", return_value=props),
         patch.object(cleanup_ops, "_resolve_target_meshes", return_value=[obj]),
-        patch.object(cleanup_ops.MaterialOptimizer, "clean_materials_full", side_effect=OmniMeshError("mat err")),
+        patch.object(cleanup_ops, "clean_materials_full", side_effect=OmniMeshError("mat err")),
     ):
         assert op_mat.execute(ctx) == {"CANCELLED"}
 
@@ -109,7 +108,7 @@ def test_cleanup_ops_cow_isolation_and_error_handling() -> None:
         patch.object(cleanup_ops, "bmesh", MagicMock()),
         patch.object(cleanup_ops, "_resolve_cleanup_props", return_value=cull_props),
         patch.object(cleanup_ops, "_resolve_target_meshes", return_value=[obj]),
-        patch.object(cleanup_ops.HardenedOcclusionCuller, "cull_interior_faces", side_effect=OmniMeshError("occ err")),
+        patch.object(cleanup_ops, "cull_interior_faces", side_effect=OmniMeshError("occ err")),
     ):
         assert op_cull.execute(SimpleNamespace(view_layer=None)) == {"CANCELLED"}
 
@@ -176,11 +175,6 @@ def test_hull_impostor_ops_restores_collection_visibility_on_error() -> None:
     from ui import hull_impostor_ops
 
     target_coll = SimpleNamespace(hide_viewport=True)
-    bdata = SimpleNamespace(
-        collections=MagicMock(get=MagicMock(return_value=None)),
-        objects=MagicMock(get=MagicMock(return_value=None)),
-        meshes=MagicMock(),
-    )
     props = SimpleNamespace(
         lods=[],
         export_directory="",
@@ -192,7 +186,7 @@ def test_hull_impostor_ops_restores_collection_visibility_on_error() -> None:
         standalone_impostor_grid_size=8,
     )
     mesh_obj = SimpleNamespace(name="Prop_LOD0", type="MESH")
-    ctx = SimpleNamespace(scene=SimpleNamespace(lod_tool=props), blend_data=bdata)
+    ctx = SimpleNamespace(scene=SimpleNamespace(lod_tool=props))
     op: Any = hull_impostor_ops.LOD_OT_generate_impostor()
     op.use_lod_settings = False
     with (
@@ -200,9 +194,7 @@ def test_hull_impostor_ops_restores_collection_visibility_on_error() -> None:
         patch.object(hull_impostor_ops, "resolve_lod_context", return_value=(props, None, False)),
         patch.object(hull_impostor_ops, "get_lod0_mesh_objects", return_value=[mesh_obj]),
         patch.object(hull_impostor_ops, "resolve_effective_asset_name", return_value="Prop"),
-        patch.object(
-            hull_impostor_ops.CollectionCloneDAG, "get_or_create_sibling_collection", return_value=target_coll
-        ),
+        patch.object(hull_impostor_ops, "get_or_create_sibling_collection", return_value=target_coll),
         patch.object(hull_impostor_ops, "_generate_and_bake_impostor", side_effect=OmniMeshError("bake fail")),
     ):
         assert op.execute(ctx) == {"CANCELLED"}
@@ -248,7 +240,6 @@ def test_simulator_ops_rollback_and_live_alias_removed() -> None:
         scene=SimpleNamespace(lod_tool=props),
         window_manager=wm,
         window=None,
-        blend_data=MagicMock(),
         screen=None,
     )
     op: Any = simulator_ops.LOD_OT_toggle_simulator()
@@ -276,11 +267,11 @@ def test_interaction_ops_negative_boundaries() -> None:
 
     with patch.object(interaction_ops, "bpy", MagicMock()):
         assert interaction_ops.OMNIMESH_OT_add_interaction_volume.poll(SimpleNamespace(scene=None)) is False
-        ctx_no_bdata = SimpleNamespace(scene=SimpleNamespace(lod_tool=None), active_object=None, blend_data=None)
-        with patch.object(interaction_ops, "resolve_blend_data", return_value=None):
+        ctx_no_bdata = SimpleNamespace(scene=SimpleNamespace(lod_tool=None), active_object=None)
+        with patch.object(interaction_ops, "bpy", MagicMock(data=None)):
             assert op.execute(ctx_no_bdata) == {"CANCELLED"}
 
-        ctx_ok = SimpleNamespace(scene=SimpleNamespace(lod_tool=None), active_object=None, blend_data=MagicMock())
+        ctx_ok = SimpleNamespace(scene=SimpleNamespace(lod_tool=None), active_object=None)
         with (
             patch.object(interaction_ops, "resolve_effective_asset_name", return_value="Door"),
             patch.object(interaction_ops, "create_interaction_volume", side_effect=OmniMeshError("bad size")),

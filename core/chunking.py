@@ -18,9 +18,9 @@ import math
 from typing import TYPE_CHECKING, cast
 
 from .compat import Vector, recenter_pivot_stationary, safe_free_bmesh
-from .exceptions import DependencyInjectionError, TopologyError
-from .modifiers import ModifierManager
-from .normals import NormalManager
+from .exceptions import TopologyError
+from .modifiers import get_evaluated_mesh
+from .normals import ensure_sharp_edge_attribute
 from .units import meters_to_bu
 
 logger = logging.getLogger(__name__)
@@ -28,17 +28,14 @@ logger = logging.getLogger(__name__)
 if TYPE_CHECKING:
     import bmesh
     import bpy
-    from bpy.types import BlendData
     from mathutils import Matrix
 else:
     try:
         import bmesh
         import bpy
-        from bpy.types import BlendData
     except ImportError:
         bpy = None
         bmesh = None
-        BlendData = object
 
 SEAM_GROUP_NAME = "OMNIMESH_SEAM_LOCKED"
 
@@ -191,7 +188,7 @@ def _bin_faces_to_chunk_groups(
         buckets.setdefault(cell_key, []).append(face.index)
 
     if partitioning_mode == "ADAPTIVE_CLUSTERING":
-        groups = AdaptiveCellClusterer.cluster_cells(
+        groups = cluster_cells(
             buckets=buckets,
             grid_spec=grid_spec,
             target_polys_per_cluster=target_cluster_polys,
@@ -338,12 +335,11 @@ def _create_chunk_object(
     target_collection: bpy.types.Collection | None,
     seam_vert_indices: set[int],
     cell_coords: tuple[int, int, int] | None,
-    blend_data: BlendData,
 ) -> bpy.types.Object | None:
     """Materializes a chunk Mesh and Object into blend_data, stamps metadata, and reciente pivots."""
-    bdata_meshes = blend_data.meshes
-    bdata_objs = blend_data.objects
-    bdata_scenes = blend_data.scenes
+    bdata_meshes = bpy.data.meshes
+    bdata_objs = bpy.data.objects
+    bdata_scenes = bpy.data.scenes
     if bdata_meshes is None or bdata_objs is None:
         return None
 
@@ -375,7 +371,7 @@ def _create_chunk_object(
 
     recenter_pivot_stationary(chunk_obj)
     mesh_data = cast("bpy.types.Mesh | None", chunk_obj.data)
-    NormalManager.ensure_sharp_edge_attribute(mesh_data)
+    ensure_sharp_edge_attribute(mesh_data)
     if mesh_data is not None:
         mesh_data.update()
 
@@ -491,164 +487,135 @@ class SpatialGridSpec:
         return (ix // st, iy // st, (iz // st) if self.split_z else 0)
 
 
-class AdaptiveCellClusterer:
-    """Hierarchically clusters adjacent sparse grid cells to balance polycounts with zero T-junctions."""
+def cluster_cells(
+    buckets: dict[tuple[int, int, int], list[int]],
+    grid_spec: SpatialGridSpec,
+    target_polys_per_cluster: int = 50000,
+) -> dict[str, list[int]]:
+    """Groups adjacent occupied cell buckets under budget; returns suffix -> face indices."""
+    if not buckets:
+        return {}
 
-    @staticmethod
-    def cluster_cells(
-        buckets: dict[tuple[int, int, int], list[int]],
-        grid_spec: SpatialGridSpec,
-        target_polys_per_cluster: int = 50000,
-    ) -> dict[str, list[int]]:
-        """Groups adjacent occupied cell buckets under budget; returns suffix -> face indices."""
-        if not buckets:
-            return {}
+    clustered: dict[str, list[int]] = {}
+    visited: set[tuple[int, int, int]] = set()
+    nx, ny = grid_spec.num_cells_x, grid_spec.num_cells_y
+    nz = grid_spec.num_cells_z if grid_spec.split_z else 1
 
-        clustered: dict[str, list[int]] = {}
-        visited: set[tuple[int, int, int]] = set()
-        nx, ny = grid_spec.num_cells_x, grid_spec.num_cells_y
-        nz = grid_spec.num_cells_z if grid_spec.split_z else 1
+    for iz, ix, iy in itertools.product(range(nz), range(0, nx, 2), range(0, ny, 2)):
+        quad_cells = [(ix, iy, iz), (ix + 1, iy, iz), (ix, iy + 1, iz), (ix + 1, iy + 1, iz)]
+        _emit_quad_block(quad_cells, buckets, clustered, visited, grid_spec, target_polys_per_cluster, iz)
 
-        for iz, ix, iy in itertools.product(range(nz), range(0, nx, 2), range(0, ny, 2)):
-            quad_cells = [(ix, iy, iz), (ix + 1, iy, iz), (ix, iy + 1, iz), (ix + 1, iy + 1, iz)]
-            _emit_quad_block(quad_cells, buckets, clustered, visited, grid_spec, target_polys_per_cluster, iz)
+    for cell, faces in buckets.items():
+        if cell not in visited and faces:
+            name = _format_chunk_suffix("Chunk", f"X{cell[0]}_Y{cell[1]}", cell[2], split_z=grid_spec.split_z)
+            clustered[name] = list(faces)
+            visited.add(cell)
 
-        for cell, faces in buckets.items():
-            if cell not in visited and faces:
-                name = _format_chunk_suffix("Chunk", f"X{cell[0]}_Y{cell[1]}", cell[2], split_z=grid_spec.split_z)
-                clustered[name] = list(faces)
-                visited.add(cell)
-
-        return clustered
+    return clustered
 
 
-class MeshChunkSlicer:
-    """Executes deterministic planar slicing and extracts isolated chunk objects."""
+def _build_chunks_from_groups(
+    source_obj: bpy.types.Object,
+    bm: bmesh.types.BMesh,
+    chunk_groups: dict[str, list[int]],
+    coord_map: dict[str, tuple[int, int, int]],
+    base_name: str,
+    target_collection: bpy.types.Collection | None,
+    grid_spec: SpatialGridSpec,
+) -> list[bpy.types.Object]:
+    """Extracts individual chunk objects for each non-empty binned cell/cluster group."""
+    created_chunk_objs: list[bpy.types.Object] = []
+    for chunk_suffix, face_indices in sorted(chunk_groups.items()):
+        if not face_indices:
+            continue
+        chunk_obj = _extract_single_chunk(
+            source_obj=source_obj,
+            bm_sliced=bm,
+            face_indices=face_indices,
+            chunk_name=f"{base_name}_{chunk_suffix}",
+            target_collection=target_collection,
+            grid_spec=grid_spec,
+            cell_coords=coord_map.get(chunk_suffix),
+        )
+        if chunk_obj is not None:
+            created_chunk_objs.append(chunk_obj)
+    return created_chunk_objs
 
-    @staticmethod
-    def _build_chunks_from_groups(
-        source_obj: bpy.types.Object,
-        bm: bmesh.types.BMesh,
-        chunk_groups: dict[str, list[int]],
-        coord_map: dict[str, tuple[int, int, int]],
-        base_name: str,
-        target_collection: bpy.types.Collection | None,
-        grid_spec: SpatialGridSpec,
-        blend_data: BlendData,
-    ) -> list[bpy.types.Object]:
-        """Extracts individual chunk objects for each non-empty binned cell/cluster group."""
-        created_chunk_objs: list[bpy.types.Object] = []
-        for chunk_suffix, face_indices in sorted(chunk_groups.items()):
-            if not face_indices:
-                continue
-            chunk_obj = MeshChunkSlicer._extract_single_chunk(
-                source_obj=source_obj,
-                bm_sliced=bm,
-                face_indices=face_indices,
-                chunk_name=f"{base_name}_{chunk_suffix}",
-                target_collection=target_collection,
-                grid_spec=grid_spec,
-                cell_coords=coord_map.get(chunk_suffix),
-                blend_data=blend_data,
-            )
-            if chunk_obj is not None:
-                created_chunk_objs.append(chunk_obj)
-        return created_chunk_objs
 
-    @staticmethod
-    def slice_and_partition(
-        source_obj: bpy.types.Object | None,
-        grid_spec: SpatialGridSpec,
-        base_name: str,
-        target_collection: bpy.types.Collection | None,
-        weld_dist: float = 1e-5,
-        partitioning_mode: str = "UNIFORM_GRID",
-        target_cluster_polys: int = 50000,
-        context: bpy.types.Context | None = None,
-        *,
-        blend_data: BlendData,
-    ) -> list[bpy.types.Object]:
-        """Slices source mesh along grid planes using BMesh and extracts non-empty cell chunks."""
-        if blend_data is None:
-            raise DependencyInjectionError(
-                "blend_data must be provided explicitly to MeshChunkSlicer.slice_and_partition."
-            )
-        if partitioning_mode not in {"UNIFORM_GRID", "ADAPTIVE_CLUSTERING"}:
-            raise ValueError(
-                f"Unsupported partitioning_mode {partitioning_mode!r}. Use 'UNIFORM_GRID' or 'ADAPTIVE_CLUSTERING'."
-            )
+def slice_and_partition(
+    source_obj: bpy.types.Object | None,
+    grid_spec: SpatialGridSpec,
+    base_name: str,
+    target_collection: bpy.types.Collection | None,
+    weld_dist: float = 1e-5,
+    partitioning_mode: str = "UNIFORM_GRID",
+    target_cluster_polys: int = 50000,
+    context: bpy.types.Context | None = None,
+) -> list[bpy.types.Object]:
+    """Slices source mesh along grid planes using BMesh and extracts non-empty cell chunks."""
+    if partitioning_mode not in {"UNIFORM_GRID", "ADAPTIVE_CLUSTERING"}:
+        raise ValueError(
+            f"Unsupported partitioning_mode {partitioning_mode!r}. Use 'UNIFORM_GRID' or 'ADAPTIVE_CLUSTERING'."
+        )
 
-        bdata_meshes = blend_data.meshes
-        bdata_objs = blend_data.objects
-        if (
-            not bpy
-            or not bmesh
-            or not source_obj
-            or source_obj.type != "MESH"
-            or bdata_meshes is None
-            or bdata_objs is None
-        ):
+    if bpy is None or not bmesh or not source_obj or source_obj.type != "MESH":
+        return []
+    bdata_meshes = bpy.data.meshes
+    bdata_objs = bpy.data.objects
+    if bdata_meshes is None or bdata_objs is None:
+        return []
+
+    bm: bmesh.types.BMesh | None = None
+    eval_obj: bpy.types.Object | None = None
+    try:
+        eval_mesh, eval_obj = get_evaluated_mesh(source_obj, preserve_armature=True, context=context)
+        eval_mesh_data = cast("bpy.types.Mesh | None", eval_mesh)
+        if eval_mesh_data is None or len(eval_mesh_data.polygons) == 0:
             return []
 
-        bm: bmesh.types.BMesh | None = None
-        eval_obj: bpy.types.Object | None = None
-        try:
-            eval_mesh, eval_obj = ModifierManager.get_evaluated_mesh(
-                source_obj, preserve_armature=True, context=context
-            )
-            eval_mesh_data = cast("bpy.types.Mesh | None", eval_mesh)
-            if eval_mesh_data is None or len(eval_mesh_data.polygons) == 0:
-                return []
+        mat_inv, mat_world_trans_3x3 = _invert_world_transform(source_obj)
+        bm = bmesh.new()
+        bm.from_mesh(eval_mesh_data)
+        bm.verts.ensure_lookup_table()
+        bm.edges.ensure_lookup_table()
+        bm.faces.ensure_lookup_table()
 
-            mat_inv, mat_world_trans_3x3 = _invert_world_transform(source_obj)
-            bm = bmesh.new()
-            bm.from_mesh(eval_mesh_data)
-            bm.verts.ensure_lookup_table()
-            bm.edges.ensure_lookup_table()
-            bm.faces.ensure_lookup_table()
+        _bisect_bmesh_by_grid(bm, grid_spec, mat_inv, mat_world_trans_3x3, weld_dist)
+        chunk_groups, coord_map = _bin_faces_to_chunk_groups(
+            bm, source_obj.matrix_world, grid_spec, partitioning_mode, target_cluster_polys
+        )
+        return _build_chunks_from_groups(
+            source_obj, bm, chunk_groups, coord_map, base_name, target_collection, grid_spec
+        )
+    finally:
+        safe_free_bmesh(bm)
+        if eval_obj is not None:
+            eval_obj.to_mesh_clear()
 
-            _bisect_bmesh_by_grid(bm, grid_spec, mat_inv, mat_world_trans_3x3, weld_dist)
-            chunk_groups, coord_map = _bin_faces_to_chunk_groups(
-                bm, source_obj.matrix_world, grid_spec, partitioning_mode, target_cluster_polys
-            )
-            return MeshChunkSlicer._build_chunks_from_groups(
-                source_obj, bm, chunk_groups, coord_map, base_name, target_collection, grid_spec, blend_data
-            )
-        finally:
-            safe_free_bmesh(bm)
-            if eval_obj is not None:
-                eval_obj.to_mesh_clear()
 
-    @staticmethod
-    def _extract_single_chunk(
-        source_obj: bpy.types.Object,
-        bm_sliced: bmesh.types.BMesh,
-        face_indices: list[int],
-        chunk_name: str,
-        target_collection: bpy.types.Collection | None,
-        grid_spec: SpatialGridSpec,
-        cell_coords: tuple[int, int, int] | None = None,
-        *,
-        blend_data: BlendData,
-    ) -> bpy.types.Object | None:
-        """Extracts specified face indices from sliced BMesh into an independent mesh object."""
-        if not bpy or not bmesh:
-            return None
-        chunk_bm = _build_chunk_bmesh(bm_sliced, face_indices, chunk_name)
-        if chunk_bm is None:
-            return None
-        try:
-            seam_verts = _collect_cut_seam_vert_indices(chunk_bm, source_obj, grid_spec)
-            return _create_chunk_object(
-                chunk_bm, source_obj, chunk_name, target_collection, seam_verts, cell_coords, blend_data
-            )
-        finally:
-            safe_free_bmesh(chunk_bm)
+def _extract_single_chunk(
+    source_obj: bpy.types.Object,
+    bm_sliced: bmesh.types.BMesh,
+    face_indices: list[int],
+    chunk_name: str,
+    target_collection: bpy.types.Collection | None,
+    grid_spec: SpatialGridSpec,
+    cell_coords: tuple[int, int, int] | None = None,
+) -> bpy.types.Object | None:
+    """Extracts specified face indices from sliced BMesh into an independent mesh object."""
+    if not bpy or not bmesh:
+        return None
+    chunk_bm = _build_chunk_bmesh(bm_sliced, face_indices, chunk_name)
+    if chunk_bm is None:
+        return None
+    try:
+        seam_verts = _collect_cut_seam_vert_indices(chunk_bm, source_obj, grid_spec)
+        return _create_chunk_object(chunk_bm, source_obj, chunk_name, target_collection, seam_verts, cell_coords)
+    finally:
+        safe_free_bmesh(chunk_bm)
 
 
 __all__ = [
-    "AdaptiveCellClusterer",
     "SpatialGridSpec",
-    "MeshChunkSlicer",
     "SEAM_GROUP_NAME",
 ]

@@ -22,8 +22,8 @@ else:
         in_blender_sandbox = None  # type: ignore[assignment]
 
 try:
-    from core.msfs.attachments_cst import MSFSAttachmentsCST
-    from core.msfs.cst_parser import MSFSCSTParser
+    from core.msfs.attachments_cst import parse_attachments_file
+    from core.msfs.cst_parser import parse_file
     from core.msfs.transforms import FEET_TO_METERS
     from exporters._msfs_cfg_helpers import read_obj_euler_xyz, relative_pos_bu
     from exporters.msfs_cfg_export import _export_attached_objects_cfg, _export_cameras_cfg
@@ -36,8 +36,8 @@ try:
         _update_view_layer,
     )
 except (ImportError, ValueError):
-    from ...core.msfs.attachments_cst import MSFSAttachmentsCST
-    from ...core.msfs.cst_parser import MSFSCSTParser
+    from ...core.msfs.attachments_cst import parse_attachments_file
+    from ...core.msfs.cst_parser import parse_file
     from ...core.msfs.transforms import FEET_TO_METERS
     from ...exporters._msfs_cfg_helpers import read_obj_euler_xyz, relative_pos_bu
     from ...exporters.msfs_cfg_export import _export_attached_objects_cfg, _export_cameras_cfg
@@ -132,9 +132,9 @@ class TestMSFSCfgEdgeExportContractsPipeline(unittest.TestCase):
                 pkg_scaled = Path(tmp_dir, "Pkg_Scaled")
                 ok, msg = MSFSExporter.export_project_package(bpy.context, str(pkg_scaled), "Scaled")
                 self.assertTrue(ok, msg)
-                sys_p = MSFSCSTParser.parse_file(str(pkg_scaled / "config" / "systems.cfg"))
+                sys_p = parse_file(str(pkg_scaled / "config" / "systems.cfg"))
                 _assert_triple_close(self, sys_p.lights[0].coords_msfs_rel_ft, (5.0, 0.0, 0.0))
-                att_p = MSFSAttachmentsCST.parse_attachments_file(str(pkg_scaled / "config" / "attached_objects.cfg"))
+                att_p = parse_attachments_file(str(pkg_scaled / "config" / "attached_objects.cfg"))
                 _assert_triple_close(self, att_p.attachments[0].attach_offset_ft, (2.0, 1.0, 0.5))
 
                 # 2. Quaternion camera read
@@ -183,7 +183,7 @@ class TestMSFSCfgEdgeExportContractsPipeline(unittest.TestCase):
                 cam_col.objects.link(c2)
                 props.msfs_cameras_cfg_path = str(cam_cfg)
                 _update_view_layer()
-                self.assertTrue(_export_cameras_cfg(bpy.data, str(cfg_dir), "C172", 1.0, props))
+                self.assertTrue(_export_cameras_cfg(str(cfg_dir), "C172", 1.0, props))
                 cam_out = cam_cfg.read_text(encoding="utf-8")
                 cam0_blk, _, cam1_rest = cam_out.partition("[CAMERADEFINITION.1]")
                 self.assertIn("InitialXyz = 0, 0, 0", cam0_blk)
@@ -216,7 +216,7 @@ class TestMSFSCfgEdgeExportContractsPipeline(unittest.TestCase):
                 )
                 props.msfs_configs.attached_objects_cfg_path = str(att_path)
                 _update_view_layer()
-                self.assertTrue(_export_attached_objects_cfg(bpy.data, str(cfg_dir), "C172", 1.0, props))
+                self.assertTrue(_export_attached_objects_cfg(str(cfg_dir), "C172", 1.0, props))
                 att_out = att_path.read_text(encoding="utf-8")
                 self.assertIn("existing.xml", att_out)
                 self.assertIn("new_beacon.xml", att_out)

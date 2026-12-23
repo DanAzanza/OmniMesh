@@ -11,10 +11,10 @@ import pytest
 from core import mesh_merge as mm_mod
 from core.compat import Matrix
 from core.mesh_merge import (
-    MeshMergeEngine,
     get_rest_world_matrix_for_static,
     is_merge_excluded_mesh,
     merge_static_lod0_meshes,
+    _attach_merged_object_transform,
 )
 from tests.conftest import MockBlendData, MockCollection, MockMeshObject
 
@@ -113,14 +113,14 @@ def test_merge_static_lod0_meshes_preserves_non_mesh_objects(monkeypatch: pytest
         bdata.objects[out_name] = merged_out  # type: ignore[assignment]
         return merged_out
 
-    monkeypatch.setattr(mm_mod, "bpy", MagicMock())
-    monkeypatch.setattr(mm_mod.MeshMergeEngine, "consolidate_and_merge_meshes", _fake_consolidate)
+    monkeypatch.setattr(mm_mod, "bpy", MagicMock(data=bdata))
+    monkeypatch.setattr(mm_mod, "consolidate_and_merge_meshes", _fake_consolidate)
 
     survivors, before_cnt, after_cnt = merge_static_lod0_meshes(
         [cam, m1, m2],  # type: ignore[list-item]
         "Asset_LOD0",
         target_collection=col,  # type: ignore[arg-type]
-        blend_data=bdata,  # type: ignore[arg-type]
+        # type: ignore[arg-type]
     )
     assert before_cnt == 2
     assert after_cnt == 1
@@ -139,12 +139,12 @@ def test_attach_merged_object_transform_resets_parent_inverse_and_reverses_mirro
     pivot.matrix_world.copy.return_value = MagicMock()
 
     with patch.object(mm_mod, "Matrix", MagicMock()):
-        MeshMergeEngine._attach_merged_object_transform(merged, armature, pivot)
+        _attach_merged_object_transform(merged, armature, pivot)
         assert merged.parent is armature
         merged.modifiers.new.assert_called_once_with(name="Armature", type="ARMATURE")
 
         merged2 = MagicMock()
-        MeshMergeEngine._attach_merged_object_transform(merged2, None, pivot)
+        _attach_merged_object_transform(merged2, None, pivot)
         assert merged2.parent is pivot
         mm_mod.Matrix.Identity.assert_called_with(4)  # type: ignore[union-attr]
 

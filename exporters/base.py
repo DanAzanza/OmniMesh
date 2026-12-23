@@ -14,6 +14,11 @@ import uuid
 
 if TYPE_CHECKING:
     import bpy
+else:
+    try:
+        import bpy
+    except ImportError:
+        bpy = None
 
 try:
     from ..core.compat import set_euler_rotation
@@ -347,8 +352,7 @@ def resolve_export_directory(export_dir: str, context: bpy.types.Context | None 
     cleaned = export_dir.strip()
 
     if cleaned.startswith("//"):
-        bdata = context.blend_data if context is not None else None
-        raw_fp = bdata.filepath if (bdata is not None and isinstance(bdata.filepath, str)) else ""
+        raw_fp = bpy.data.filepath if (bpy is not None and isinstance(bpy.data.filepath, str)) else ""
         resolved = resolve_blender_path(cleaned, blend_filepath=raw_fp, fallback_raw_on_unsaved=False)
         if not resolved:
             raise ExportPipelineError(f"Cannot resolve Blender-relative path '{cleaned}' on an unsaved .blend file.")

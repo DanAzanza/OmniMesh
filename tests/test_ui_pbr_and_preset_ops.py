@@ -15,13 +15,13 @@ def test_resolve_ui_path_unsaved_blend_relative_safety() -> None:
     """Verify resolve_ui_path avoids UNC stalls on // paths when blend file is unsaved."""
     from ui import utils as ui_utils
 
-    ctx_unsaved = SimpleNamespace(blend_data=SimpleNamespace(filepath=""))
+    ctx_unsaved = SimpleNamespace()
     with patch.object(ui_utils, "bpy", MagicMock()):
         assert ui_utils.resolve_ui_path("//Export/", ctx_unsaved) == ""
         assert ui_utils.resolve_ui_path("//Export/", ctx_unsaved, fallback_raw_on_unsaved=True) == "Export"
 
-    ctx_saved = SimpleNamespace(blend_data=SimpleNamespace(filepath="C:/Proj/scene.blend"))
-    with patch.object(ui_utils, "bpy", MagicMock()):
+    ctx_saved = SimpleNamespace()
+    with patch.object(ui_utils, "bpy", MagicMock(data=SimpleNamespace(filepath="C:/Proj/scene.blend"))):
         resolved = ui_utils.resolve_ui_path("//Textures/a.png", ctx_saved)
         assert resolved.replace("\\", "/").endswith("Proj/Textures/a.png")
 
@@ -107,24 +107,22 @@ def test_pbr_ops_caches_dir_scan_and_updates_summary_on_error(tmp_path: Path) ->
         last_pbr_import_summary="OLD OK",
     )
     with (
-        patch.object(
-            pbr_ops.BatchMaterialSlotMatcher, "match_directory_to_slots", return_value={"MatA": {"BaseColor": "a.png"}}
-        ) as m_match,
-        patch.object(pbr_ops.ShaderGraphBuilder, "build_pbr_graph", return_value=True) as m_build,
+        patch.object(pbr_ops, "match_directory_to_slots", return_value={"MatA": {"BaseColor": "a.png"}}) as m_match,
+        patch.object(pbr_ops, "build_pbr_graph", return_value=True) as m_build,
     ):
-        assert pbr_ops._populate_empty_material_slots([obj], str(tmp_path), {}, props, MagicMock()) == 1
+        assert pbr_ops._populate_empty_material_slots([obj], str(tmp_path), {}, props) == 1
         m_match.assert_called_once()
         assert m_build.call_args.kwargs["preserve_existing"] is False
         assert m_build.call_args.kwargs["path_mode"] == "ABSOLUTE"
 
-    ctx = SimpleNamespace(scene=SimpleNamespace(lod_tool=props), blend_data=SimpleNamespace(filepath=""))
+    ctx = SimpleNamespace(scene=SimpleNamespace(lod_tool=props))
     op: Any = pbr_ops.LOD_OT_import_pbr_set()
     op.directory = str(tmp_path)
     with (
         patch.object(pbr_ops, "bpy", MagicMock()),
         patch.object(pbr_ops, "resolve_lod_context", return_value=(props, None, False)),
         patch.object(pbr_ops, "_resolve_target_lod0_meshes", return_value=[obj]),
-        patch.object(pbr_ops.PBRTextureResolver, "resolve_material_textures", side_effect=OmniMeshError("bad root")),
+        patch.object(pbr_ops, "resolve_material_textures", side_effect=OmniMeshError("bad root")),
     ):
         assert op.execute(ctx) == {"CANCELLED"}
     assert "bad root" in props.last_pbr_import_summary
@@ -165,7 +163,7 @@ def test_export_ops_unsaved_path_failed_pack_and_none_active(tmp_path: Path) -> 
         pbr_export_bit_depth="8",
         pbr_export_naming_pattern="{asset}_{material}{suffix}{udim}",
     )
-    ctx_unsaved = SimpleNamespace(blend_data=SimpleNamespace(filepath=""))
+    ctx_unsaved = SimpleNamespace()
     op_pack: Any = export_ops.LOD_OT_pack_pbr_textures()
     with (
         patch.object(export_ops, "bpy", MagicMock()),
@@ -179,7 +177,6 @@ def test_export_ops_unsaved_path_failed_pack_and_none_active(tmp_path: Path) -> 
     mat.get.side_effect = lambda k, d=None: d
     obj = SimpleNamespace(name="Mesh", material_slots=[SimpleNamespace(material=mat)], get=lambda k, d=None: d)
     ctx_ok = SimpleNamespace(
-        blend_data=SimpleNamespace(filepath="", objects=[]),
         selected_objects=[obj],
         active_object=obj,
     )
@@ -188,7 +185,7 @@ def test_export_ops_unsaved_path_failed_pack_and_none_active(tmp_path: Path) -> 
         patch.object(export_ops, "resolve_lod_context", return_value=(props, None, False)),
         patch.object(export_ops, "get_lod0_mesh_objects", return_value=[obj]),
         patch.object(export_ops, "resolve_active_pbr_preset", return_value=("ue5", {"name": "UE5"})),
-        patch.object(export_ops.TextureChannelPacker, "pack_material_preset", side_effect=OmniMeshError("pack fail")),
+        patch.object(export_ops, "pack_material_preset", side_effect=OmniMeshError("pack fail")),
         patch.object(export_ops, "_repack_asset_impostor_if_present", return_value=0),
     ):
         assert op_pack.execute(ctx_ok) == {"CANCELLED"}
@@ -273,12 +270,11 @@ def test_engine_import_helpers_datum_guid_and_orphan_eyepoint(tmp_path: Path) ->
         cameras_cfg_path=str(cam_path),
         interior_model=None,
     )
-    ctx = SimpleNamespace(blend_data=bdata, view_layer=None, scene=None)
+    ctx = SimpleNamespace(view_layer=None, scene=None)
     with (
+        patch.object(engine_import_helpers, "bpy", MagicMock(data=bdata)),
         patch.object(engine_import_helpers, "get_or_create_engine_import_collection", return_value=spatial_col),
-        patch.object(
-            engine_import_helpers.MSFSCSTParser, "parse_file", return_value=SimpleNamespace(points=[pt_wheel, pt_datum])
-        ),
+        patch.object(engine_import_helpers, "parse_file", return_value=SimpleNamespace(points=[pt_wheel, pt_datum])),
     ):
         count, datum = engine_import_helpers.import_spatial_points(ctx, manifest, "Plane", None)
     assert count == 1
@@ -304,8 +300,9 @@ def test_engine_import_helpers_datum_guid_and_orphan_eyepoint(tmp_path: Path) ->
         initial_pbh_deg=(0.0, 0.0, 0.0),
         initial_xyz_m=(0.0, 0.0, 0.0),
     )
-    engine_import_helpers._upsert_camera_object(bdata, cam_col, cam1_def, None, None, 1.0)
-    assert len(cam_col_list) == 2
+    with patch.object(engine_import_helpers, "bpy", MagicMock(data=bdata)):
+        engine_import_helpers._upsert_camera_object(cam_col, cam1_def, None, None, 1.0)
+        assert len(cam_col_list) == 2
 
-    # No orphan Eyepoint when target_eye_col is None
-    assert engine_import_helpers._ensure_eyepoint_empty(bdata, None, "Plane", None, (0.0, 0.0, 0.0), 1.0) is None
+        # No orphan Eyepoint when target_eye_col is None
+        assert engine_import_helpers._ensure_eyepoint_empty(None, "Plane", None, (0.0, 0.0, 0.0), 1.0) is None

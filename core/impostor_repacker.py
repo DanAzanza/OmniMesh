@@ -376,73 +376,67 @@ def _backup_colliding_canonical_masters(
             shutil.copy2(src_path, backup_path)
 
 
-class ImpostorTextureRepacker:
-    """Repacks engine-independent canonical Impostor textures into target PBR presets and companion shaders."""
+def repack_impostor_textures(
+    sources: CanonicalImpostorSources,
+    output_dir: str,
+    target_engine: str = "UE5",
+    preset: dict[str, Any] | None = None,
+    refresh_master_backups: bool = False,
+) -> dict[str, str]:
+    """Repacks canonical Impostor master maps for the specified preset/engine without re-baking Cycles."""
+    os.makedirs(output_dir, exist_ok=True)
+    out_root = Path(output_dir).resolve()
+    safe_base = sanitize_filename(sources.base_name) or "Asset"
+    resolved_preset = resolve_preset_dict(preset, target_engine)
+    raw_depth = resolved_preset.get("bit_depth", 8)
+    bit_depth = 16 if isinstance(raw_depth, (int, float, str)) and int(raw_depth) == 16 else 8
 
-    @classmethod
-    def repack_impostor_textures(
-        cls,
-        sources: CanonicalImpostorSources,
-        output_dir: str,
-        target_engine: str = "UE5",
-        preset: dict[str, Any] | None = None,
-        refresh_master_backups: bool = False,
-    ) -> dict[str, str]:
-        """Repacks canonical Impostor master maps for the specified preset/engine without re-baking Cycles."""
-        os.makedirs(output_dir, exist_ok=True)
-        out_root = Path(output_dir).resolve()
-        safe_base = sanitize_filename(sources.base_name) or "Asset"
-        resolved_preset = resolve_preset_dict(preset, target_engine)
-        raw_depth = resolved_preset.get("bit_depth", 8)
-        bit_depth = 16 if isinstance(raw_depth, (int, float, str)) and int(raw_depth) == 16 else 8
+    base_rgba = _to_rgba_u8(read_png_direct(sources.base_color_path), default_alpha=0)
+    norm_rgba = (
+        _to_rgba_u8(read_png_direct(sources.normal_path), default_alpha=255)
+        if sources.normal_path and os.path.isfile(sources.normal_path)
+        else None
+    )
+    orm_rgba = (
+        _to_rgba_u8(read_png_direct(sources.orm_path), default_alpha=255)
+        if sources.orm_path and os.path.isfile(sources.orm_path)
+        else None
+    )
 
-        base_rgba = _to_rgba_u8(read_png_direct(sources.base_color_path), default_alpha=0)
-        norm_rgba = (
-            _to_rgba_u8(read_png_direct(sources.normal_path), default_alpha=255)
-            if sources.normal_path and os.path.isfile(sources.normal_path)
-            else None
-        )
-        orm_rgba = (
-            _to_rgba_u8(read_png_direct(sources.orm_path), default_alpha=255)
-            if sources.orm_path and os.path.isfile(sources.orm_path)
-            else None
-        )
+    canonical = _extract_canonical_channels(base_rgba, norm_rgba, orm_rgba, sources.source_convention)
+    _backup_colliding_canonical_masters(
+        sources,
+        resolved_preset,
+        output_dir,
+        refresh_backups=refresh_master_backups,
+    )
 
-        canonical = _extract_canonical_channels(base_rgba, norm_rgba, orm_rgba, sources.source_convention)
-        _backup_colliding_canonical_masters(
-            sources,
-            resolved_preset,
-            output_dir,
-            refresh_backups=refresh_master_backups,
-        )
+    written: dict[str, str] = {}
+    for map_def in resolved_preset.get("maps", []):
+        if not isinstance(map_def, dict) or not map_def.get("export", True):
+            continue
+        packed = _build_map_array(map_def, canonical)
+        if packed is None:
+            continue
 
-        written: dict[str, str] = {}
-        for map_def in resolved_preset.get("maps", []):
-            if not isinstance(map_def, dict) or not map_def.get("export", True):
-                continue
-            packed = _build_map_array(map_def, canonical)
-            if packed is None:
-                continue
+        clean_suffix = _resolve_map_suffix(map_def)
+        out_path_obj = (out_root / f"T_{safe_base}_Impostor{clean_suffix}.png").resolve()
+        if not out_path_obj.is_relative_to(out_root):
+            raise ImpostorBakeError(f"Refusing to write repacked texture outside output_dir: {out_path_obj}")
 
-            clean_suffix = _resolve_map_suffix(map_def)
-            out_path_obj = (out_root / f"T_{safe_base}_Impostor{clean_suffix}.png").resolve()
-            if not out_path_obj.is_relative_to(out_root):
-                raise ImpostorBakeError(f"Refusing to write repacked texture outside output_dir: {out_path_obj}")
+        is_srgb = str(map_def.get("color_space", "Non-Color")).lower() == "srgb"
+        map_depth = 8 if is_srgb else bit_depth
+        if not write_png_direct(str(out_path_obj), packed, bit_depth=map_depth):
+            raise ImpostorBakeError(f"Failed writing repacked texture '{out_path_obj}'.")
 
-            is_srgb = str(map_def.get("color_space", "Non-Color")).lower() == "srgb"
-            map_depth = 8 if is_srgb else bit_depth
-            if not write_png_direct(str(out_path_obj), packed, bit_depth=map_depth):
-                raise ImpostorBakeError(f"Failed writing repacked texture '{out_path_obj}'.")
+        map_key = str(map_def.get("id") or clean_suffix.lstrip("_"))
+        written[map_key] = str(out_path_obj)
 
-            map_key = str(map_def.get("id") or clean_suffix.lstrip("_"))
-            written[map_key] = str(out_path_obj)
-
-        return written
+    return written
 
 
 __all__ = [
     "CanonicalImpostorSources",
-    "ImpostorTextureRepacker",
     "find_canonical_impostor_sources",
     "resolve_factory_preset_id_for_engine",
     "resolve_preset_dict",

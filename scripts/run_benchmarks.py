@@ -72,13 +72,13 @@ def generate_benchmark_cylinder_bmesh(
 
 def _bench_planar_dissolve(mesh_lod0: Any, raw_tri_count: int) -> dict[str, Any]:
     import bmesh
-    from core.decimator import MeshDecimator
+    from core.decimator import apply_planar_limited_dissolve
 
     bm_planar = bmesh.new()
     try:
         bm_planar.from_mesh(mesh_lod0)
         t0 = time.perf_counter()
-        MeshDecimator.apply_planar_limited_dissolve(bm_planar, angle_limit_rad=math.radians(5.0))
+        apply_planar_limited_dissolve(bm_planar, angle_limit_rad=math.radians(5.0))
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         after_faces = len(bm_planar.faces)
     finally:
@@ -93,7 +93,7 @@ def _bench_planar_dissolve(mesh_lod0: Any, raw_tri_count: int) -> dict[str, Any]
 
 
 def _bench_weight_clamping(obj_lod0: Any, mesh_lod0: Any, raw_vert_count: int) -> dict[str, Any]:
-    from core.rigging import WeightSanitizer
+    from core.rigging import normalize_and_clamp_weights
 
     vg_names = ("Root", "Spine", "Arm_L", "Arm_R", "Leg_L", "Leg_R")
     vgs = [obj_lod0.vertex_groups.new(name=n) for n in vg_names]
@@ -104,7 +104,7 @@ def _bench_weight_clamping(obj_lod0: Any, mesh_lod0: Any, raw_vert_count: int) -
             vg.add([v.index], max(0.02, 1.0 - 0.5 * dist), "REPLACE")
 
     t0 = time.perf_counter()
-    weight_res = WeightSanitizer.normalize_and_clamp_weights(obj_lod0, max_influences=4, micro_weight_epsilon=0.01)
+    weight_res = normalize_and_clamp_weights(obj_lod0, max_influences=4, micro_weight_epsilon=0.01)
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     return {
         "vertices_processed": raw_vert_count,
@@ -125,7 +125,7 @@ def _bench_qem_tier(
 ) -> tuple[Any, Any, dict[str, Any]]:
     import bmesh
     import bpy
-    from core.decimator import MeshDecimator
+    from core.decimator import execute_decimate_qem, inject_curvature_weights
 
     mesh_copy = mesh_lod0.copy()
     if mesh_copy is None:
@@ -139,13 +139,11 @@ def _bench_qem_tier(
     try:
         bm_qem.from_mesh(mesh_copy)
         t0 = time.perf_counter()
-        MeshDecimator.inject_curvature_weights(
-            obj, bm_qem, pinned_vert_indices=pinned_indices, group_name="OmniMesh_Protection"
-        )
+        inject_curvature_weights(obj, bm_qem, pinned_vert_indices=pinned_indices, group_name="OmniMesh_Protection")
     finally:
         bm_qem.free()
 
-    MeshDecimator.execute_decimate_qem(
+    execute_decimate_qem(
         obj, target_ratio=target_ratio, use_curvature_weight=True, group_name="OmniMesh_Protection", cleanup_group=True
     )
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
@@ -161,10 +159,10 @@ def _bench_qem_tier(
 
 
 def _bench_normal_reprojection(obj_lod0: Any, obj_lod1: Any, raw_tri_count: int, post_tri_qem50: int) -> dict[str, Any]:
-    from core.normals import NormalManager
+    from core.normals import reproject_custom_split_normals
 
     t0 = time.perf_counter()
-    norm_success = NormalManager.reproject_custom_split_normals(obj_lod1, source_lod0=obj_lod0)
+    norm_success = reproject_custom_split_normals(obj_lod1, source_lod0=obj_lod0)
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     return {
         "source_triangles": raw_tri_count,

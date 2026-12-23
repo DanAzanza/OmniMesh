@@ -4,8 +4,8 @@ import math
 import os
 import pytest
 
-from core.msfs.camera_cst import MSFSCameraCST, detect_file_format
-from core.msfs.cst_parser import MSFSCSTParser
+from core.msfs.camera_cst import detect_file_format, parse_cameras_file, serialize_and_save_cameras
+from core.msfs.cst_parser import parse_file
 from core.msfs.models import CameraDefinition
 from core.msfs.transforms import (
     blender_focal_length_to_msfs_zoom,
@@ -81,7 +81,7 @@ InitialPbh = -27.5, 0, 0
     cfg_file = tmp_path / "cameras.cfg"
     cfg_file.write_text(raw_cfg, encoding="utf-8")
 
-    config = MSFSCSTParser.parse_cameras_file(str(cfg_file))
+    config = parse_cameras_file(str(cfg_file))
 
     assert config.eyepoint_ft == (-3.95, -0.85, 1.9)
     assert len(config.cameras) == 2
@@ -125,7 +125,7 @@ InitialPbh = -3, 0, 0
     cfg_file = tmp_path / "cameras.cfg"
     cfg_file.write_text(raw_cfg, encoding="utf-8")
 
-    config = MSFSCSTParser.parse_cameras_file(str(cfg_file))
+    config = parse_cameras_file(str(cfg_file))
 
     # Add a second camera with out-of-order index to test contiguous re-indexing
     new_cam = CameraDefinition(
@@ -141,11 +141,11 @@ InitialPbh = -3, 0, 0
     )
     config.cameras.append(new_cam)
 
-    backup_path = MSFSCSTParser.serialize_and_save_cameras(config, target_path=str(cfg_file))
+    backup_path = serialize_and_save_cameras(config, target_path=str(cfg_file))
 
     assert os.path.exists(backup_path)
 
-    re_parsed = MSFSCSTParser.parse_cameras_file(str(cfg_file))
+    re_parsed = parse_cameras_file(str(cfg_file))
     assert len(re_parsed.cameras) == 2
     assert re_parsed.cameras[0].index == 0
     assert re_parsed.cameras[1].index == 1  # Re-indexed gaplessly from 99 to 1
@@ -158,7 +158,7 @@ def test_parse_real_simpleaircraft_cameras():
     if not os.path.isfile(real_path):
         pytest.skip("MSFS 2024 SDK SimpleAircraft samples not found on system.")
 
-    config = MSFSCSTParser.parse_cameras_file(real_path)
+    config = parse_cameras_file(real_path)
 
     assert config.eyepoint_ft[0] == pytest.approx(-3.95, rel=1e-3)
     assert len(config.cameras) >= 28
@@ -189,7 +189,7 @@ def test_msfs_cst_parser_keys_with_spaces(tmp_path):
     test_file = tmp_path / "cameras_test.cfg"
     test_file.write_text(cfg_content, encoding="utf-8")
 
-    config = MSFSCSTParser.parse_file(str(test_file))
+    config = parse_file(str(test_file))
     assert len(config.lines) >= 5
 
     parsed_keys = [record.key for record in config.lines if record.key]
@@ -212,7 +212,7 @@ def test_camera_cst_key_normalization(tmp_path):
     test_file = tmp_path / "cameras_norm.cfg"
     test_file.write_text(cfg_content, encoding="utf-8")
 
-    cam_config = MSFSCameraCST.parse_cameras_file(str(test_file))
+    cam_config = parse_cameras_file(str(test_file))
     assert len(cam_config.cameras) == 1
     cam = cam_config.cameras[0]
     assert cam.title == "Cockpit Center"
@@ -265,24 +265,24 @@ def test_serialize_cameras_updates_and_inserts_eyepoint(tmp_path):
         '[CAMERADEFINITION.0]\r\nTitle = "Pilot"\r\n',
         encoding="utf-8",
     )
-    parsed_existing = MSFSCSTParser.parse_cameras_file(str(cfg_existing))
-    MSFSCSTParser.serialize_and_save_cameras(
+    parsed_existing = parse_cameras_file(str(cfg_existing))
+    serialize_and_save_cameras(
         parsed_existing,
         updated_eyepoint_ft=(-1.25, 0.5, 2.0),
         target_path=str(cfg_existing),
     )
     text_updated = cfg_existing.read_text(encoding="utf-8")
     assert "  eyepoint = -1.25, 0.5, 2 ; pilot eye" in text_updated
-    assert MSFSCSTParser.parse_cameras_file(str(cfg_existing)).eyepoint_ft == pytest.approx((-1.25, 0.5, 2.0))
+    assert parse_cameras_file(str(cfg_existing)).eyepoint_ft == pytest.approx((-1.25, 0.5, 2.0))
 
     # Updating back to (0.0, 0.0, 0.0) must still overwrite the old non-zero value
-    re_parsed = MSFSCSTParser.parse_cameras_file(str(cfg_existing))
-    MSFSCSTParser.serialize_and_save_cameras(
+    re_parsed = parse_cameras_file(str(cfg_existing))
+    serialize_and_save_cameras(
         re_parsed,
         updated_eyepoint_ft=(0.0, 0.0, 0.0),
         target_path=str(cfg_existing),
     )
-    assert MSFSCSTParser.parse_cameras_file(str(cfg_existing)).eyepoint_ft == pytest.approx((0.0, 0.0, 0.0))
+    assert parse_cameras_file(str(cfg_existing)).eyepoint_ft == pytest.approx((0.0, 0.0, 0.0))
 
     # 2. [VIEWS] exists without an eyepoint key
     cfg_missing_key = tmp_path / "missing_key.cfg"
@@ -290,13 +290,13 @@ def test_serialize_cameras_updates_and_inserts_eyepoint(tmp_path):
         '[VERSION]\nmajor = 1\n\n[VIEWS]\n\n[CAMERADEFINITION.0]\nTitle = "Pilot"\n',
         encoding="utf-8",
     )
-    parsed_missing_key = MSFSCSTParser.parse_cameras_file(str(cfg_missing_key))
-    MSFSCSTParser.serialize_and_save_cameras(
+    parsed_missing_key = parse_cameras_file(str(cfg_missing_key))
+    serialize_and_save_cameras(
         parsed_missing_key,
         updated_eyepoint_ft=(1.0, -0.5, 1.5),
         target_path=str(cfg_missing_key),
     )
-    assert MSFSCSTParser.parse_cameras_file(str(cfg_missing_key)).eyepoint_ft == pytest.approx((1.0, -0.5, 1.5))
+    assert parse_cameras_file(str(cfg_missing_key)).eyepoint_ft == pytest.approx((1.0, -0.5, 1.5))
 
     # 3. No [VIEWS] section in preamble
     cfg_no_views = tmp_path / "no_views.cfg"
@@ -304,15 +304,15 @@ def test_serialize_cameras_updates_and_inserts_eyepoint(tmp_path):
         '[VERSION]\nmajor = 1\n\n[CAMERADEFINITION.0]\nTitle = "Pilot"\n',
         encoding="utf-8",
     )
-    parsed_no_views = MSFSCSTParser.parse_cameras_file(str(cfg_no_views))
-    MSFSCSTParser.serialize_and_save_cameras(
+    parsed_no_views = parse_cameras_file(str(cfg_no_views))
+    serialize_and_save_cameras(
         parsed_no_views,
         updated_eyepoint_ft=(-2.0, 0.0, 1.25),
         target_path=str(cfg_no_views),
     )
     no_views_text = cfg_no_views.read_text(encoding="utf-8")
     assert "[VIEWS]" in no_views_text
-    assert MSFSCSTParser.parse_cameras_file(str(cfg_no_views)).eyepoint_ft == pytest.approx((-2.0, 0.0, 1.25))
+    assert parse_cameras_file(str(cfg_no_views)).eyepoint_ft == pytest.approx((-2.0, 0.0, 1.25))
 
 
 def test_camera_cst_preserves_comments_spaced_keys_post_sections_and_precision(tmp_path):
@@ -336,7 +336,7 @@ def test_camera_cst_preserves_comments_spaced_keys_post_sections_and_precision(t
     cfg_file = tmp_path / "cameras.cfg"
     cfg_file.write_text(raw_cfg, encoding="utf-8")
 
-    parsed = MSFSCameraCST.parse_cameras_file(str(cfg_file))
+    parsed = parse_cameras_file(str(cfg_file))
     assert parsed.cameras[0].title == "Pilot;Left"
     assert parsed.cameras[0].subcategory_item == "PilotVR"
     assert any("wake = fx_wake" in line for line in parsed.post_camera_lines)
@@ -358,7 +358,7 @@ def test_camera_cst_preserves_comments_spaced_keys_post_sections_and_precision(t
         property_comments=dict(parsed.cameras[0].property_comments),
         standalone_lines=list(parsed.cameras[0].standalone_lines),
     )
-    MSFSCameraCST.serialize_and_save_cameras(parsed, updated_cameras={"Pilot;Left": updated})
+    serialize_and_save_cameras(parsed, updated_cameras={"Pilot;Left": updated})
 
     saved = cfg_file.read_text(encoding="utf-8")
     assert "; camera block note" in saved

@@ -15,9 +15,12 @@ import pytest
 
 from core import rigging, simulator, slender
 from core.compat import Vector
-from core.exceptions import DependencyInjectionError, RiggingError, TopologyError
-from core.materials import HeadlessSlotCompactor, MaterialOptimizer, SemanticTextureAuditor
-from tests.conftest import MockBlendData
+from core.exceptions import RiggingError, TopologyError
+from core.materials import (
+    compact_slots,
+    clean_materials_full,
+    is_image_valid,
+)
 from ui import hull_impostor_ops, impostor_viewport_ops, side_by_side_ops, simulator_ops, utils as ui_utils
 
 
@@ -25,26 +28,26 @@ def test_slender_pure_math_and_nonfinite_guards() -> None:
     # Straight cylinder (r=5mm, L=2m) -> hydraulic diameter ~10mm
     vol = math.pi * (0.005**2) * 2.0
     area = 2.0 * math.pi * 0.005 * 2.0 + 2.0 * math.pi * (0.005**2)
-    assert math.isclose(slender.SlenderFeatureCuller.compute_hydraulic_thickness(vol, area), 0.01, rel_tol=0.01)
-    assert slender.SlenderFeatureCuller.compute_slenderness_aspect_ratio(area, vol) >= 150.0
-    assert math.isclose(slender.SlenderFeatureCuller.compute_slenderness_aspect_ratio(20.0, 5.0, max_dim=4.0), 4.0)
+    assert math.isclose(slender.compute_hydraulic_thickness(vol, area), 0.01, rel_tol=0.01)
+    assert slender.compute_slenderness_aspect_ratio(area, vol) >= 150.0
+    assert math.isclose(slender.compute_slenderness_aspect_ratio(20.0, 5.0, max_dim=4.0), 4.0)
 
     # Catenary cable & screen projection & world tolerance
-    w_proj = slender.SlenderFeatureCuller.compute_screen_projected_thickness(0.010, 10.0, 1080, 5.0)
+    w_proj = slender.compute_screen_projected_thickness(0.010, 10.0, 1080, 5.0)
     assert math.isclose(w_proj, 0.108, rel_tol=1e-3)
-    assert math.isclose(slender.SlenderFeatureCuller.compute_world_tolerance(0.1, 25.0, 2.0), 0.016, rel_tol=1e-3)
+    assert math.isclose(slender.compute_world_tolerance(0.1, 25.0, 2.0), 0.016, rel_tol=1e-3)
 
     # Non-finite & tiny-radius guards (tau_sse=0.0 clamps tau_frac to 0.0001)
     for bad in (float("nan"), float("inf")):
-        assert slender.SlenderFeatureCuller.compute_world_tolerance(bad, 25.0, 2.0) == 0.0
-    assert slender.SlenderFeatureCuller.compute_world_tolerance(0.1, 25.0, 1e-9) == 0.0
-    assert math.isclose(slender.SlenderFeatureCuller.compute_world_tolerance(0.0, 25.0, 2.0), 0.0016, rel_tol=1e-6)
-    assert slender.SlenderFeatureCuller.compute_hydraulic_thickness(0.0, 10.0) == 0.0
-    assert slender.SlenderFeatureCuller.compute_hydraulic_thickness(float("nan"), 10.0) == 0.0
-    assert slender.SlenderFeatureCuller.compute_slenderness_aspect_ratio(10.0, 0.0) == 0.0
-    assert slender.SlenderFeatureCuller.compute_screen_projected_thickness(0.01, 10.0, 1080, 1e-9) == 999.0
-    assert slender.SlenderFeatureCuller.analyze_island_geometry([])["thickness"] == 0.0
-    assert slender.SlenderFeatureCuller.cull_slender_features(None, screen_size_pct=50.0) == {
+        assert slender.compute_world_tolerance(bad, 25.0, 2.0) == 0.0
+    assert slender.compute_world_tolerance(0.1, 25.0, 1e-9) == 0.0
+    assert math.isclose(slender.compute_world_tolerance(0.0, 25.0, 2.0), 0.0016, rel_tol=1e-6)
+    assert slender.compute_hydraulic_thickness(0.0, 10.0) == 0.0
+    assert slender.compute_hydraulic_thickness(float("nan"), 10.0) == 0.0
+    assert slender.compute_slenderness_aspect_ratio(10.0, 0.0) == 0.0
+    assert slender.compute_screen_projected_thickness(0.01, 10.0, 1080, 1e-9) == 999.0
+    assert slender.analyze_island_geometry([])["thickness"] == 0.0
+    assert slender.cull_slender_features(None, screen_size_pct=50.0) == {
         "culled_islands": 0,
         "culled_faces": 0,
     }
@@ -136,30 +139,21 @@ def test_simulator_pure_distance_camera_and_sparse_tiers() -> None:
 
 def test_materials_and_slender_fault_injection() -> None:
     # Material DI fail-fast guards & empty summary
-    from core.material_hasher import DeepMaterialHasher
+    from core.material_hasher import build_material_signature
 
-    h_w1 = DeepMaterialHasher.hash_material(SimpleNamespace(diffuse_color=(0.8, 0.8, 0.8, 1.0), node_tree=None))  # type: ignore[arg-type]
-    h_w2 = DeepMaterialHasher.hash_material(SimpleNamespace(diffuse_color=(0.1, 0.2, 0.3, 1.0), node_tree=None))  # type: ignore[arg-type]
-    assert h_w1 != h_w2
-    bdata = MockBlendData()
-    stats = MaterialOptimizer.clean_materials_full([], blend_data=bdata)
+    s_w1 = build_material_signature(SimpleNamespace(diffuse_color=(0.8, 0.8, 0.8, 1.0), node_tree=None))  # type: ignore[arg-type]
+    s_w2 = build_material_signature(SimpleNamespace(diffuse_color=(0.1, 0.2, 0.3, 1.0), node_tree=None))  # type: ignore[arg-type]
+    assert s_w1 != s_w2 and isinstance(hash(s_w1), int)
+    stats = clean_materials_full([])
     assert stats["slots_removed"] == 0 and stats["purged_orphans"] == 0
-    for fn in (
-        lambda: MaterialOptimizer.merge_duplicate_materials_scene(blend_data=cast(Any, None)),
-        lambda: MaterialOptimizer.purge_orphan_materials(blend_data=cast(Any, None)),
-        lambda: MaterialOptimizer.clean_orphan_shader_nodes(blend_data=cast(Any, None)),
-        lambda: MaterialOptimizer.clean_materials_full([], blend_data=cast(Any, None)),
-    ):
-        with pytest.raises(DependencyInjectionError):
-            fn()
 
     # Packed-file image branch & Blender 5.3 phantom empty slot no-op
-    assert SemanticTextureAuditor.is_image_valid(SimpleNamespace(packed_file=b"png")) is True  # type: ignore[arg-type]
+    assert is_image_valid(SimpleNamespace(packed_file=b"png")) is True  # type: ignore[arg-type]
     empty_mesh = SimpleNamespace(polygons=[SimpleNamespace(material_index=0, area=5.0)], materials=[], users=1)
     obj_empty = SimpleNamespace(
         type="MESH", data=empty_mesh, material_slots=[SimpleNamespace(material=None)], matrix_world=None
     )
-    assert HeadlessSlotCompactor.compact_slots(obj_empty) == {"slots_removed": 0, "faces_remapped": 0}  # type: ignore[arg-type]
+    assert compact_slots(obj_empty) == {"slots_removed": 0, "faces_remapped": 0}  # type: ignore[arg-type]
 
     # Slender bmesh=None, radius=0, and delete RuntimeError -> TopologyError
     v = [MagicMock(co=c) for c in ((0, 0, 0), (0.002, 0, 0), (0.002, 0.002, 0), (0, 0.002, 0))]
@@ -173,12 +167,12 @@ def test_materials_and_slender_fault_injection() -> None:
         faces=MagicMock(__iter__=lambda _s: iter([f1, f2]), __len__=lambda _s: 2, ensure_lookup_table=lambda: None)
     )
     with patch("core.slender.bmesh", None):
-        assert slender.SlenderFeatureCuller.cull_slender_features(bm, screen_size_pct=1.0, root_radius_m=1.0) == {
+        assert slender.cull_slender_features(bm, screen_size_pct=1.0, root_radius_m=1.0) == {
             "culled_islands": 0,
             "culled_faces": 0,
         }
     with patch("core.slender.bmesh", MagicMock()):
-        assert slender.SlenderFeatureCuller.cull_slender_features(bm, screen_size_pct=1.0, root_radius_m=0.0) == {
+        assert slender.cull_slender_features(bm, screen_size_pct=1.0, root_radius_m=0.0) == {
             "culled_islands": 0,
             "culled_faces": 0,
         }
@@ -188,7 +182,7 @@ def test_materials_and_slender_fault_injection() -> None:
         patch("core.slender.bmesh", err_bm),
         pytest.raises(TopologyError, match="Failed deleting slender geometry islands"),
     ):
-        slender.SlenderFeatureCuller.cull_slender_features(bm, screen_size_pct=1.0, root_radius_m=1.0)
+        slender.cull_slender_features(bm, screen_size_pct=1.0, root_radius_m=1.0)
 
 
 def test_rigging_simulator_and_impostor_fault_and_modal_guards(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -207,7 +201,7 @@ def test_rigging_simulator_and_impostor_fault_and_modal_guards(monkeypatch: pyte
         with rigging.armature_rest_pose_context(broken_arm, None):  # type: ignore[arg-type]
             pass
     with patch.object(rigging, "bpy", None):
-        assert rigging.WeightSanitizer.normalize_and_clamp_weights(None) == {
+        assert rigging.normalize_and_clamp_weights(None) == {
             "normalized": 0,
             "singularities_fixed": 0,
             "purged_vgs": 0,
@@ -221,14 +215,9 @@ def test_rigging_simulator_and_impostor_fault_and_modal_guards(monkeypatch: pyte
         ),
     )
     with patch.object(rigging, "bpy", MagicMock()), pytest.raises(RiggingError):
-        rigging.KinematicBonePruner._transfer_weights(mesh_obj, "Bone_Tip", "Bone_Parent")  # type: ignore[arg-type]
+        rigging._transfer_weights(mesh_obj, "Bone_Tip", "Bone_Parent")  # type: ignore[arg-type]
 
-    # Simulator DI guards & stale ReferenceError recovery
-    rec_invalid = simulator.LODAssetRecord("Missing", "Hero")
-    with pytest.raises(DependencyInjectionError, match="blend_data"):
-        rec_invalid.update_bounds_and_tiers(blend_data=None)  # type: ignore[arg-type]
-    with pytest.raises(DependencyInjectionError, match="blend_data"):
-        simulator.LODSimulatorEngine.reset_distance_scrub(MagicMock(), blend_data=None)  # type: ignore[arg-type]
+    # Stale ReferenceError recovery
 
     class _StaleObj:
         @property
@@ -254,7 +243,7 @@ def test_rigging_simulator_and_impostor_fault_and_modal_guards(monkeypatch: pyte
                 side_effect=lambda *_a, **_kw: simulator.LODSimulatorEngine._tracked_assets.clear() or 0,
             ) as m_reindex,
         ):
-            assert simulator.LODSimulatorEngine.evaluate_distance_scrub(MagicMock(), 10.0, blend_data=MagicMock()) == {}
+            assert simulator.LODSimulatorEngine.evaluate_distance_scrub(MagicMock(), 10.0) == {}
             m_reindex.assert_called_once()
     finally:
         simulator.LODSimulatorEngine._tracked_assets.clear()
@@ -333,9 +322,10 @@ def test_rigging_simulator_and_impostor_fault_and_modal_guards(monkeypatch: pyte
     bdata_objs = _ObjDict({o.name: o for c in bdata_cols.values() for o in c.objects})
     bdata = SimpleNamespace(collections=bdata_cols, objects=bdata_objs, meshes=SimpleNamespace())
     props_cfg = SimpleNamespace(lods=[SimpleNamespace(is_impostor=False), SimpleNamespace(is_impostor=False)])
-    assert hull_impostor_ops._resolve_impostor_tier_index("Tree", props_cfg, bdata, use_lod_settings=True) == 2
-    with patch.object(hull_impostor_ops, "remove_datablock_safe"):
-        hull_impostor_ops._cleanup_stale_impostor_collections("Tree", "Tree_LOD2", bdata)
+    with patch.object(hull_impostor_ops, "bpy", MagicMock(data=bdata)):
+        assert hull_impostor_ops._resolve_impostor_tier_index("Tree", props_cfg, use_lod_settings=True) == 2
+        with patch.object(hull_impostor_ops, "remove_datablock_safe"):
+            hull_impostor_ops._cleanup_stale_impostor_collections("Tree", "Tree_LOD2")
     assert "Tree_LOD_Impostor" not in bdata_cols and "Tree_LOD1" in bdata_cols
 
     monkeypatch.setattr(ui_utils, "_get_blend_collections", lambda: bdata_cols)

@@ -49,7 +49,6 @@ try:
         get_asset_base_meshes,
         get_associated_armature,
         get_selected_mesh_objects,
-        resolve_blend_data,
         resolve_effective_asset_name,
         resolve_lod_context,
         safe_report,
@@ -80,7 +79,6 @@ except (ImportError, ValueError):
         get_asset_base_meshes,
         get_associated_armature,
         get_selected_mesh_objects,
-        resolve_blend_data,
         resolve_effective_asset_name,
         resolve_lod_context,
         safe_report,
@@ -206,7 +204,6 @@ def _run_generation_with_progress(
     mesh_objs: list[Any],
     armature_obj: Any,
     base_name: str,
-    bdata: Any,
 ) -> tuple[bool, str]:
     wm = getattr(context, "window_manager", None)
     has_wm_progress = bool(
@@ -224,7 +221,6 @@ def _run_generation_with_progress(
             mesh_objs=mesh_objs,
             armature_obj=armature_obj,
             base_name=base_name,
-            blend_data=bdata,
             impostor_callback=lambda _ctx: cast("Any", bpy.ops).omnimesh.generate_impostor(use_lod_settings=True),
             progress_callback=(
                 (lambda step, _total: wm.progress_update(step)) if (has_wm_progress and wm is not None) else None
@@ -277,7 +273,7 @@ class LOD_OT_generate_all(Operator):
             safe_report(self, {"WARNING"}, f"No mesh objects found for asset '{asset_name}'.")
             return {"CANCELLED"}
 
-        bdata = resolve_blend_data(context)
+        bdata = bpy.data if bpy is not None else None
         if bdata is None:
             safe_report(self, {"ERROR"}, "BlendData is not available for LOD generation.")
             return {"CANCELLED"}
@@ -286,11 +282,11 @@ class LOD_OT_generate_all(Operator):
         active_obj = getattr(context, "active_object", None)
         fallback_name = active_obj.name if active_obj is not None else mesh_objs[0].name
         base_name = (asset_name or props.export_base_name or fallback_name).split("_LOD")[0]
-        success, msg = _run_generation_with_progress(context, props, mesh_objs, armature_obj, base_name, bdata)
+        success, msg = _run_generation_with_progress(context, props, mesh_objs, armature_obj, base_name)
         if not success:
             safe_report(self, {"ERROR"}, msg)
             return {"CANCELLED"}
-        _isolate_lod0_collection(context, props, base_name=base_name, bdata=bdata)
+        _isolate_lod0_collection(context, props, base_name=base_name)
         tag_view3d_redraw(context)
         safe_report(self, {"INFO"}, msg)
         return {"FINISHED"}
@@ -463,7 +459,7 @@ class LOD_OT_select_master_asset(Operator):
         if active_props is None:
             return {"CANCELLED"}
 
-        bdata = resolve_blend_data(context)
+        bdata = bpy.data if bpy is not None else None
         if bdata is None:
             safe_report(self, {"ERROR"}, "BlendData is not available to select master asset.")
             return {"CANCELLED"}
@@ -489,13 +485,13 @@ class LOD_OT_select_master_asset(Operator):
         return {"FINISHED"}
 
 
-def _find_sibling_lod_collections(bdata: Any, base_name: str) -> tuple[dict[int, Any], Any | None]:
+def _find_sibling_lod_collections(base_name: str) -> tuple[dict[int, Any], Any | None]:
     """Finds ``{base_name}_LOD{k}`` collections and optional ``{base_name}_Impostor`` collection."""
     tier_colls: dict[int, Any] = {}
     impostor_coll: Any | None = None
     lod_prefix = f"{base_name}_LOD"
     impostor_name = f"{base_name}_Impostor"
-    for coll in bdata.collections:
+    for coll in bpy.data.collections:
         name = coll.name
         if name == impostor_name:
             impostor_coll = coll
@@ -532,9 +528,9 @@ def _set_collection_viewport_hidden(coll: Any, *, hidden: bool, view_layer: Any)
             _unhide_layer_collection_for(root_lc, coll)
 
 
-def _isolate_lod0_collection(context: Any, props: Any, *, base_name: str, bdata: Any) -> None:
+def _isolate_lod0_collection(context: Any, props: Any, *, base_name: str) -> None:
     """Hides LOD1+ and impostor sibling collections after generation so LOD0 displays without Z-fighting."""
-    tier_colls, impostor_coll = _find_sibling_lod_collections(bdata, base_name)
+    tier_colls, impostor_coll = _find_sibling_lod_collections(base_name)
     all_colls: list[Any] = list(tier_colls.values())
     if impostor_coll is not None and impostor_coll not in all_colls:
         all_colls.append(impostor_coll)
@@ -552,14 +548,14 @@ def _clear_lod_solo_state(context: Any, props: Any, *, base_name: str | None = N
     """Restores visibility for all sibling LOD collections and clears ``is_soloed`` flags."""
     if not any(tier.is_soloed is True for tier in props.lods):
         return
-    bdata = resolve_blend_data(context)
+    bdata = bpy.data if bpy is not None else None
     if bdata is not None:
         active_obj = context.active_object
         fallback_name = active_obj.name if active_obj is not None else ""
         resolved = base_name or resolve_effective_asset_name(context, props) or props.export_base_name or fallback_name
         eff_base = resolved.split("_LOD")[0]
         if eff_base:
-            tier_colls, impostor_coll = _find_sibling_lod_collections(bdata, eff_base)
+            tier_colls, impostor_coll = _find_sibling_lod_collections(eff_base)
             all_colls: list[Any] = list(tier_colls.values())
             if impostor_coll is not None and impostor_coll not in all_colls:
                 all_colls.append(impostor_coll)
@@ -588,7 +584,7 @@ class LOD_OT_solo_lod_tier(Operator):
             safe_report(self, {"WARNING"}, "Invalid LOD tier index for solo toggle.")
             return {"CANCELLED"}
 
-        bdata = resolve_blend_data(context)
+        bdata = bpy.data if bpy is not None else None
         if bdata is None:
             safe_report(self, {"ERROR"}, "BlendData is not available for LOD solo toggle.")
             return {"CANCELLED"}
@@ -601,7 +597,7 @@ class LOD_OT_solo_lod_tier(Operator):
             safe_report(self, {"WARNING"}, "No active asset resolved for LOD solo toggle.")
             return {"CANCELLED"}
 
-        tier_colls, impostor_coll = _find_sibling_lod_collections(bdata, base_name)
+        tier_colls, impostor_coll = _find_sibling_lod_collections(base_name)
         all_colls: list[Any] = list(tier_colls.values())
         if impostor_coll is not None and impostor_coll not in all_colls:
             all_colls.append(impostor_coll)

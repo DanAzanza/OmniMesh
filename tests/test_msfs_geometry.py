@@ -5,7 +5,7 @@ import os
 import numpy as np
 import pytest
 
-from core.msfs.cst_parser import MSFSCSTParser
+from core.msfs.cst_parser import parse_file, update_scalar_param
 from core.vehicle_geometry import (
     detect_airframe_extrema,
     format_class_2_scrape_tokens,
@@ -102,8 +102,8 @@ tailwheel_lock = 0
     cfg_path = tmp_path / "flight_model.cfg"
     cfg_path.write_text(cfg_content, encoding="utf-8")
 
-    config = MSFSCSTParser.parse_file(str(cfg_path))
-    backup = MSFSCSTParser.update_scalar_param(
+    config = parse_file(str(cfg_path))
+    backup = update_scalar_param(
         config=config,
         section="CONTACT_POINTS",
         key="static_cg_height",
@@ -126,8 +126,8 @@ static_pitch = 0.0
     cfg_path = tmp_path / "flight_model.cfg"
     cfg_path.write_text(cfg_content, encoding="utf-8")
 
-    config = MSFSCSTParser.parse_file(str(cfg_path))
-    MSFSCSTParser.update_scalar_param(
+    config = parse_file(str(cfg_path))
+    update_scalar_param(
         config=config,
         section="CONTACT_POINTS",
         key="static_cg_height",

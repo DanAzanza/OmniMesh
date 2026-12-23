@@ -10,14 +10,27 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 
-from core.exceptions import DependencyInjectionError, ImpostorBakeError
-from core.impostor import ImpostorManager, ImpostorMeshBuilder, resolve_impostor_export_dir
-from core.impostor_math import ImpostorMath, compute_impostor_atlas_resolution
+from core.exceptions import ImpostorBakeError
+from core.impostor import (
+    resolve_impostor_export_dir,
+    bind_baked_textures_to_material,
+    generate_impostor_for_objects,
+    _build_cutout_polygon_2d,
+)
+from core.impostor_math import (
+    compute_impostor_atlas_resolution,
+    compute_camera_basis,
+    full_octahedral_to_vector,
+    hemi_octahedral_to_vector,
+    morphological_dilate_channels,
+    vector_to_full_octahedral,
+    vector_to_hemi_octahedral,
+)
 from core.impostor_rig import (
     EphemeralBakeSceneGuard,
-    ImpostorCameraRig,
     _configure_bake_render_engine,
     _restore_impostor_bake_state,
+    setup_camera,
 )
 
 
@@ -25,18 +38,18 @@ def test_octahedral_dense_grid_and_camera_basis_invariants() -> None:
     """Verify full/hemi octahedral roundtrip across dense sphere dirs and zero-vector rejection."""
     for u in np.linspace(0.05, 0.95, 5):
         for v in np.linspace(0.05, 0.95, 5):
-            vec_h = ImpostorMath.hemi_octahedral_to_vector(float(u), float(v))
-            u2, v2 = ImpostorMath.vector_to_hemi_octahedral(vec_h)
+            vec_h = hemi_octahedral_to_vector(float(u), float(v))
+            u2, v2 = vector_to_hemi_octahedral(vec_h)
             assert math.hypot(u - u2, v - v2) < 1e-4
 
-            vec_f = ImpostorMath.full_octahedral_to_vector(float(u), float(v))
-            uf, vf = ImpostorMath.vector_to_full_octahedral(vec_f)
-            vec_f2 = ImpostorMath.full_octahedral_to_vector(uf, vf)
+            vec_f = full_octahedral_to_vector(float(u), float(v))
+            uf, vf = vector_to_full_octahedral(vec_f)
+            vec_f2 = full_octahedral_to_vector(uf, vf)
             dot = vec_f[0] * vec_f2[0] + vec_f[1] * vec_f2[1] + vec_f[2] * vec_f2[2]
             assert dot > 0.9999
 
     for d in ((0.0, 0.0, -1.0), (0.0, 0.0, 1.0), (0.001, 0.001, 0.9995)):
-        right, up, fwd = ImpostorMath.compute_camera_basis(d)
+        right, up, fwd = compute_camera_basis(d)
         det = np.linalg.det(
             np.array(
                 [
@@ -49,7 +62,7 @@ def test_octahedral_dense_grid_and_camera_basis_invariants() -> None:
         assert math.isclose(det, 1.0, abs_tol=1e-4)
 
     with pytest.raises(ValueError, match="non-zero"):
-        ImpostorMath.compute_camera_basis((0.0, 0.0, 0.0))
+        compute_camera_basis((0.0, 0.0, 0.0))
 
 
 def test_dilation_rounding_mask_dtype_and_atlas_res_nan() -> None:
@@ -60,7 +73,7 @@ def test_dilation_rounding_mask_dtype_and_atlas_res_nan() -> None:
     mask = np.zeros((3, 3), dtype=np.uint8)
     mask[0, 1] = 1
     mask[2, 1] = 255
-    dilated = ImpostorMath.morphological_dilate_channels(img, mask, iterations=1)
+    dilated = morphological_dilate_channels(img, mask, iterations=1)
     assert int(dilated[1, 1, 0]) == 128  # rint(128.5) == 128 (banker's rounding) rather than arbitrary NaN
 
     img_u8 = np.zeros((3, 3, 1), dtype=np.uint8)
@@ -69,11 +82,11 @@ def test_dilation_rounding_mask_dtype_and_atlas_res_nan() -> None:
     m2 = np.zeros((3, 3), dtype=bool)
     m2[0, 1] = True
     m2[2, 1] = True
-    dil2 = ImpostorMath.morphological_dilate_channels(img_u8, m2, iterations=1)
+    dil2 = morphological_dilate_channels(img_u8, m2, iterations=1)
     assert int(dil2[1, 1, 0]) == 200  # rint(199.5) == 200, not truncated 199
 
     with pytest.raises(ValueError, match="does not match"):
-        ImpostorMath.morphological_dilate_channels(img_u8, np.ones((2, 2), dtype=bool))
+        morphological_dilate_channels(img_u8, np.ones((2, 2), dtype=bool))
 
     assert compute_impostor_atlas_resolution(True, "2048", float("nan")) == 2048
     assert compute_impostor_atlas_resolution(True, "2048", float("inf")) == 2048
@@ -104,14 +117,12 @@ def test_impostor_rig_empty_collections_action_cleanup_and_engine_errors() -> No
     bdata.actions = MagicMock()
     bdata.scenes.new("DefaultScene")
 
-    guard = EphemeralBakeSceneGuard(scene_name="BakeTest", blend_data=bdata)
-    with patch("core.impostor_rig.bpy") as mock_bpy, guard as bake_scene:
+    guard = EphemeralBakeSceneGuard(scene_name="BakeTest")
+    with patch("core.impostor_rig.bpy", MagicMock(data=bdata)) as mock_bpy, guard as bake_scene:
         mock_bpy.app.background = True
         assert bake_scene is not None
         assert len(bdata.worlds) == 1
-        cam_obj = ImpostorCameraRig.setup_camera(
-            bake_scene, (0, 0, 0), 1.0, 2.0, pitch_rad=math.pi / 2, blend_data=bdata
-        )
+        cam_obj = setup_camera(bake_scene, (0, 0, 0), 1.0, 2.0, pitch_rad=math.pi / 2)
         assert cam_obj is not None
         cam_action = MagicMock(users=0)
         bake_scene.camera.animation_data = MagicMock(action=cam_action)  # type: ignore[union-attr]
@@ -123,8 +134,9 @@ def test_impostor_rig_empty_collections_action_cleanup_and_engine_errors() -> No
     # Partial __enter__ failure cleans up newly created bake_scene without leaking
     fail_bdata = MagicMock()
     fail_bdata.scenes = EmptyBlendCollection()
-    fail_guard = EphemeralBakeSceneGuard(scene_name="FailBake", blend_data=fail_bdata)
+    fail_guard = EphemeralBakeSceneGuard(scene_name="FailBake")
     with (
+        patch("core.impostor_rig.bpy", MagicMock(data=fail_bdata)),
         patch("core.impostor_rig._configure_bake_render_engine", side_effect=ImpostorBakeError("boom")),
         pytest.raises(ImpostorBakeError, match="boom"),
     ):
@@ -168,9 +180,9 @@ def test_restore_state_isolation_and_impostor_rollback_and_export_dir(monkeypatc
     good_obj.select_set.assert_called_once_with(False, view_layer=vl)
 
     # generate_impostor_for_objects rollback on link failure + bind None guard
-    monkeypatch.setattr(imp_mod, "bpy", MagicMock())
-    monkeypatch.setattr(imp_mod.ImpostorMeshBuilder, "build_intersecting_quads", lambda **_kw: MagicMock())
     bdata = MagicMock()
+    monkeypatch.setattr(imp_mod, "bpy", MagicMock(data=bdata))
+    monkeypatch.setattr(imp_mod, "build_intersecting_quads", lambda **_kw: MagicMock())
     coll = bdata.collections.get.return_value
     coll.objects.link.side_effect = RuntimeError("link fail")
     mesh_obj = bdata.meshes.new.return_value
@@ -178,7 +190,7 @@ def test_restore_state_isolation_and_impostor_rollback_and_export_dir(monkeypatc
     bdata.meshes.get.return_value = mesh_obj
     src = MagicMock(bound_box=[(-1, -1, -1), (1, 1, 1)], matrix_world=None)
     with pytest.raises(RuntimeError, match="link fail"):
-        ImpostorManager.generate_impostor_for_objects([src], "Hero", blend_data=bdata)
+        generate_impostor_for_objects([src], "Hero")
     bdata.objects.remove.assert_called()
     bdata.meshes.remove.assert_called_with(mesh_obj)
 
@@ -188,14 +200,12 @@ def test_restore_state_isolation_and_impostor_rollback_and_export_dir(monkeypatc
     bdata.images.load.side_effect = RuntimeError("load boom")
     with pytest.raises(ImpostorBakeError, match="Failed binding baked texture"):
         with patch("core.impostor.os.path.exists", return_value=True):
-            ImpostorManager.bind_baked_textures_to_material(mat, base_color_path="x.png", blend_data=bdata)
+            bind_baked_textures_to_material(mat, base_color_path="x.png")
 
     # Cross-platform drive letter recognition in resolve_impostor_export_dir
     with patch("core.impostor.os.makedirs"):
-        res_dir = resolve_impostor_export_dir("C:/GameAssets/Ship", blend_data=bdata)
+        res_dir = resolve_impostor_export_dir("C:/GameAssets/Ship")
     assert "Ship" in res_dir and res_dir.endswith("Textures")
-    with pytest.raises(DependencyInjectionError, match="blend_data"):
-        resolve_impostor_export_dir("//Textures", blend_data=None)  # type: ignore[arg-type]
 
     # Cutout bevel clamp prevents vertex collapse
-    assert ImpostorMeshBuilder._build_cutout_polygon_2d(1.0, 1.0, 0.49)[0][0] < 0.0
+    assert _build_cutout_polygon_2d(1.0, 1.0, 0.49)[0][0] < 0.0

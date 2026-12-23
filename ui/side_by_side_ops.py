@@ -28,7 +28,6 @@ try:
         get_asset_existing_lods,
         get_available_asset_names,
         is_object_valid,
-        resolve_blend_data,
         resolve_effective_asset_name,
         resolve_lod_context,
         safe_report,
@@ -40,7 +39,6 @@ except (ImportError, ValueError):
         get_asset_existing_lods,
         get_available_asset_names,
         is_object_valid,
-        resolve_blend_data,
         resolve_effective_asset_name,
         resolve_lod_context,
         safe_report,
@@ -200,14 +198,14 @@ def _apply_sbs_target_offset(target: Any, offset_x: float, offset_y: float) -> N
         loc.z = float(target["_om_sbs_orig_z"]) + dz
 
 
-def _restore_asset_sbs(bdata: Any, context: Any, view_layer: Any, asset_name: str, restored_targets: set[Any]) -> int:
+def _restore_asset_sbs(context: Any, view_layer: Any, asset_name: str, restored_targets: set[Any]) -> int:
     """Restores original transforms and LOD0-only visibility for one asset."""
     existing = get_asset_existing_lods(context, asset_name)
     shared_parents = _collect_shared_parents(existing)
     cols_to_hide: list[Any] = []
     restored = 0
     for tier_idx, info in existing.items():
-        coll = bdata.collections.get(info.get("collection_name", ""))
+        coll = bpy.data.collections.get(info.get("collection_name", ""))
         is_lod0 = tier_idx == 0
         _ensure_collection_visible(coll, view_layer)
         if not is_lod0 and coll:
@@ -230,14 +228,13 @@ def _restore_asset_sbs(bdata: Any, context: Any, view_layer: Any, asset_name: st
     return restored
 
 
-def _restore_side_by_side(bdata: Any, context: Any, view_layer: Any, target_assets: list[str]) -> int:
+def _restore_side_by_side(context: Any, view_layer: Any, target_assets: list[str]) -> int:
     """Restores original object locations and LOD0-only visibility for target assets."""
     restored_targets: set[Any] = set()
-    return sum(_restore_asset_sbs(bdata, context, view_layer, name, restored_targets) for name in target_assets)
+    return sum(_restore_asset_sbs(context, view_layer, name, restored_targets) for name in target_assets)
 
 
 def _arrange_asset_sbs(
-    bdata: Any,
     view_layer: Any,
     asset_idx: int,
     existing: dict[int, Any],
@@ -247,7 +244,7 @@ def _arrange_asset_sbs(
     if len(existing) < 2:
         return 0
     for info in existing.values():
-        coll = bdata.collections.get(info.get("collection_name", ""))
+        coll = bpy.data.collections.get(info.get("collection_name", ""))
         _ensure_collection_visible(coll, view_layer)
         for obj in (o for o in info.get("meshes", []) if is_object_valid(o)):
             obj.hide_set(False, view_layer=view_layer)
@@ -271,12 +268,11 @@ def _arrange_asset_sbs(
     return arranged
 
 
-def _arrange_side_by_side(bdata: Any, view_layer: Any, asset_lods: dict[str, dict[int, Any]]) -> int:
+def _arrange_side_by_side(view_layer: Any, asset_lods: dict[str, dict[int, Any]]) -> int:
     """Reveals all LOD tiers and arranges them side-by-side along world X per asset."""
     moved_targets: set[Any] = set()
     arranged = sum(
-        _arrange_asset_sbs(bdata, view_layer, idx, existing, moved_targets)
-        for idx, existing in enumerate(asset_lods.values())
+        _arrange_asset_sbs(view_layer, idx, existing, moved_targets) for idx, existing in enumerate(asset_lods.values())
     )
     if view_layer is not None:
         view_layer.update()
@@ -313,7 +309,7 @@ class LOD_OT_toggle_side_by_side(Operator):
         if props is None:
             return {"CANCELLED"}
 
-        bdata = resolve_blend_data(context)
+        bdata = bpy.data if bpy is not None else None
         if bdata is None:
             safe_report(self, {"ERROR"}, "BlendData is not available for side-by-side inspection.")
             return {"CANCELLED"}
@@ -327,7 +323,7 @@ class LOD_OT_toggle_side_by_side(Operator):
             if not restore_names:
                 safe_report(self, {"WARNING"}, "No assets found in scene for side-by-side restoration.")
                 return {"CANCELLED"}
-            restored = _restore_side_by_side(bdata, context, view_layer, restore_names)
+            restored = _restore_side_by_side(context, view_layer, restore_names)
             _ACTIVE_SBS_ASSETS.clear()
             props.is_side_by_side_active = False
             for idx, tier in enumerate(props.lods or ()):
@@ -349,7 +345,7 @@ class LOD_OT_toggle_side_by_side(Operator):
 
         LOD_OT_toggle_simulator.stop_if_running(context)
 
-        arranged = _arrange_side_by_side(bdata, view_layer, asset_lods)
+        arranged = _arrange_side_by_side(view_layer, asset_lods)
         _ACTIVE_SBS_ASSETS.clear()
         _ACTIVE_SBS_ASSETS.extend(asset_lods.keys())
         props.is_side_by_side_active = True

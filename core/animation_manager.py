@@ -17,17 +17,19 @@ from xml.sax.saxutils import escape as xml_escape
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
-    from bpy.types import Action, BlendData, Object
+    import bpy
+    from bpy.types import Action, Object
 else:
     try:
-        from bpy.types import Action, BlendData, Object
+        import bpy
+        from bpy.types import Action, Object
     except ImportError:
+        bpy = None
         Action = object
-        BlendData = object
         Object = object
 
-from .animations import AnimationRigSanitizer
-from .exceptions import AnimationError, DependencyInjectionError
+from .animations import sanitize_action_name
+from .exceptions import AnimationError
 
 
 class AnimationActionInfo(TypedDict):
@@ -71,24 +73,21 @@ def _collect_object_actions(obj: Object, discovered_actions: dict[str, Animation
 
 
 def scan_asset_animations(
-    blend_data: BlendData,
     asset_name: str,
 ) -> list[AnimationActionInfo]:
     """Scans armatures and animated meshes associated with ``asset_name`` in ``blend_data``."""
-    if blend_data is None:
-        raise DependencyInjectionError("blend_data must not be None when scanning asset animations.")
 
     clean_asset = str(asset_name).strip() or "Asset"
     discovered_actions: dict[str, AnimationActionInfo] = {}
 
     target_objects: list[Object] = []
-    root_col = blend_data.collections.get(clean_asset)
+    root_col = bpy.data.collections.get(clean_asset)
     if root_col is not None and root_col.all_objects:
         target_objects = list(root_col.all_objects)
 
     if not target_objects:
         target_objects = [
-            obj for obj in blend_data.objects if obj.name == clean_asset or obj.name.startswith(f"{clean_asset}_")
+            obj for obj in bpy.data.objects if obj.name == clean_asset or obj.name.startswith(f"{clean_asset}_")
         ]
 
     for obj in target_objects:
@@ -111,7 +110,7 @@ def _extract_action_info(action: Action | None, bound_object: Object | None) -> 
             "bound_object": bound_object.name if bound_object else "",
         }
     raw_name = action.name or "Action"
-    sanitized = AnimationRigSanitizer.sanitize_action_name(raw_name)
+    sanitized = sanitize_action_name(raw_name)
 
     frame_range = action.frame_range
     if (
@@ -151,14 +150,11 @@ def _extract_action_info(action: Action | None, bound_object: Object | None) -> 
 def tag_action_category(
     action_name: str,
     category: str,
-    blend_data: BlendData,
     custom_guid: str | None = None,
 ) -> bool:
     """Assigns semantic category and optional custom GUID to a Blender action."""
-    if blend_data is None:
-        raise DependencyInjectionError("blend_data must not be None when tagging actions.")
 
-    act: Action | None = blend_data.actions.get(action_name)
+    act: Action | None = bpy.data.actions.get(action_name)
     if act is None:
         return False
 
@@ -168,7 +164,7 @@ def tag_action_category(
     if custom_guid:
         act["_omnimesh_guid"] = str(custom_guid).strip()
     elif not act.get("_omnimesh_guid"):
-        sanitized = AnimationRigSanitizer.sanitize_action_name(action_name)
+        sanitized = sanitize_action_name(action_name)
         act["_omnimesh_guid"] = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"omnimesh.anim.{sanitized}"))
 
     return True

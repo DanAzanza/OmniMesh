@@ -11,9 +11,9 @@ import pytest
 from core import png_writer
 from core.impostor_repacker import (
     CanonicalImpostorSources,
-    ImpostorTextureRepacker,
     find_canonical_impostor_sources,
     resolve_factory_preset_id_for_engine,
+    repack_impostor_textures,
 )
 from core.pbr_presets import PBRExportPresetManager
 from ui.utils import parse_sphere_center
@@ -129,7 +129,7 @@ class TestImpostorTextureRepacker:
         # 1. Unreal Engine 5 (DX Normal + ORM, preserves Depth in Normal.A)
         ue5_dir = tmp_path / "ue5"
         ue5_preset = PBRExportPresetManager.get_preset("unreal_engine_5")
-        ue5_out = ImpostorTextureRepacker.repack_impostor_textures(sources, str(ue5_dir), "UE5", ue5_preset)
+        ue5_out = repack_impostor_textures(sources, str(ue5_dir), "UE5", ue5_preset)
         assert set(ue5_out.keys()) == {"base_color", "orm", "normal"}
         dx_norm = png_writer.read_png_direct(ue5_out["normal"])
         assert tuple(dx_norm[0, 0]) == (128, 55, 255, 77)
@@ -142,7 +142,7 @@ class TestImpostorTextureRepacker:
         # 2. Unity HDRP MaskMap (16-bit R=Metallic, G=AO, B=0, A=Smoothness=255-Roughness)
         hdrp_dir = tmp_path / "unity_hdrp"
         hdrp_preset = PBRExportPresetManager.get_preset("unity_hdrp_maskmap")
-        hdrp_out = ImpostorTextureRepacker.repack_impostor_textures(sources, str(hdrp_dir), "UNITY_6", hdrp_preset)
+        hdrp_out = repack_impostor_textures(sources, str(hdrp_dir), "UNITY_6", hdrp_preset)
         assert set(hdrp_out.keys()) == {"base_color", "maskmap", "normal"}
         maskmap = png_writer.read_png_direct(hdrp_out["maskmap"])
         assert maskmap.dtype == np.uint16
@@ -155,7 +155,7 @@ class TestImpostorTextureRepacker:
         # 3. Unity URP Metallic Smoothness
         urp_dir = tmp_path / "unity_urp"
         urp_preset = PBRExportPresetManager.get_preset("unity_urp_metallic")
-        urp_out = ImpostorTextureRepacker.repack_impostor_textures(sources, str(urp_dir), "UNITY_6", urp_preset)
+        urp_out = repack_impostor_textures(sources, str(urp_dir), "UNITY_6", urp_preset)
         assert set(urp_out.keys()) == {"base_color", "metallic_smoothness", "normal", "occlusion"}
         ms = png_writer.read_png_direct(urp_out["metallic_smoothness"])
         assert tuple(ms[0, 0]) == (240, 240, 240, 155)
@@ -165,14 +165,14 @@ class TestImpostorTextureRepacker:
         # 4. MSFS 2024 Comp + DX Normal
         msfs_dir = tmp_path / "msfs"
         msfs_preset = PBRExportPresetManager.get_preset("msfs_2024_comp")
-        msfs_out = ImpostorTextureRepacker.repack_impostor_textures(sources, str(msfs_dir), "MSFS_2024", msfs_preset)
+        msfs_out = repack_impostor_textures(sources, str(msfs_dir), "MSFS_2024", msfs_preset)
         assert set(msfs_out.keys()) == {"albedo", "comp", "normal"}
         assert png_writer.read_png_direct(msfs_out["normal"])[0, 0, 1] == 55
 
         # 5. Standard PBR Split (individual grayscale channels)
         split_dir = tmp_path / "split"
         split_preset = PBRExportPresetManager.get_preset("standard_pbr_split")
-        split_out = ImpostorTextureRepacker.repack_impostor_textures(sources, str(split_dir), "ALL", split_preset)
+        split_out = repack_impostor_textures(sources, str(split_dir), "ALL", split_preset)
         assert set(split_out.keys()) == {"base_color", "normal", "roughness", "metallic", "ambient_occlusion"}
         assert png_writer.read_png_direct(split_out["roughness"])[0, 0, 0] == 100
         assert png_writer.read_png_direct(split_out["metallic"])[0, 0, 0] == 240
@@ -194,7 +194,7 @@ class TestImpostorTextureRepacker:
                 }
             ],
         }
-        out = ImpostorTextureRepacker.repack_impostor_textures(sources, str(tmp_path), "UE5", custom_dx_preset)
+        out = repack_impostor_textures(sources, str(tmp_path), "UE5", custom_dx_preset)
         assert png_writer.read_png_direct(out["normal"])[0, 0, 1] == 55
 
         backup_path = tmp_path / "T_Custom_Impostor_Normal_Master.png"
@@ -219,7 +219,7 @@ class TestImpostorTextureRepacker:
         ue_sources = CanonicalImpostorSources("Ship", str(bc), str(dx), str(orm), source_convention="UE5")
         unity_dir = tmp_path / "to_unity"
         hdrp_preset = PBRExportPresetManager.get_preset("unity_hdrp_maskmap")
-        unity_out = ImpostorTextureRepacker.repack_impostor_textures(ue_sources, str(unity_dir), "UNITY_6", hdrp_preset)
+        unity_out = repack_impostor_textures(ue_sources, str(unity_dir), "UNITY_6", hdrp_preset)
         # Reconstructed OpenGL Green should equal 200 * 257 in 16-bit HDRP preset
         assert png_writer.read_png_direct(unity_out["normal"])[0, 0, 1] == 200 * 257
         assert tuple(png_writer.read_png_direct(unity_out["maskmap"])[0, 0]) == (240 * 257, 210 * 257, 0, 155 * 257)
@@ -236,7 +236,7 @@ class TestImpostorTextureRepacker:
 
         u_sources = CanonicalImpostorSources("Crate", str(u_bc), str(u_gl), str(u_mm), source_convention="UNITY_6")
         ue5_dir = tmp_path / "to_ue5"
-        ue5_out = ImpostorTextureRepacker.repack_impostor_textures(u_sources, str(ue5_dir), "UE5")
+        ue5_out = repack_impostor_textures(u_sources, str(ue5_dir), "UE5")
         assert tuple(png_writer.read_png_direct(ue5_out["normal"])[0, 0]) == (128, 55, 255, 90)
         assert tuple(png_writer.read_png_direct(ue5_out["orm"])[0, 0]) == (210, 100, 240, 255)
 
@@ -250,7 +250,7 @@ class TestImpostorTextureRepacker:
 
         bad = CanonicalImpostorSources("Missing", str(tmp_path / "nope.png"), "", "")
         with pytest.raises(FileNotFoundError):
-            ImpostorTextureRepacker.repack_impostor_textures(bad, str(tmp_path), "UE5")
+            repack_impostor_textures(bad, str(tmp_path), "UE5")
 
     def test_inplace_standard_pbr_split_preserves_alpha_master_for_subsequent_ue5_repack(self, tmp_path: Path) -> None:
         base_rgba = np.full((4, 4, 4), [180, 90, 45, 180], dtype=np.uint8)
@@ -263,7 +263,7 @@ class TestImpostorTextureRepacker:
 
         sources = CanonicalImpostorSources("Jet", p_base, p_norm, p_orm, source_convention="CANONICAL")
         split_preset = PBRExportPresetManager.get_preset("standard_pbr_split")
-        ImpostorTextureRepacker.repack_impostor_textures(sources, str(tmp_path), "ALL", split_preset)
+        repack_impostor_textures(sources, str(tmp_path), "ALL", split_preset)
 
         # In-place BaseColor from standard_pbr_split is RGB (alpha stripped), while backup holds full RGBA
         assert png_writer.read_png_direct(p_base).shape == (4, 4, 3)
@@ -280,7 +280,7 @@ class TestImpostorTextureRepacker:
 
         ue5_dir = tmp_path / "ue5_later"
         ue5_preset = PBRExportPresetManager.get_preset("unreal_engine_5")
-        ue5_out = ImpostorTextureRepacker.repack_impostor_textures(discovered, str(ue5_dir), "UE5", ue5_preset)
+        ue5_out = repack_impostor_textures(discovered, str(ue5_dir), "UE5", ue5_preset)
         ue5_bc = png_writer.read_png_direct(ue5_out["base_color"])
         assert tuple(ue5_bc[0, 0]) == (180, 90, 45, 180)
 
@@ -308,7 +308,7 @@ class TestImpostorTextureRepacker:
                 },
             ],
         }
-        res = ImpostorTextureRepacker.repack_impostor_textures(sources, str(out_dir), "UE5", custom_preset)
+        res = repack_impostor_textures(sources, str(out_dir), "UE5", custom_preset)
         assert "disabled_map" not in res
         assert not (out_dir / "T_ScalarRgb_Impostor_Disabled.png").exists()
         assert "smooth_rgb" in res
@@ -326,11 +326,11 @@ class TestImpostorTextureRepacker:
         assert png_writer.write_png_direct(p_orm_big, np.full((4, 4, 4), 200, dtype=np.uint8))
 
         with pytest.raises(ValueError, match="Normal texture dimensions"):
-            ImpostorTextureRepacker.repack_impostor_textures(
+            repack_impostor_textures(
                 CanonicalImpostorSources("Bad", p_bc, p_norm_big, ""), str(tmp_path / "out1"), "UE5"
             )
         with pytest.raises(ValueError, match="ORM texture dimensions"):
-            ImpostorTextureRepacker.repack_impostor_textures(
+            repack_impostor_textures(
                 CanonicalImpostorSources("Bad", p_bc, p_norm_ok, p_orm_big), str(tmp_path / "out2"), "UE5"
             )
 
@@ -371,7 +371,7 @@ class TestImpostorTextureRepacker:
                 },
             ],
         }
-        res = ImpostorTextureRepacker.repack_impostor_textures(sources, str(out_dir), "UE5", evil_preset)
+        res = repack_impostor_textures(sources, str(out_dir), "UE5", evil_preset)
         for written_path in res.values():
             assert Path(written_path).resolve().is_relative_to(out_dir.resolve())
 
@@ -387,13 +387,13 @@ class TestImpostorTextureRepacker:
         msfs_src = CanonicalImpostorSources(
             "MSFS", sources.base_color_path, sources.normal_path, sources.orm_path, "MSFS_2024"
         )
-        msfs_res = ImpostorTextureRepacker.repack_impostor_textures(msfs_src, str(tmp_path / "msfs"), "UE5")
+        msfs_res = repack_impostor_textures(msfs_src, str(tmp_path / "msfs"), "UE5")
         assert "normal" in msfs_res
 
         # write_png_direct returning False raises ImpostorBakeError
         monkeypatch.setattr("core.impostor_repacker.write_png_direct", lambda *_a, **_kw: False)
         with pytest.raises(ImpostorBakeError, match="Failed writing repacked texture"):
-            ImpostorTextureRepacker.repack_impostor_textures(src_upper, str(tmp_path / "fail_out"), "UE5")
+            repack_impostor_textures(src_upper, str(tmp_path / "fail_out"), "UE5")
 
         # _to_rgba_u8 invalid shapes + _resolve_scalar_channel Rec.709 luminance & None default
         with pytest.raises(ValueError, match="Unsupported texture array"):

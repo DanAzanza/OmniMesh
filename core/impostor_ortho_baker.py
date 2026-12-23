@@ -20,7 +20,6 @@ import numpy as np
 
 if TYPE_CHECKING:
     import bpy
-    from bpy.types import BlendData
     from mathutils import Matrix, Vector
 else:
     try:
@@ -30,12 +29,11 @@ else:
         bpy = None
         Matrix = None
         from .compat import Vector
-    BlendData = object
 
 from .compat import free_image_buffers, remove_datablock_safe, run_cleanup_step, set_euler_rotation
-from .exceptions import DependencyInjectionError, ImpostorBakeError
-from .impostor_harness import ImpostorShaderHarness
-from .impostor_math import ImpostorMath
+from .exceptions import ImpostorBakeError
+from .impostor_harness import create_unlit_override_material
+from .impostor_math import morphological_dilate_channels
 from .impostor_rig import EphemeralBakeSceneGuard
 from .png_writer import write_png_direct
 
@@ -138,19 +136,17 @@ def _build_mesh_override_materials(
     radius: float,
     cam_distance: float,
     inflight_overrides: list[bpy.types.Material],
-    blend_data: BlendData,
 ) -> tuple[list[bpy.types.Material | None], list[bpy.types.Material]]:
     """Builds unlit override materials for each material slot on a single Mesh datablock."""
     mats = list(obj_data.materials)
     override_mats: list[bpy.types.Material] = []
     for mat in mats if mats else [None]:
-        ov_m = ImpostorShaderHarness.create_unlit_override_material(
+        ov_m = create_unlit_override_material(
             mat,
             channel_layer=channel_layer,
             target_engine=target_engine,
             radius=radius,
             cam_distance=cam_distance,
-            blend_data=blend_data,
         )
         if ov_m is not None:
             override_mats.append(ov_m)
@@ -159,14 +155,13 @@ def _build_mesh_override_materials(
 
 
 def _cleanup_inflight_overrides(
-    blend_data: BlendData,
     inflight_overrides: list[bpy.types.Material],
 ) -> None:
     """Removes partially created override materials after an aborted swap."""
-    if blend_data.materials is None:
+    if bpy is None or bpy.data.materials is None:
         return
     for ov_m in inflight_overrides:
-        remove_datablock_safe(blend_data.materials, ov_m, do_unlink=True, label="inflight override")
+        remove_datablock_safe(bpy.data.materials, ov_m, do_unlink=True, label="inflight override")
 
 
 def apply_override_materials(
@@ -175,11 +170,8 @@ def apply_override_materials(
     target_engine: str,
     radius: float,
     cam_distance: float,
-    blend_data: BlendData,
 ) -> list[tuple[bpy.types.Mesh, list[bpy.types.Material | None], list[bpy.types.Material]]]:
     """Swaps materials once per unique Mesh datablock to unlit pass shaders, rolling back cleanly on failure."""
-    if blend_data is None:
-        raise DependencyInjectionError("blend_data must not be None.")
 
     seen_meshes: set[int] = set()
     saved_state: list[tuple[bpy.types.Mesh, list[bpy.types.Material | None], list[bpy.types.Material]]] = []
@@ -192,7 +184,7 @@ def apply_override_materials(
                 continue
             seen_meshes.add(id(obj_data))
             mats, override_mats = _build_mesh_override_materials(
-                obj_data, channel_layer, target_engine, radius, cam_distance, inflight_overrides, blend_data
+                obj_data, channel_layer, target_engine, radius, cam_distance, inflight_overrides
             )
             saved_state.append((obj_data, mats, override_mats))
             obj_data.materials.clear()
@@ -203,17 +195,14 @@ def apply_override_materials(
         return saved_state
     finally:
         if not committed_ok:
-            restore_override_materials(saved_state, blend_data)
-            _cleanup_inflight_overrides(blend_data, inflight_overrides)
+            restore_override_materials(saved_state)
+            _cleanup_inflight_overrides(inflight_overrides)
 
 
 def restore_override_materials(
     saved_state: list[tuple[bpy.types.Mesh, list[bpy.types.Material | None], list[bpy.types.Material]]],
-    blend_data: BlendData,
 ) -> None:
     """Restores original mesh materials saved before an unlit render pass and removes override datablocks."""
-    if blend_data is None:
-        raise DependencyInjectionError("blend_data must not be None.")
 
     warnings: list[str] = []
     override_mats_to_remove: list[bpy.types.Material] = []
@@ -228,7 +217,7 @@ def restore_override_materials(
         run_cleanup_step(warnings, "restore_mesh_materials", _restore_mesh)
         override_mats_to_remove.extend(override_mats)
 
-    bdata_mats = blend_data.materials
+    bdata_mats = bpy.data.materials if bpy is not None else None
     if bdata_mats is not None:
         seen_ids: set[int] = set()
         for ov_mat in override_mats_to_remove:
@@ -282,7 +271,7 @@ def finalize_orm_tile(
         proc[:, :, 3] = 255
 
     if dilation_iterations > 0:
-        proc = ImpostorMath.morphological_dilate_channels(proc, opacity_mask, iterations=dilation_iterations)
+        proc = morphological_dilate_channels(proc, opacity_mask, iterations=dilation_iterations)
         if not is_unity:
             proc[:, :, 3] = 255
     return proc
@@ -335,13 +324,10 @@ def _render_single_ortho_pass(
     set_view_transform_fn: Callable[[bpy.types.Scene, str], None],
     render_still_fn: Callable[[bpy.types.Scene, bpy.types.Context | None], None],
     context: bpy.types.Context | None,
-    blend_data: BlendData,
 ) -> list[np.ndarray | None]:
     """Overrides materials for one pass, renders every face tile, and restores materials cleanly."""
     set_view_transform_fn(bake_scene, "Standard" if chan_name == "BaseColor" else "Raw")
-    saved_materials = apply_override_materials(
-        mesh_objs, harness_layer, target_engine, max_span * 0.5, cam_distance, blend_data
-    )
+    saved_materials = apply_override_materials(mesh_objs, harness_layer, target_engine, max_span * 0.5, cam_distance)
     try:
         return [
             _render_ortho_face_tile(
@@ -359,7 +345,7 @@ def _render_single_ortho_pass(
             for idx, spec in enumerate(face_specs)
         ]
     finally:
-        restore_override_materials(saved_materials, blend_data)
+        restore_override_materials(saved_materials)
 
 
 def _render_ortho_pass_tiles(
@@ -376,7 +362,6 @@ def _render_ortho_pass_tiles(
     set_view_transform_fn: Callable[[bpy.types.Scene, str], None],
     render_still_fn: Callable[[bpy.types.Scene, bpy.types.Context | None], None],
     context: bpy.types.Context | None,
-    blend_data: BlendData,
 ) -> dict[str, list[np.ndarray | None]]:
     """Renders BaseColor, Normal, and ORM orthographic views across all billboard faces."""
     passes = (("BaseColor", "BASE_COLOR"), ("Normal", "NORMAL"), ("ORM", "ORM"))
@@ -398,7 +383,6 @@ def _render_ortho_pass_tiles(
                 set_view_transform_fn=set_view_transform_fn,
                 render_still_fn=render_still_fn,
                 context=context,
-                blend_data=blend_data,
             )
             for chan_name, harness_layer in passes
         }
@@ -430,14 +414,14 @@ def _composite_ortho_atlases(
 
         opacity_mask = base_tile[:, :, 3] > 2
         if dilation_iterations > 0:
-            dilate_fn = ImpostorMath.morphological_dilate_channels
+            dilate_fn = morphological_dilate_channels
             base_rgb = dilate_fn(base_tile[:, :, :3], opacity_mask, iterations=dilation_iterations)
             base_tile = np.dstack([base_rgb, base_tile[:, :, 3]])
 
         atlas_base[y0:y1, x0:x1] = base_tile
         if norm_tile is not None and norm_tile.shape[:2] == expected_shape:
             norm_proc = (
-                ImpostorMath.morphological_dilate_channels(norm_tile, opacity_mask, iterations=dilation_iterations)
+                morphological_dilate_channels(norm_tile, opacity_mask, iterations=dilation_iterations)
                 if dilation_iterations > 0
                 else norm_tile.copy()
             )
@@ -522,14 +506,11 @@ def bake_ortho_quads_atlas(
     set_view_transform_fn: Callable[[bpy.types.Scene, str], None],
     render_still_fn: Callable[[bpy.types.Scene, bpy.types.Context | None], None],
     context: bpy.types.Context | None,
-    blend_data: BlendData,
 ) -> dict[str, str]:
     """
     Bakes BaseColor, Tangent Normal, and ORM atlases for ORTHO_3_AXES via Cycles orthographic
     camera rendering aligned strictly to each billboard face, preserving semi-transparency.
     """
-    if blend_data is None:
-        raise DependencyInjectionError("blend_data must not be None.")
     if not bpy or Matrix is None:
         return {}
 
@@ -538,12 +519,10 @@ def bake_ortho_quads_atlas(
     if not face_specs:
         return {}
 
-    with EphemeralBakeSceneGuard(
-        scene_name=f"{base_name}_OrthoBake", context=context, blend_data=blend_data
-    ) as bake_scene:
+    with EphemeralBakeSceneGuard(scene_name=f"{base_name}_OrthoBake", context=context) as bake_scene:
         if bake_scene is None:
             return {}
-        bdata_cams, bdata_objs, bdata_imgs = blend_data.cameras, blend_data.objects, blend_data.images
+        bdata_cams, bdata_objs, bdata_imgs = bpy.data.cameras, bpy.data.objects, bpy.data.images
         if bdata_cams is None or bdata_objs is None or bdata_imgs is None:
             return {}
 
@@ -564,7 +543,6 @@ def bake_ortho_quads_atlas(
                 set_view_transform_fn=set_view_transform_fn,
                 render_still_fn=render_still_fn,
                 context=context,
-                blend_data=blend_data,
             )
         finally:
             bake_scene.camera = None

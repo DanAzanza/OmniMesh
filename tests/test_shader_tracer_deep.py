@@ -7,14 +7,21 @@ and Cycles socket bake fallbacks.
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 
 import numpy as np
 import pytest
 
 from core import shader_tracer as tracer_mod
-from core.exceptions import DependencyInjectionError
-from core.shader_tracer import ShaderTracer
+from core.shader_tracer import (
+    _extract_from_image,
+    bake_material_socket,
+    extract_socket_data,
+    get_material_normal_image,
+    is_procedural_socket,
+    resample_channel_bilinear_numpy,
+    trace_upstream_channel,
+)
 
 
 class _FakeSocket:
@@ -172,7 +179,7 @@ def _make_material(name: str = "Mat", *, use_nodes: bool = True, tree: _FakeNode
 
 class TestShaderTracerDeep:
     def test_get_material_normal_image_paths(self) -> None:
-        assert ShaderTracer.get_material_normal_image(None) is None
+        assert get_material_normal_image(None) is None
 
         tree = _FakeNodeTree()
         bsdf = _FakeNode("BSDF_PRINCIPLED", "BSDF")
@@ -208,7 +215,7 @@ class TestShaderTracerDeep:
         _connect(tree, rr2, "Output", bsdf, "Normal")
 
         mat = _make_material("NormMat", tree=tree)
-        assert ShaderTracer.get_material_normal_image(mat) is img
+        assert get_material_normal_image(mat) is img
 
         # Direct TEX_IMAGE on Normal
         tree2 = _FakeNodeTree()
@@ -218,10 +225,10 @@ class TestShaderTracerDeep:
         _add_out(tex2, "Color")
         tree2.nodes.extend([bsdf2, tex2])
         _connect(tree2, tex2, "Color", bsdf2, "Normal")
-        assert ShaderTracer.get_material_normal_image(_make_material("DirectNorm", tree=tree2)) is img
+        assert get_material_normal_image(_make_material("DirectNorm", tree=tree2)) is img
 
     def test_trace_upstream_channel_disp_ao_aliases_and_invert(self) -> None:
-        assert ShaderTracer.trace_upstream_channel(None, "Roughness") == (None, 0, False, None)
+        assert trace_upstream_channel(None, "Roughness") == (None, 0, False, None)
 
         tree = _FakeNodeTree()
         out = _FakeNode("OUTPUT_MATERIAL", "Out", is_active_output=True)
@@ -275,12 +282,12 @@ class TestShaderTracerDeep:
         _connect(tree, math_inv, "Value", bsdf, "Alpha")
 
         mat = _make_material("PBR", tree=tree)
-        assert ShaderTracer.trace_upstream_channel(mat, "Displacement") == (img_disp, 0, False, 0.0)
-        assert ShaderTracer.trace_upstream_channel(mat, "Ambient Occlusion") == (img_orm, 0, False, 1.0)
-        assert ShaderTracer.trace_upstream_channel(mat, "Base Color")[0] is img_base
-        assert ShaderTracer.trace_upstream_channel(mat, "Roughness") == (img_orm, 1, False, 0.35)
-        assert ShaderTracer.trace_upstream_channel(mat, "Alpha") == (img_orm, 2, True, 1.0)
-        assert ShaderTracer.trace_upstream_channel(mat, "Specular IOR Level") == (None, 0, False, 0.5)
+        assert trace_upstream_channel(mat, "Displacement") == (img_disp, 0, False, 0.0)
+        assert trace_upstream_channel(mat, "Ambient Occlusion") == (img_orm, 0, False, 1.0)
+        assert trace_upstream_channel(mat, "Base Color")[0] is img_base
+        assert trace_upstream_channel(mat, "Roughness") == (img_orm, 1, False, 0.35)
+        assert trace_upstream_channel(mat, "Alpha") == (img_orm, 2, True, 1.0)
+        assert trace_upstream_channel(mat, "Specular IOR Level") == (None, 0, False, 0.5)
 
         # Procedural socket check (Noise linked directly to Metallic -> no TEX_IMAGE -> True)
         _add_in(bsdf, "Metallic", 0.0)
@@ -288,20 +295,20 @@ class TestShaderTracerDeep:
         _add_out(noise, "Fac")
         tree.nodes.append(noise)
         _connect(tree, noise, "Fac", bsdf, "Metallic")
-        assert ShaderTracer.is_procedural_socket(mat, "Metallic") is True
-        assert ShaderTracer.is_procedural_socket(mat, "Roughness") is False
-        assert ShaderTracer.is_procedural_socket(mat, "Unlinked") is False
+        assert is_procedural_socket(mat, "Metallic") is True
+        assert is_procedural_socket(mat, "Roughness") is False
+        assert is_procedural_socket(mat, "Unlinked") is False
 
     def test_extract_socket_data_resample_and_colorspace_oetf(self) -> None:
         # Box downsample 4x4 -> 2x2
         src = np.full((4, 4), 100, dtype=np.uint8)
-        box = ShaderTracer.resample_channel_bilinear_numpy(src, 2, 2, bit_depth=8)
+        box = resample_channel_bilinear_numpy(src, 2, 2, bit_depth=8)
         assert box.shape == (2, 2)
         assert int(box[0, 0]) == 100
 
         # Non-integer bilinear upsample 2x2 -> 3x3 at 16-bit
         src16 = np.array([[0, 65535], [65535, 0]], dtype=np.uint16)
-        up16 = ShaderTracer.resample_channel_bilinear_numpy(src16, 3, 3, bit_depth=16)
+        up16 = resample_channel_bilinear_numpy(src16, 3, 3, bit_depth=16)
         assert up16.shape == (3, 3) and up16.dtype == np.uint16
 
         # sRGB linear recovery & inverted channel extraction
@@ -326,25 +333,22 @@ class TestShaderTracerDeep:
         _connect(tree, tex, "Color", bsdf, "Base Color")
 
         mat = _make_material("OETFMat", tree=tree)
-        rough_arr = ShaderTracer.extract_socket_data(mat, "Roughness", (2, 2), bit_depth=8, apply_srgb_oetf=False)
+        rough_arr = extract_socket_data(mat, "Roughness", (2, 2), bit_depth=8, apply_srgb_oetf=False)
         assert rough_arr.shape == (2, 2)
         assert 120 <= int(rough_arr[0, 0]) <= 135  # 255 - ~128 = ~127
 
-        albedo_arr = ShaderTracer.extract_socket_data(mat, "Base Color", (4, 4), bit_depth=8, apply_srgb_oetf=True)
+        albedo_arr = extract_socket_data(mat, "Base Color", (4, 4), bit_depth=8, apply_srgb_oetf=True)
         assert albedo_arr.shape == (4, 4)
 
         # Error fallback when foreach_get raises
         bad_img = _make_image("Broken", width=2, height=2, raise_foreach=True, raise_buffers_free=True)
         fb = np.full((2, 2), 42, dtype=np.uint8)
-        out_fb = ShaderTracer._extract_from_image(bad_img, (2, 2), 0, fb)
+        out_fb = _extract_from_image(bad_img, (2, 2), 0, fb)
         assert np.all(out_fb == 42)
 
     def test_bake_material_socket_success_and_cleanup(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from tests.conftest import MockBlendData
 
-        with pytest.raises(DependencyInjectionError):
-            ShaderTracer.bake_material_socket(None, "Base Color", (4, 4), blend_data=cast(Any, None))
-        assert ShaderTracer.bake_material_socket(None, "Base Color", (4, 4), blend_data=MockBlendData()) is None
+        assert bake_material_socket(None, "Base Color", (4, 4)) is None
 
         tree = _FakeNodeTree()
         out = _FakeNode("OUTPUT_MATERIAL", "Out", is_active_output=True)
@@ -412,14 +416,16 @@ class TestShaderTracerDeep:
             observed_bake_state["active_obj"] = vl.objects.active
 
         monkeypatch.setattr(
+            "core.shader_baker.bpy",
+            SimpleNamespace(data=bdata, ops=SimpleNamespace(object=SimpleNamespace(bake=_fake_bake))),
+        )
+        monkeypatch.setattr(
             tracer_mod,
             "bpy",
-            SimpleNamespace(ops=SimpleNamespace(object=SimpleNamespace(bake=_fake_bake))),
+            SimpleNamespace(data=bdata, ops=SimpleNamespace(object=SimpleNamespace(bake=_fake_bake))),
         )
 
-        baked = ShaderTracer.bake_material_socket(
-            mat, "Base Color", (2, 2), bit_depth=8, scene=scene, active_obj=mesh_obj, blend_data=bdata
-        )
+        baked = bake_material_socket(mat, "Base Color", (2, 2), bit_depth=8, scene=scene, active_obj=mesh_obj)
         assert baked is not None and baked.shape == (2, 2, 3) and baked.dtype == np.uint8
         assert observed_bake_state == {
             "use_selected_to_active": False,
@@ -453,9 +459,7 @@ class TestShaderTracerDeep:
         from core.exceptions import MaterialError
 
         with pytest.raises(MaterialError):
-            ShaderTracer.bake_material_socket(
-                mat, "Base Color", (2, 2), bit_depth=16, scene=scene, active_obj=mesh_obj, blend_data=bdata
-            )
+            bake_material_socket(mat, "Base Color", (2, 2), bit_depth=16, scene=scene, active_obj=mesh_obj)
         assert scene.render.engine == "BLENDER_EEVEE_NEXT"
         assert scene.render.bake.use_selected_to_active is True
         assert scene.render.bake.target == "VERTEX_COLORS"
@@ -473,15 +477,16 @@ class TestShaderTracerDeep:
 
         other_obj.select_set = _raising_select_set
         monkeypatch.setattr(
+            "core.shader_baker.bpy",
+            SimpleNamespace(data=bdata, ops=SimpleNamespace(object=SimpleNamespace(bake=_fake_bake))),
+        )
+        monkeypatch.setattr(
             tracer_mod,
             "bpy",
-            SimpleNamespace(ops=SimpleNamespace(object=SimpleNamespace(bake=_fake_bake))),
+            SimpleNamespace(data=bdata, ops=SimpleNamespace(object=SimpleNamespace(bake=_fake_bake))),
         )
         assert (
-            ShaderTracer.bake_material_socket(
-                mat, "Base Color", (2, 2), bit_depth=8, scene=scene, active_obj=mesh_obj, blend_data=bdata
-            )
-            is not None
+            bake_material_socket(mat, "Base Color", (2, 2), bit_depth=8, scene=scene, active_obj=mesh_obj) is not None
         )
         assert len(removed_images) == removed_before + 1
         assert len(tree.nodes) == 3  # no leaked temporary nodes
@@ -544,20 +549,20 @@ class TestShaderTracerDeep:
         _connect(tree, rer, "Output", bsdf, "Roughness")
 
         mat = _make_material("B5x", tree=tree)
-        assert ShaderTracer.trace_upstream_channel(mat, "Base Color")[0] is img_base
-        assert ShaderTracer.trace_upstream_channel(mat, "Ambient Occlusion") == (img_mask, 1, False, 1.0)
-        assert ShaderTracer.trace_upstream_channel(mat, "Roughness") == (img_mask, 2, True, 0.5)
+        assert trace_upstream_channel(mat, "Base Color")[0] is img_base
+        assert trace_upstream_channel(mat, "Ambient Occlusion") == (img_mask, 1, False, 1.0)
+        assert trace_upstream_channel(mat, "Roughness") == (img_mask, 2, True, 0.5)
 
         # Non-square box downsample & invalid target dims guard
         rect = np.full((6, 4), 200, dtype=np.uint8)
-        ds = ShaderTracer.resample_channel_bilinear_numpy(rect, 2, 2, bit_depth=8)
+        ds = resample_channel_bilinear_numpy(rect, 2, 2, bit_depth=8)
         assert ds.shape == (2, 2) and int(ds[0, 0]) == 200
         with pytest.raises(ValueError):
-            ShaderTracer.resample_channel_bilinear_numpy(rect, 0, 2)
+            resample_channel_bilinear_numpy(rect, 0, 2)
 
         # OOB channel_index safely falls back
         fb = np.full((2, 2), 99, dtype=np.uint8)
-        assert np.all(ShaderTracer._extract_from_image(_make_image("Ok"), (2, 2), 7, fb) == 99)
+        assert np.all(_extract_from_image(_make_image("Ok"), (2, 2), 7, fb) == 99)
 
 
 def test_srgb_oetf_conversion_flag():
@@ -570,10 +575,10 @@ def test_srgb_oetf_conversion_flag():
     img_mock.pixels.foreach_get = lambda buf: np.copyto(buf, raw)
     fallback = np.zeros((2, 2), dtype=np.uint8)
 
-    linear_out = ShaderTracer._extract_from_image(img_mock, (2, 2), 0, fallback, bit_depth=8, apply_srgb_oetf=False)
+    linear_out = _extract_from_image(img_mock, (2, 2), 0, fallback, bit_depth=8, apply_srgb_oetf=False)
     assert abs(int(linear_out[0, 0]) - int(round(0.18 * 255))) <= 1
 
-    srgb_out = ShaderTracer._extract_from_image(img_mock, (2, 2), 0, fallback, bit_depth=8, apply_srgb_oetf=True)
+    srgb_out = _extract_from_image(img_mock, (2, 2), 0, fallback, bit_depth=8, apply_srgb_oetf=True)
     assert int(srgb_out[0, 0]) > int(linear_out[0, 0]) + 50
 
 
@@ -588,7 +593,7 @@ def test_shader_tracer_srgb_scalar_linearization_inversion():
     img_mock.pixels.foreach_get = lambda buf: np.copyto(buf, raw)
     fallback = np.zeros((2, 2), dtype=np.uint8)
 
-    scalar_out = ShaderTracer._extract_from_image(img_mock, (2, 2), 0, fallback, bit_depth=8, apply_srgb_oetf=False)
+    scalar_out = _extract_from_image(img_mock, (2, 2), 0, fallback, bit_depth=8, apply_srgb_oetf=False)
     assert int(scalar_out[0, 0]) >= 110
 
 
@@ -598,15 +603,15 @@ def test_pure_numpy_bilinear_resampler_accuracy():
         [[0, 32, 64, 96], [32, 64, 96, 128], [64, 96, 128, 160], [96, 128, 160, 192]],
         dtype=np.uint8,
     )
-    down = ShaderTracer.resample_channel_bilinear_numpy(src, 2, 2, bit_depth=8)
+    down = resample_channel_bilinear_numpy(src, 2, 2, bit_depth=8)
     assert down.shape == (2, 2) and down[0, 0] == 32
 
-    up = ShaderTracer.resample_channel_bilinear_numpy(src, 8, 8, bit_depth=8)
+    up = resample_channel_bilinear_numpy(src, 8, 8, bit_depth=8)
     assert up.shape == (8, 8) and up.dtype == np.uint8
     assert up[0, 0] <= up[0, 7] and up[0, 0] <= up[7, 0]
 
     src_16 = src.astype(np.uint16) * 257
-    res_16 = ShaderTracer.resample_channel_bilinear_numpy(src_16, 2, 2, bit_depth=16)
+    res_16 = resample_channel_bilinear_numpy(src_16, 2, 2, bit_depth=16)
     assert res_16.dtype == np.uint16 and abs(int(res_16[0, 0]) - 32 * 257) <= 1
 
 
@@ -622,6 +627,6 @@ def test_shader_tracer_pillow_absent_fallback_parity():
     img_mock.pixels.foreach_get = lambda buf: np.copyto(buf, raw)
     fallback = np.zeros((2, 2), dtype=np.uint8)
 
-    out_numpy = ShaderTracer._extract_from_image(img_mock, (2, 2), 0, fallback, bit_depth=8, apply_srgb_oetf=False)
+    out_numpy = _extract_from_image(img_mock, (2, 2), 0, fallback, bit_depth=8, apply_srgb_oetf=False)
     assert out_numpy.shape == (2, 2) and out_numpy.dtype == np.uint8
     assert out_numpy[0, 0] < out_numpy[1, 1]

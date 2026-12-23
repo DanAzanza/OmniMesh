@@ -20,7 +20,7 @@ from core.config_presets import (
     list_config_presets,
 )
 from core.gltf_assembly import classify_imported_mesh_node
-from core.msfs.cst_parser import MSFSCSTParser
+from core.msfs.cst_parser import parse_file, serialize_and_save
 
 
 # =============================================================================
@@ -43,7 +43,7 @@ station_load.2 = 80, -4.0, 0.0, -0.2, "Baggage, Aft", 6
 
     out_path = ""
     try:
-        config = MSFSCSTParser.parse_file(temp_path)
+        config = parse_file(temp_path)
 
         assert len(config.station_loads) == 3
 
@@ -69,10 +69,10 @@ station_load.2 = 80, -4.0, 0.0, -0.2, "Baggage, Aft", 6
         with tempfile.NamedTemporaryFile(mode="w", suffix=".cfg", delete=False) as out_f:
             out_path = out_f.name
 
-        MSFSCSTParser.serialize_and_save(config, updated_points, target_path=out_path)
+        serialize_and_save(config, updated_points, target_path=out_path)
 
         # Read back and verify
-        reloaded = MSFSCSTParser.parse_file(out_path)
+        reloaded = parse_file(out_path)
         assert reloaded.empty_weight_cg_ft == (-1.6, 0.0, 0.1)
 
         reloaded_load1 = reloaded.station_loads[1]
@@ -111,7 +111,7 @@ exit.1 = 0.2, 10.5, 3.2, 0.0, 1 ; Cargo hatch
 
     out_path = ""
     try:
-        config = MSFSCSTParser.parse_file(temp_path)
+        config = parse_file(temp_path)
         assert len(config.exits) == 2
 
         exit0 = config.exits[0]
@@ -133,9 +133,9 @@ exit.1 = 0.2, 10.5, 3.2, 0.0, 1 ; Cargo hatch
         with tempfile.NamedTemporaryFile(mode="w", suffix=".cfg", delete=False) as out_f:
             out_path = out_f.name
 
-        MSFSCSTParser.serialize_and_save(config, updated_points, target_path=out_path)
+        serialize_and_save(config, updated_points, target_path=out_path)
 
-        reloaded = MSFSCSTParser.parse_file(out_path)
+        reloaded = parse_file(out_path)
         assert len(reloaded.exits) == 2
         assert reloaded.exits[0].coords_msfs_rel_ft == (-5.5, -4.6, 1.3)
         assert reloaded.exits[0].open_rate == 0.4
@@ -286,12 +286,12 @@ def test_real_msfs_sdk_samples_pipeline():
     if not sdk_root.exists():
         pytest.skip("MSFS 2024 SDK Samples directory not found on host machine.")
 
-    from core.msfs.project_scanner import MSFSProjectScanner
-    from core.msfs.xml_merger import ModelXMLMerger
+    from core.msfs.project_scanner import scan
+    from core.msfs.xml_merger import merge_lods_file
 
     # 1. Test SimpleAircraft
     simple_ac_dir = sdk_root / "SimpleAircraft"
-    manifest_simple = MSFSProjectScanner.scan(simple_ac_dir)
+    manifest_simple = scan(simple_ac_dir)
     assert manifest_simple.has_geometry
     assert "normal" in manifest_simple.models
     assert len(manifest_simple.models["normal"].lods) == 5
@@ -299,7 +299,7 @@ def test_real_msfs_sdk_samples_pipeline():
     assert manifest_simple.flight_model_cfg_path is not None
 
     # Verify SimpleAircraft flight_model.cfg roundtrip
-    cfg_simple = MSFSCSTParser.parse_file(str(manifest_simple.flight_model_cfg_path))
+    cfg_simple = parse_file(str(manifest_simple.flight_model_cfg_path))
     assert len(cfg_simple.station_loads) == 7
     assert cfg_simple.station_loads[0].station_name == "Pilot"
     assert cfg_simple.reference_datum_ft == (3.6, 0.0, 0.0)
@@ -319,7 +319,7 @@ def test_real_msfs_sdk_samples_pipeline():
             {"min_size": 25.0, "filename": "SimpleAircraft_LOD01.gltf"},
             {"min_size": 1.0, "filename": "SimpleAircraft_LOD02.gltf"},
         ]
-        assert ModelXMLMerger.merge_lods_file(tmp_xml_path, new_lods)
+        assert merge_lods_file(tmp_xml_path, new_lods)
         xml_content = Path(tmp_xml_path).read_text(encoding="utf-8")
         assert 'minSize="60' in xml_content
         assert "c_wheel" in xml_content  # Animation block preserved
@@ -329,7 +329,7 @@ def test_real_msfs_sdk_samples_pipeline():
 
     # 2. Test WasmAircraft (Multi-Model: Exterior & Interior)
     wasm_ac_dir = sdk_root / "WasmAircraft"
-    manifest_wasm = MSFSProjectScanner.scan(wasm_ac_dir)
+    manifest_wasm = scan(wasm_ac_dir)
     assert manifest_wasm.has_geometry
     assert "normal" in manifest_wasm.models
     assert "interior" in manifest_wasm.models
@@ -340,7 +340,7 @@ def test_real_msfs_sdk_samples_pipeline():
 
     # 3. Test DA62 and Cabri_G2 auto-discovery
     da62_dir = sdk_root / "DA62"
-    manifest_da62 = MSFSProjectScanner.scan(da62_dir)
+    manifest_da62 = scan(da62_dir)
     assert manifest_da62.model_cfg_path is not None
     assert manifest_da62.flight_model_cfg_path is not None
     assert "interior" in manifest_da62.models

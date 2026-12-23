@@ -47,10 +47,6 @@ class ImportPipelineError(OmniMeshError):
     """Raised when engine project import, glTF ingestion, or image buffer loading fails."""
 
 
-class DependencyInjectionError(OmniMeshError, ValueError):
-    """Raised when a required database dependency (e.g. blend_data) is missing or invalid."""
-
-
 __all__ = [
     "OmniMeshError",
     "DecimationError",
@@ -62,5 +58,4 @@ __all__ = [
     "AnimationError",
     "MaterialError",
     "ImportPipelineError",
-    "DependencyInjectionError",
 ]

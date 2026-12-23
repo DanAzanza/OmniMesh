@@ -12,20 +12,18 @@ from typing import TYPE_CHECKING, Literal, Protocol, cast
 import numpy as np
 
 from .compat import get_scene_cycles, set_colorspace_name, set_image_generated_color
-from .exceptions import DependencyInjectionError, ImpostorBakeError
+from .exceptions import ImpostorBakeError
 from .impostor_rig import _restore_impostor_bake_state
 
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     import bpy
-    from bpy.types import BlendData
 else:
     try:
         import bpy
     except ImportError:
         bpy = None
-    BlendData = object
 
 
 class _PixelsForeachSetProto(Protocol):
@@ -123,13 +121,14 @@ class _BakeRenderSnapshot:
 
 def _resolve_scene_and_images(
     ctx: bpy.types.Context | None,
-    blend_data: BlendData,
 ) -> tuple[bpy.types.Scene | None, bpy.types.BlendDataImages | None]:
-    bdata_scenes = blend_data.scenes
+    if bpy is None:
+        return (ctx.scene if ctx else None), None
+    bdata_scenes = bpy.data.scenes
     scene = (ctx.scene if ctx else None) or (
         bdata_scenes[0] if bdata_scenes is not None and len(bdata_scenes) > 0 else None
     )
-    bdata_imgs = blend_data.images
+    bdata_imgs = bpy.data.images
     return scene, bdata_imgs
 
 
@@ -166,16 +165,12 @@ def _prepare_bake_images(
 def _prepare_target_impostor_bake_node(
     target_impostor: bpy.types.Object,
     base_name: str,
-    *,
-    blend_data: BlendData,
 ) -> tuple[bpy.types.Nodes, bpy.types.ShaderNodeTexImage, bpy.types.Node | None, list[tuple[bpy.types.Node, bool]]]:
     """Creates an active ShaderNodeTexImage slot on the impostor material and mutes unbound image nodes."""
-    if blend_data is None:
-        raise DependencyInjectionError("blend_data must not be None.")
 
     imp_data = cast("bpy.types.Mesh | None", target_impostor.data)
     mat = imp_data.materials[0] if (imp_data and imp_data.materials) else None
-    bdata_mats = blend_data.materials
+    bdata_mats = bpy.data.materials if bpy is not None else None
     if not mat and bdata_mats is not None:
         mat = bdata_mats.new(name=f"M_{base_name}_Impostor")
         if imp_data and imp_data.materials is not None:
@@ -360,18 +355,15 @@ def bake_selected_to_active_impostor(
     configure_cycles_fn: Callable[..., tuple[str, list[str]]],
     set_render_engine_fn: Callable[[bpy.types.Scene, str], None],
     context: bpy.types.Context | None,
-    blend_data: BlendData,
     bpy_mod: object | None = None,
 ) -> dict[str, str]:
     """Bakes BaseColor, Tangent Normal, and ORM maps via Cycles Selected-to-Active."""
-    if blend_data is None:
-        raise DependencyInjectionError("blend_data must not be None.")
     active_bpy = bpy_mod if bpy_mod is not None else bpy
     if active_bpy is None:
         return {}
     bpy_rt = cast(_BpyRuntimeProto, active_bpy)
 
-    scene, bdata_imgs = _resolve_scene_and_images(context, blend_data)
+    scene, bdata_imgs = _resolve_scene_and_images(context)
     if not scene or bdata_imgs is None:
         return {}
 
@@ -389,7 +381,7 @@ def bake_selected_to_active_impostor(
         orig_vis = _activate_bake_selection(scene, vl, mesh_objs, target_impostor)
         images = _prepare_bake_images(bdata_imgs, base_name, atlas_resolution, temp_images)
         nodes, bake_slot, orig_active_node, muted_unbound_nodes = _prepare_target_impostor_bake_node(
-            target_impostor, base_name, blend_data=blend_data
+            target_impostor, base_name
         )
         results = _execute_selected_to_active_passes(
             context, bpy_rt, scene.render.bake, mesh_objs, target_impostor, bake_slot, base_name, output_dir, images

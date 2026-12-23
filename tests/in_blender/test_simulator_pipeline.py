@@ -54,7 +54,7 @@ class TestSimulatorPipeline(unittest.TestCase):
             cast(Any, bpy.ops).omnimesh.generate_all()
 
             # Index scene assets
-            tracked_count = LODSimulatorEngine.index_scene_assets(scene, blend_data=bpy.context.blend_data)
+            tracked_count = LODSimulatorEngine.index_scene_assets(scene)
             self.assertEqual(tracked_count, 1, "Must index exactly 1 asset hierarchy.")
 
             tracked = LODSimulatorEngine.get_tracked_assets()
@@ -148,7 +148,7 @@ class TestSimulatorPipeline(unittest.TestCase):
             o1 = _make_box("SM_SplitRoot_LOD1", c1)
             c1.hide_viewport = True
 
-            count = LODSimulatorEngine.index_scene_assets(scene, blend_data=bpy.data)
+            count = LODSimulatorEngine.index_scene_assets(scene)
             self.assertEqual(count, 1)
             self.assertIn("SM_SplitRoot", LODSimulatorEngine.get_tracked_assets())
 

@@ -25,15 +25,17 @@ else:
 
 try:
     from core.gltf_assembly import (
-        GLTFAssemblyEngine,
         classify_imported_mesh_node,
         count_mesh_triangles,
+        deduplicate_materials,
+        retarget_armatures_to_master,
     )
 except (ImportError, ValueError):
     from ...core.gltf_assembly import (
-        GLTFAssemblyEngine,
         classify_imported_mesh_node,
         count_mesh_triangles,
+        deduplicate_materials,
+        retarget_armatures_to_master,
     )
 
 
@@ -71,8 +73,7 @@ class TestGLTFAssemblyPipeline(unittest.TestCase):
             test_col.objects.link(obj_a)
             test_col.objects.link(obj_b)
 
-            engine = GLTFAssemblyEngine()
-            dedup_count = engine.deduplicate_materials([obj_a, obj_b], blend_data=bpy.data)
+            dedup_count = deduplicate_materials([obj_a, obj_b])
             self.assertGreaterEqual(dedup_count, 1)
 
             # Both objects should now reference the unified base material
@@ -89,11 +90,9 @@ class TestGLTFAssemblyPipeline(unittest.TestCase):
             self.assertIsNotNone(mesh_obj_1)
             mesh_obj_2, dup_arm = create_skinned_mesh("DupChar")
 
-            engine = GLTFAssemblyEngine()
-            retargeted = engine.retarget_armatures_to_master(
+            retargeted = retarget_armatures_to_master(
                 master_armature=master_arm,
                 lod_objects=[mesh_obj_2, dup_arm],
-                blend_data=bpy.data,
             )
             self.assertGreaterEqual(retargeted, 1)
 

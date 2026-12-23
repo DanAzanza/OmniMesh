@@ -8,25 +8,22 @@ import math
 from typing import TYPE_CHECKING, cast
 
 from .compat import Vector, get_lod_tool, invert_matrix_or_none
-from .exceptions import CollectionHierarchyError, DependencyInjectionError
-from .hierarchy import CollectionCloneDAG, safe_remove_collection_objects
+from .exceptions import CollectionHierarchyError
+from .hierarchy import safe_remove_collection_objects, wrap_loose_objects_into_root_collection
 from .lod_protocols import LODSettingsProtocol, LODTierProtocol
 from .metrics import compute_bounding_sphere, compute_vertical_fov
-from .pivot import PivotPreservationEngine
+from .pivot import identify_pivots_and_sockets
 from .units import bu_to_meters, get_scene_unit_scale
 
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     import bpy
-    from bpy.types import BlendData
 else:
     try:
         import bpy
-        from bpy.types import BlendData
     except ImportError:
         bpy = None
-        BlendData = object
 
 
 def _find_existing_source_collection(
@@ -52,22 +49,15 @@ def resolve_source_collection_and_pivot(
     mesh_objs: list[bpy.types.Object],
     armature_obj: bpy.types.Object | None,
     base_name: str,
-    *,
-    blend_data: BlendData,
 ) -> tuple[bpy.types.Collection, bpy.types.Object | None]:
     """Resolves the asset's LOD0 source collection and pivot empty, auto-wrapping loose meshes."""
-    if blend_data is None:
-        raise DependencyInjectionError(
-            "blend_data must be provided explicitly to resolve_source_collection_and_pivot. "
-            "Pass context.blend_data or an explicit BlendData instance."
-        )
     src_coll = _find_existing_source_collection(context, mesh_objs, base_name)
     if src_coll is None:
         wrap_objs = list(mesh_objs)
         if armature_obj is not None and armature_obj not in wrap_objs:
             wrap_objs.append(armature_obj)
-        wrapped_coll, wrapped_pivot = CollectionCloneDAG.wrap_loose_objects_into_root_collection(
-            wrap_objs, base_name, scene=context.scene, context=context, blend_data=blend_data
+        wrapped_coll, wrapped_pivot = wrap_loose_objects_into_root_collection(
+            wrap_objs, base_name, scene=context.scene, context=context
         )
         if wrapped_coll is None:
             raise CollectionHierarchyError(
@@ -76,7 +66,7 @@ def resolve_source_collection_and_pivot(
             )
         return wrapped_coll, wrapped_pivot
 
-    root_pivot, _, _, _ = PivotPreservationEngine.identify_pivots_and_sockets(src_coll)
+    root_pivot, _, _, _ = identify_pivots_and_sockets(src_coll)
     return src_coll, root_pivot
 
 
@@ -130,13 +120,12 @@ def _find_stale_lod_collections(
 
 
 def _collect_parent_collections(
-    blend_data: BlendData,
     excluded: set[bpy.types.Collection],
 ) -> list[bpy.types.Collection]:
     """Collects all non-excluded collections and scene master collections that may hold child links."""
-    bdata_colls = list(blend_data.collections) if blend_data.collections is not None else []
+    bdata_colls = list(bpy.data.collections) if bpy.data.collections is not None else []
     parent_colls = [c for c in bdata_colls if c not in excluded]
-    bdata_scenes = list(blend_data.scenes) if blend_data.scenes is not None else []
+    bdata_scenes = list(bpy.data.scenes) if bpy.data.scenes is not None else []
     for scene in bdata_scenes:
         if scene.collection is not None:
             parent_colls.append(scene.collection)
@@ -148,15 +137,9 @@ def cleanup_stale_lod_collections(
     keep_tier_count: int,
     *,
     skip_tier_idx: int | None = None,
-    blend_data: BlendData,
 ) -> int:
     """Removes obsolete {base_name}_LOD{k} collections where k >= keep_tier_count (e.g. after reducing tier count)."""
-    if blend_data is None:
-        raise DependencyInjectionError(
-            "blend_data must be provided explicitly to cleanup_stale_lod_collections. "
-            "Pass context.blend_data or an explicit BlendData instance."
-        )
-    bdata_colls = blend_data.collections
+    bdata_colls = bpy.data.collections
     if not base_name or keep_tier_count < 1 or bdata_colls is None:
         return 0
 
@@ -164,10 +147,10 @@ def cleanup_stale_lod_collections(
     if not stale_targets:
         return 0
 
-    parent_colls = _collect_parent_collections(blend_data, set(stale_targets))
+    parent_colls = _collect_parent_collections(set(stale_targets))
     removed_count = 0
     for stale_coll in stale_targets:
-        safe_remove_collection_objects(stale_coll, blend_data=blend_data)
+        safe_remove_collection_objects(stale_coll)
         for parent_coll in parent_colls:
             if parent_coll.children is not None and stale_coll.name in parent_coll.children:
                 parent_coll.children.unlink(stale_coll)
@@ -216,16 +199,11 @@ def mark_lod_metadata(obj: bpy.types.Object, root_obj: bpy.types.Object | None, 
 def remove_existing_tier_object(
     obj_name: str,
     protected_objs: tuple[bpy.types.Object, ...],
-    *,
-    blend_data: BlendData,
 ) -> None:
     """Removes a pre-existing object with the target tier name and frees orphaned mesh data."""
-    if blend_data is None:
-        raise DependencyInjectionError(
-            "blend_data must be provided explicitly to remove_existing_tier_object. "
-            "Pass context.blend_data or an explicit BlendData instance."
-        )
-    bdata_objs = blend_data.objects
+    if bpy is None:
+        return
+    bdata_objs = bpy.data.objects
     existing = bdata_objs.get(obj_name) if bdata_objs is not None else None
     if existing is None or existing in protected_objs or bdata_objs is None:
         return
@@ -234,7 +212,7 @@ def remove_existing_tier_object(
     old_mesh_name = str(old_mesh.name) if old_mesh is not None else obj_name
     try:
         bdata_objs.remove(existing, do_unlink=True)
-        bdata_meshes = blend_data.meshes
+        bdata_meshes = bpy.data.meshes
         if is_mesh and old_mesh is not None and old_mesh.users == 0 and bdata_meshes is not None:
             bdata_meshes.remove(old_mesh)
     except (RuntimeError, ReferenceError, AttributeError) as exc:

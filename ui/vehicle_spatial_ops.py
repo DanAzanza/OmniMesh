@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, Optional, cast
 
 try:
     from ..core.exceptions import OmniMeshError
-    from ..core.msfs.cst_parser import MSFSCSTParser
+    from ..core.msfs.cst_parser import parse_file, serialize_and_save
     from ..core.msfs.models import SpatialPoint
     from ..core.msfs.transforms import blender_to_msfs, msfs_to_blender
     from ..core.units import get_scene_unit_scale, vec_meters_to_bu
@@ -25,7 +25,7 @@ try:
         register_classes,
         unregister_classes,
     )
-    from .utils import resolve_blend_data, safe_report
+    from .utils import safe_report
     from .vehicle_helpers import (
         DATUM_POINT_ID,
         acquire_updated_depsgraph,
@@ -37,7 +37,7 @@ try:
     )
 except (ImportError, ValueError):
     from core.exceptions import OmniMeshError
-    from core.msfs.cst_parser import MSFSCSTParser
+    from core.msfs.cst_parser import parse_file, serialize_and_save
     from core.msfs.models import SpatialPoint
     from core.msfs.transforms import blender_to_msfs, msfs_to_blender
     from core.units import get_scene_unit_scale, vec_meters_to_bu
@@ -48,7 +48,7 @@ except (ImportError, ValueError):
         register_classes,
         unregister_classes,
     )
-    from ui.utils import resolve_blend_data, safe_report
+    from ui.utils import safe_report
     from ui.vehicle_helpers import (
         DATUM_POINT_ID,
         acquire_updated_depsgraph,
@@ -182,12 +182,12 @@ class OMNIMESH_OT_import_msfs_spatial(Operator):
         if not target_file or not os.path.isfile(target_file):
             safe_report(self, {"ERROR"}, "Please select a valid flight_model.cfg file.")
             return {"CANCELLED"}
-        bdata = resolve_blend_data(context)
+        bdata = bpy.data if bpy is not None else None
         if bdata is None:
             safe_report(self, {"ERROR"}, "BlendData is not available for spatial import.")
             return {"CANCELLED"}
         try:
-            config = MSFSCSTParser.parse_file(target_file)
+            config = parse_file(target_file)
         except (OmniMeshError, OSError, ValueError, RuntimeError) as exc:
             logger.error("Failed to parse MSFS config file %s: %s", target_file, exc)
             safe_report(self, {"ERROR"}, f"Failed to parse config: {exc}")
@@ -209,7 +209,6 @@ class OMNIMESH_OT_import_msfs_spatial(Operator):
             display_size=0.5 / unit_scale,
             point=datum_pt,
             parent=None,
-            bdata=bdata,
         )
         vl = getattr(context, "view_layer", None)
         if vl is not None and hasattr(vl, "update"):
@@ -228,7 +227,6 @@ class OMNIMESH_OT_import_msfs_spatial(Operator):
                 display_size=display_size / unit_scale,
                 point=point,
                 parent=datum_empty,
-                bdata=bdata,
             )
             count += 1
         if props is not None:
@@ -249,10 +247,9 @@ class OMNIMESH_OT_import_msfs_spatial(Operator):
         display_size: float,
         point: Optional[SpatialPoint],
         parent: Optional[Object],
-        bdata: Any = None,
     ) -> Object:
         """Idempotently finds an existing empty by msfs_id or spawns a new one."""
-        eff_bdata = bdata if bdata is not None else bpy.data
+        eff_bdata = bpy.data if bpy is not None else None
         existing = next(
             (
                 obj
@@ -266,6 +263,8 @@ class OMNIMESH_OT_import_msfs_spatial(Operator):
             empty = existing
             empty.name = name
         else:
+            if eff_bdata is None:
+                raise RuntimeError("Blender data context is unavailable.")
             empty = eff_bdata.objects.new(name, None)
             col.objects.link(empty)
         if parent is not None and empty != parent and empty.parent != parent:
@@ -308,7 +307,7 @@ class OMNIMESH_OT_export_msfs_spatial(Operator):
             safe_report(self, {"ERROR"}, "No valid flight_model.cfg selected to synchronize.")
             return {"CANCELLED"}
         try:
-            config = MSFSCSTParser.parse_file(cfg_path)
+            config = parse_file(cfg_path)
         except (OmniMeshError, OSError, ValueError, RuntimeError) as exc:
             safe_report(self, {"ERROR"}, f"Failed reading source config: {exc}")
             return {"CANCELLED"}
@@ -321,8 +320,7 @@ class OMNIMESH_OT_export_msfs_spatial(Operator):
 
         depsgraph = acquire_updated_depsgraph(context)
         unit_scale = _safe_unit_scale(context.scene)
-        bdata = resolve_blend_data(context)
-        datum_empty = find_scene_datum(context, bdata, preferred_col=col)
+        datum_empty = find_scene_datum(context, preferred_col=col)
         active_datum = config.reference_datum_ft
         updated_coords: dict[str, tuple[float, float, float]] = {}
         if datum_empty is not None:
@@ -339,7 +337,7 @@ class OMNIMESH_OT_export_msfs_spatial(Operator):
             safe_report(self, {"WARNING"}, "No spatial empties found to synchronize.")
             return {"CANCELLED"}
         try:
-            backup_path = MSFSCSTParser.serialize_and_save(config, updated_coords, target_path=cfg_path)
+            backup_path = serialize_and_save(config, updated_coords, target_path=cfg_path)
         except (OmniMeshError, OSError, ValueError, RuntimeError) as exc:
             logger.error("Failed writing spatial config back to %s: %s", cfg_path, exc)
             safe_report(self, {"ERROR"}, f"Failed saving config: {exc}")
@@ -469,20 +467,18 @@ class OMNIMESH_OT_mirror_vehicle_marker(Operator):
             safe_report(self, {"INFO"}, f"Updated mirrored counterpart {counterpart.name}")
             return {"FINISHED"}
 
-        bdata = resolve_blend_data(context)
+        bdata = bpy.data if bpy is not None else None
         if bdata is None:
             safe_report(self, {"ERROR"}, "BlendData is not available for mirroring marker.")
             return {"CANCELLED"}
-        new_obj = self._spawn_mirrored_marker(bdata, context, col, empty, mir_pos)
+        new_obj = self._spawn_mirrored_marker(context, col, empty, mir_pos)
         safe_report(self, {"INFO"}, f"Created mirrored marker {new_obj.name}")
         return {"FINISHED"}
 
-    def _spawn_mirrored_marker(
-        self, bdata: Any, context: Any, col: Any, empty: Any, mir_pos: tuple[float, float, float]
-    ) -> Any:
+    def _spawn_mirrored_marker(self, context: Any, col: Any, empty: Any, mir_pos: tuple[float, float, float]) -> Any:
         mir_name = self._compute_mirrored_name(empty.name)
         new_data = empty.data.copy() if (empty.data is not None and hasattr(empty.data, "copy")) else None
-        new_obj = bdata.objects.new(mir_name, new_data)
+        new_obj = bpy.data.objects.new(mir_name, new_data)
         target_col = col if col is not None else context.scene.collection
         target_col.objects.link(new_obj)
         if empty.parent is not None:

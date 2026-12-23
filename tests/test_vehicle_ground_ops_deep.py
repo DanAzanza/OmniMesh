@@ -232,7 +232,6 @@ def _make_ctx(fake_bpy: Any, *, unit_scale: float = 1.0, cfg_path: str = "") -> 
     )
     return SimpleNamespace(
         scene=scene,
-        blend_data=fake_bpy.data,
         selected_objects=[],
         active_object=None,
         active_pose_bone=None,
@@ -265,7 +264,8 @@ def test_vehicle_helpers_contracts(tmp_path: Path) -> None:
     datum["msfs_id"] = vehicle_helpers.DATUM_POINT_ID
     pref_col = _FakeCollection("Spatial")
     pref_col.objects.link(datum)
-    assert vehicle_helpers.find_scene_datum(ctx, fake_bpy.data, preferred_col=pref_col) is datum
+    with patch.object(vehicle_helpers, "bpy", fake_bpy):
+        assert vehicle_helpers.find_scene_datum(ctx, preferred_col=pref_col) is datum
 
     child = _FakeObject("Child")
     parent = _FakeObject("Parent")
@@ -356,9 +356,9 @@ def test_ground_ops_scrape_and_align_meter_and_cm_scenes(tmp_path: Path) -> None
             patch.object(vehicle_ground_ops, "find_spatial_collection", return_value=col),
             patch.object(vehicle_ground_ops, "collect_airframe_vertices", return_value=verts_bu),
             patch.object(vehicle_ground_ops, "extract_world_vertices_numpy", return_value=verts_bu),
-            patch.object(vehicle_ground_ops.MSFSCSTParser, "parse_file", return_value=object()),
+            patch.object(vehicle_ground_ops, "parse_file", return_value=object()),
             patch.object(
-                vehicle_ground_ops.MSFSCSTParser,
+                vehicle_ground_ops,
                 "update_scalar_param",
                 side_effect=lambda _out=saved_heights, **kw: _out.append(kw["value_str"]) or str(cfg_file) + ".bak",
             ),
@@ -406,7 +406,7 @@ def test_ground_ops_negative_and_error_boundaries(tmp_path: Path) -> None:
         # CFG write failure emits WARNING rather than crashing
         cfg_file = tmp_path / "flight_model.cfg"
         cfg_file.write_text("[CONTACT_POINTS]\n", encoding="utf-8")
-        with patch.object(vehicle_ground_ops.MSFSCSTParser, "parse_file", side_effect=OSError("locked")):
+        with patch.object(vehicle_ground_ops, "parse_file", side_effect=OSError("locked")):
             vehicle_ground_ops._persist_static_cg_height(gear_op, str(cfg_file), 5.0, ctx.scene.lod_tool)
         assert gear_rep[-1][0] == {"WARNING"}
 
@@ -461,7 +461,7 @@ def test_wave6d_spatial_lighting_camera_attachment_hardening(tmp_path: Path) -> 
     )
     src["msfs_em_mesh"] = "Bad#Mesh\nName"
     src["msfs_effect_file"] = "fx_nav"
-    with patch.object(vehicle_lighting_ops.MSFSCSTParser, "insert_record_into_section") as ins_mock:
+    with patch.object(vehicle_lighting_ops, "insert_record_into_section") as ins_mock:
         new_id = vehicle_lighting_ops._insert_mirrored_light_record(lit_cfg, src, (1.0, 2.0, 3.0), (0.0, 0.0, 0.0))
     assert new_id == "LIGHTS:lightdef.1"
     inserted_rec = ins_mock.call_args.args[2]
@@ -486,7 +486,8 @@ def test_wave6d_spatial_lighting_camera_attachment_hardening(tmp_path: Path) -> 
         initial_xyz_m=(0.0, 0.0, 0.0),
         initial_pbh_deg=(0.0, 0.0, 0.0),
     )
-    assert vehicle_camera_ops._upsert_vehicle_camera(fake_bpy.data, cam_col, cam_def, None, None, 0.01) is True
+    with patch.object(vehicle_camera_ops, "bpy", fake_bpy):
+        assert vehicle_camera_ops._upsert_vehicle_camera(cam_col, cam_def, None, None, 0.01) is True
     created_cam = fake_bpy.data.objects.get("Cam_1_B")
     assert created_cam is not None and created_cam.data.clip_end == 100000.0
 

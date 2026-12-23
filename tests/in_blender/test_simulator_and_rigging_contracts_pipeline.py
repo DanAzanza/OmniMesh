@@ -112,7 +112,7 @@ class TestSimulatorAndRiggingContractsPipeline(unittest.TestCase):
             vg_src.add([0], 0.4, "REPLACE")
             vg_tgt.add([0], 0.5, "REPLACE")
 
-            rigging.KinematicBonePruner._transfer_weights(mesh_obj, "Bone_Tip", "Bone_Parent")
+            rigging._transfer_weights(mesh_obj, "Bone_Tip", "Bone_Parent")
             self.assertAlmostEqual(vg_tgt.weight(0), 0.9, places=4)
             with self.assertRaises(RuntimeError):
                 vg_src.weight(0)
@@ -148,7 +148,7 @@ class TestSimulatorAndRiggingContractsPipeline(unittest.TestCase):
                 self.assertFalse(child_lc.hide_viewport)
                 self.assertFalse(c0.hide_viewport)
 
-                count = simulator.LODSimulatorEngine.index_scene_assets(scene, blend_data=bpy.data)
+                count = simulator.LODSimulatorEngine.index_scene_assets(scene)
                 self.assertGreaterEqual(count, 1)
                 rec = simulator.LODSimulatorEngine.get_tracked_assets()["QA_SimHero"]
                 rec.tier_screen_pcts = [100.0, 30.0]
@@ -175,9 +175,9 @@ class TestSimulatorAndRiggingContractsPipeline(unittest.TestCase):
                 self.assertTrue(math.isfinite(float(ups_ortho[0]["distance_m"])))
 
                 # Distance scrub & reset
-                scrub = simulator.LODSimulatorEngine.evaluate_distance_scrub(bpy.context, 25.0, blend_data=bpy.data)
+                scrub = simulator.LODSimulatorEngine.evaluate_distance_scrub(bpy.context, 25.0)
                 self.assertEqual(scrub["root_name"], "QA_SimHero")
-                simulator.LODSimulatorEngine.reset_distance_scrub(bpy.context, blend_data=bpy.data)
+                simulator.LODSimulatorEngine.reset_distance_scrub(bpy.context)
                 self.assertEqual(simulator.LODSimulatorEngine._visibility_snapshot, {})
 
                 simulator.LODSimulatorEngine.restore_lod0_only_visibility(bpy.context)

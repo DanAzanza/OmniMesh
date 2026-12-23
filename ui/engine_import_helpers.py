@@ -8,30 +8,41 @@ from __future__ import annotations
 import logging
 import os
 import re
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Literal, Optional
+
+if TYPE_CHECKING:
+    import bpy
+else:
+    try:
+        import bpy
+    except ImportError:
+        bpy = None
 
 try:
-    from ..core.msfs.cst_parser import MSFSCSTParser
+    from ..core.msfs.camera_cst import parse_cameras_file
+    from ..core.msfs.cst_parser import parse_file
     from ..core.msfs.transforms import (
         msfs_pbh_to_blender_rotation,
         msfs_to_blender,
         msfs_zoom_to_blender_focal_length,
     )
     from ..core.units import get_scene_unit_scale, vec_meters_to_bu
-    from .utils import get_or_create_engine_import_collection, resolve_blend_data
+    from .utils import get_or_create_engine_import_collection
 except (ImportError, ValueError):
-    from core.msfs.cst_parser import MSFSCSTParser
+    from core.msfs.camera_cst import parse_cameras_file
+    from core.msfs.cst_parser import parse_file
     from core.msfs.transforms import (
         msfs_pbh_to_blender_rotation,
         msfs_to_blender,
         msfs_zoom_to_blender_focal_length,
     )
     from core.units import get_scene_unit_scale, vec_meters_to_bu
-    from ui.utils import get_or_create_engine_import_collection, resolve_blend_data
+    from ui.utils import get_or_create_engine_import_collection
 
 logger = logging.getLogger(__name__)
 
-_CONTACT_CLASS_STYLES: dict[int, tuple[str, float, str]] = {
+_EmptyDrawType = Literal["PLAIN_AXES", "CIRCLE", "SINGLE_ARROW", "CUBE", "SPHERE", "CONE"]
+_CONTACT_CLASS_STYLES: dict[int, tuple[_EmptyDrawType, float, str]] = {
     1: ("CIRCLE", 0.35, "Point"),
     2: ("PLAIN_AXES", 0.2, "Scrape"),
     3: ("SINGLE_ARROW", 0.3, "Skid"),
@@ -46,7 +57,7 @@ def _safe_update_view_layer(context: Any) -> None:
         vl.update()
 
 
-def _resolve_spatial_marker_style(point: Any) -> tuple[str, float, str]:
+def _resolve_spatial_marker_style(point: Any) -> tuple[_EmptyDrawType, float, str]:
     suffix = point.key.split(".")[-1]
     if point.point_type == "CONTACT_POINT":
         style = _CONTACT_CLASS_STYLES.get(point.point_class)
@@ -65,14 +76,14 @@ def _resolve_spatial_marker_style(point: Any) -> tuple[str, float, str]:
     return "PLAIN_AXES", 0.25, f"Point_{point.key.replace('.', '_')}"
 
 
-def _ensure_datum_empty(bdata: Any, spatial_col: Any, asset_name: str, datum_coords: tuple[float, float, float]) -> Any:
+def _ensure_datum_empty(spatial_col: Any, asset_name: str, datum_coords: tuple[float, float, float]) -> Any:
     datum_empty = next(
         (o for o in spatial_col.objects if o.get("msfs_id") == "WEIGHT_AND_BALANCE:reference_datum_position"),
         None,
     )
     if datum_empty is None:
-        d_name = "Datum" if "Datum" not in bdata.objects else f"{asset_name}_Datum"
-        datum_empty = bdata.objects.new(d_name, None)
+        d_name = "Datum" if "Datum" not in bpy.data.objects else f"{asset_name}_Datum"
+        datum_empty = bpy.data.objects.new(d_name, None)
         spatial_col.objects.link(datum_empty)
     datum_empty.location = datum_coords
     datum_empty.empty_display_type = "PLAIN_AXES"
@@ -90,7 +101,7 @@ def import_spatial_points(
     """Parses flight_model.cfg and creates datum and spatial locator empties."""
     if not manifest.flight_model_cfg_path or not os.path.isfile(manifest.flight_model_cfg_path):
         return 0, None
-    bdata = resolve_blend_data(context)
+    bdata = bpy.data if bpy is not None else None
     spatial_col = get_or_create_engine_import_collection(context, asset_name, "SPATIAL")
     if bdata is None or not spatial_col:
         return 0, None
@@ -99,10 +110,10 @@ def import_spatial_points(
     datum_empty: Optional[Any] = None
     try:
         unit_scale = get_scene_unit_scale(getattr(context, "scene", None))
-        cfg = MSFSCSTParser.parse_file(manifest.flight_model_cfg_path)
+        cfg = parse_file(manifest.flight_model_cfg_path)
         datum_pt = next((p for p in cfg.points if p.point_type == "DATUM"), None)
         datum_coords = vec_meters_to_bu(datum_pt.coords_blender_m, unit_scale) if datum_pt else (0.0, 0.0, 0.0)
-        datum_empty = _ensure_datum_empty(bdata, spatial_col, asset_name, datum_coords)
+        datum_empty = _ensure_datum_empty(spatial_col, asset_name, datum_coords)
         _safe_update_view_layer(context)
 
         for point in cfg.points:
@@ -136,10 +147,10 @@ def import_spatial_points(
     return spatial_count, datum_empty
 
 
-def _has_interior_asset(manifest: Any, asset_name: str, bdata: Any) -> bool:
+def _has_interior_asset(manifest: Any, asset_name: str) -> bool:
     if manifest.interior_model is not None:
         return True
-    colls = getattr(bdata, "collections", None)
+    colls = getattr(bpy.data, "collections", None)
     if colls is None:
         return False
     return f"{asset_name}_Interior" in colls or colls.get(f"{asset_name}_Interior_LOD0") is not None
@@ -155,12 +166,12 @@ def import_lighting_points(
     """Parses systems.cfg and creates aviation light sources."""
     if not manifest.systems_cfg_path or not os.path.isfile(manifest.systems_cfg_path):
         return 0
-    bdata = resolve_blend_data(context)
+    bdata = bpy.data if bpy is not None else None
     lights_col = get_or_create_engine_import_collection(context, asset_name, "LIGHTS")
     if bdata is None or not lights_col:
         return 0
 
-    has_interior = _has_interior_asset(manifest, asset_name, bdata)
+    has_interior = _has_interior_asset(manifest, asset_name)
     inte_lights_col = (
         get_or_create_engine_import_collection(context, f"{asset_name}_Interior", "LIGHTS") if has_interior else None
     )
@@ -168,7 +179,7 @@ def import_lighting_points(
     try:
         from .vehicle_lighting_ops import OMNIMESH_OT_import_msfs_lights
 
-        cfg_lights = MSFSCSTParser.parse_file(manifest.systems_cfg_path)
+        cfg_lights = parse_file(manifest.systems_cfg_path)
         datum = datum_empty or bdata.objects.get("Datum") or bdata.objects.get("MSFS_Datum")
         for light in cfg_lights.lights:
             target_col = inte_lights_col if (inte_lights_col and light.light_type in (4, 10)) else lights_col
@@ -184,7 +195,7 @@ def import_lighting_points(
 
 
 def _ensure_eyepoint_empty(
-    bdata: Any, target_eye_col: Any, asset_name: str, datum: Any, eye_ft: tuple[float, float, float], unit_scale: float
+    target_eye_col: Any, asset_name: str, datum: Any, eye_ft: tuple[float, float, float], unit_scale: float
 ) -> Optional[Any]:
     if target_eye_col is None:
         return None
@@ -193,8 +204,8 @@ def _ensure_eyepoint_empty(
         None,
     )
     if eye_empty is None:
-        e_name = "Eyepoint" if "Eyepoint" not in bdata.objects else f"{asset_name}_Eyepoint"
-        eye_empty = bdata.objects.new(e_name, None)
+        e_name = "Eyepoint" if "Eyepoint" not in bpy.data.objects else f"{asset_name}_Eyepoint"
+        eye_empty = bpy.data.objects.new(e_name, None)
         target_eye_col.objects.link(eye_empty)
     if datum is not None and eye_empty != datum:
         eye_empty.parent = datum
@@ -207,7 +218,6 @@ def _ensure_eyepoint_empty(
 
 
 def _upsert_camera_object(
-    bdata: Any,
     target_cam_col: Any,
     cam: Any,
     eye_empty: Optional[Any],
@@ -225,8 +235,8 @@ def _upsert_camera_object(
         None,
     )
     if cam_obj is None:
-        camera_data = bdata.cameras.new(name=cam_name)
-        cam_obj = bdata.objects.new(cam_name, camera_data)
+        camera_data = bpy.data.cameras.new(name=cam_name)
+        cam_obj = bpy.data.objects.new(cam_name, camera_data)
         target_cam_col.objects.link(cam_obj)
     else:
         cam_obj.name = cam_name
@@ -262,16 +272,16 @@ def import_cameras(
     """Parses cameras.cfg and creates eyepoint and camera objects."""
     if not manifest.cameras_cfg_path or not os.path.isfile(manifest.cameras_cfg_path):
         return 0
-    bdata = resolve_blend_data(context)
+    bdata = bpy.data if bpy is not None else None
     if bdata is None:
         return 0
 
     cameras_count = 0
     try:
         unit_scale = get_scene_unit_scale(getattr(context, "scene", None))
-        cam_cfg = MSFSCSTParser.parse_cameras_file(manifest.cameras_cfg_path)
+        cam_cfg = parse_cameras_file(manifest.cameras_cfg_path)
         datum = datum_empty or bdata.objects.get("Datum") or bdata.objects.get("MSFS_Datum")
-        has_interior = _has_interior_asset(manifest, asset_name, bdata)
+        has_interior = _has_interior_asset(manifest, asset_name)
         ext_cam_col = get_or_create_engine_import_collection(context, asset_name, "CAMERAS")
         inte_cam_col = (
             get_or_create_engine_import_collection(context, f"{asset_name}_Interior", "CAMERAS")
@@ -279,7 +289,7 @@ def import_cameras(
             else None
         )
         eye_empty = _ensure_eyepoint_empty(
-            bdata, inte_cam_col or ext_cam_col, asset_name, datum, cam_cfg.eyepoint_ft, unit_scale
+            inte_cam_col or ext_cam_col, asset_name, datum, cam_cfg.eyepoint_ft, unit_scale
         )
         _safe_update_view_layer(context)
 
@@ -287,7 +297,7 @@ def import_cameras(
             target_cam_col = inte_cam_col if (cam.origin == "Virtual Cockpit" and inte_cam_col) else ext_cam_col
             if target_cam_col is None:
                 continue
-            _upsert_camera_object(bdata, target_cam_col, cam, eye_empty, datum, unit_scale)
+            _upsert_camera_object(target_cam_col, cam, eye_empty, datum, unit_scale)
             cameras_count += 1
 
         if props is not None:

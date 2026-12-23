@@ -1,4 +1,4 @@
-"""In-Blender Integration Tests for MaterialOptimizer, DeepMaterialHasher & Shader Auditor.
+"""In-Blender Integration Tests for MaterialOptimizer, material signatures & Shader Auditor.
 
 Exercises real Blender materials, Principled BSDF shader node trees, polygon material
 index compaction, shared Copy-on-Write mesh datablocks, micro-material consolidation,
@@ -25,20 +25,36 @@ else:
         in_blender_sandbox = None  # type: ignore[assignment]
 
 try:
-    from core.material_hasher import DeepMaterialHasher
+    from core.material_hasher import _build_non_node_signature, build_material_signature
     from core.materials import (
-        HeadlessSlotCompactor,
         MaterialCleanOptions,
-        MaterialOptimizer,
-        SemanticTextureAuditor,
+        compact_slots,
+        calculate_material_areas,
+        clean_materials_full,
+        consolidate_micro_materials,
+        get_dominant_material_index,
+        is_material_protected,
+        purge_orphan_materials,
+        purge_unused_materials,
+        is_image_valid,
+        remove_orphan_texture_nodes,
+        repair_missing_textures_in_material,
     )
 except (ImportError, ValueError):
-    from ...core.material_hasher import DeepMaterialHasher
+    from ...core.material_hasher import _build_non_node_signature, build_material_signature
     from ...core.materials import (
-        HeadlessSlotCompactor,
         MaterialCleanOptions,
-        MaterialOptimizer,
-        SemanticTextureAuditor,
+        compact_slots,
+        calculate_material_areas,
+        clean_materials_full,
+        consolidate_micro_materials,
+        get_dominant_material_index,
+        is_material_protected,
+        purge_orphan_materials,
+        purge_unused_materials,
+        is_image_valid,
+        remove_orphan_texture_nodes,
+        repair_missing_textures_in_material,
     )
 
 
@@ -100,23 +116,23 @@ class TestMaterialsContractsPipeline(unittest.TestCase):
                 ],
                 materials=[mat_a, mat_b],
             )
-            areas = MaterialOptimizer.calculate_material_areas(obj)
+            areas = calculate_material_areas(obj)
             self.assertAlmostEqual(areas[0], 15.0, places=4)
             self.assertAlmostEqual(areas[1], 6.0, places=4)
-            self.assertEqual(MaterialOptimizer.get_dominant_material_index(areas), 0)
-            self.assertEqual(MaterialOptimizer.get_dominant_material_index({}), 0)
+            self.assertEqual(get_dominant_material_index(areas), 0)
+            self.assertEqual(get_dominant_material_index({}), 0)
 
-            # Non-node / default Blender 5.x materials: identical node graphs share hash; None returns stable digest
-            h_a = DeepMaterialHasher.hash_material(mat_a)
-            h_a_dup = DeepMaterialHasher.hash_material(mat_a_dup)
-            self.assertEqual(h_a, h_a_dup)
-            self.assertIsNotNone(DeepMaterialHasher.hash_material(None))
+            # Non-node / default Blender 5.x materials: identical graphs share signature; None returns stable tuple
+            s_a = build_material_signature(mat_a)
+            s_a_dup = build_material_signature(mat_a_dup)
+            self.assertEqual(s_a, s_a_dup)
+            self.assertIsNotNone(build_material_signature(None))
             self.assertNotEqual(
-                DeepMaterialHasher._hash_non_node_material(mat_a),
-                DeepMaterialHasher._hash_non_node_material(mat_b),
+                _build_non_node_signature(mat_a),
+                _build_non_node_signature(mat_b),
             )
 
-            # Real Principled BSDF node-tree hashing
+            # Real Principled BSDF node-tree signature comparison
             mat_n1 = bpy.data.materials.new("QA_NodeA")
             mat_n1.use_nodes = True
             mat_n2 = bpy.data.materials.new("QA_NodeB")
@@ -124,18 +140,19 @@ class TestMaterialsContractsPipeline(unittest.TestCase):
             assert mat_n1.node_tree is not None and mat_n2.node_tree is not None
             bsdf1 = next(n for n in mat_n1.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
             bsdf2 = next(n for n in mat_n2.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
-            h_n1 = DeepMaterialHasher.hash_material(mat_n1)
-            h_n2 = DeepMaterialHasher.hash_material(mat_n2)
-            self.assertEqual(len(h_n1), 64)
-            self.assertEqual(h_n1, h_n2)
+            s_n1 = build_material_signature(mat_n1)
+            s_n2 = build_material_signature(mat_n2)
+            self.assertIsInstance(s_n1, tuple)
+            self.assertEqual(hash(s_n1), hash(s_n2))
+            self.assertEqual(s_n1, s_n2)
 
             cast("Any", bsdf2.inputs["Base Color"]).default_value = (0.1, 0.9, 0.2, 1.0)
-            self.assertNotEqual(h_n1, DeepMaterialHasher.hash_material(mat_n2))
+            self.assertNotEqual(s_n1, build_material_signature(mat_n2))
 
-            # Adding an upstream linked node also changes hash
+            # Adding an upstream linked node also changes signature
             tex = mat_n1.node_tree.nodes.new("ShaderNodeTexNoise")
             mat_n1.node_tree.links.new(tex.outputs["Fac"], bsdf1.inputs["Roughness"])
-            self.assertNotEqual(h_n1, DeepMaterialHasher.hash_material(mat_n1))
+            self.assertNotEqual(s_n1, build_material_signature(mat_n1))
 
     def test_slot_compaction_dedup_cow_and_orphans(self) -> None:
         """Compacts empty/duplicate slots, preserves shared CoW no-ops, and purges orphans."""
@@ -155,7 +172,7 @@ class TestMaterialsContractsPipeline(unittest.TestCase):
                 ],
                 materials=[mat_gold, None, mat_chrome, mat_gold],
             )
-            res = HeadlessSlotCompactor.compact_slots(obj, purge_empty=True, deduplicate_identical=True)
+            res = compact_slots(obj, purge_empty=True, deduplicate_identical=True)
             self.assertEqual(res["slots_removed"], 2)
             mesh = cast("bpy.types.Mesh", obj.data)
             self.assertEqual(len(mesh.materials), 2)
@@ -167,7 +184,7 @@ class TestMaterialsContractsPipeline(unittest.TestCase):
             obj_shared = bpy.data.objects.new("QA_CompactObj_Copy", mesh)
             scene.collection.objects.link(obj_shared)
             self.assertEqual(mesh.users, 2)
-            noop_res = HeadlessSlotCompactor.compact_slots(obj, purge_empty=True, deduplicate_identical=True)
+            noop_res = compact_slots(obj, purge_empty=True, deduplicate_identical=True)
             self.assertEqual(noop_res, {"slots_removed": 0, "faces_remapped": 0})
             self.assertIs(obj.data, obj_shared.data)
 
@@ -178,7 +195,7 @@ class TestMaterialsContractsPipeline(unittest.TestCase):
                 quads=[((0.0, 0.0, 0.0), (1.0, 1.0), 0)],
                 materials=[mat_gold, None],
             )
-            purge_res = MaterialOptimizer.purge_unused_materials(obj_unused)
+            purge_res = purge_unused_materials(obj_unused)
             self.assertEqual(purge_res["slots_removed"], 1)
             self.assertEqual(len(cast("bpy.types.Mesh", obj_unused.data).materials), 1)
 
@@ -186,7 +203,7 @@ class TestMaterialsContractsPipeline(unittest.TestCase):
             orphan = bpy.data.materials.new("QA_OrphanMat")
             orphan_name = orphan.name
             self.assertEqual(orphan.users, 0)
-            purged = MaterialOptimizer.purge_orphan_materials(blend_data=bpy.data)
+            purged = purge_orphan_materials()
             self.assertGreaterEqual(purged, 1)
             self.assertNotIn(orphan_name, bpy.data.materials)
             self.assertIn(mat_gold.name, bpy.data.materials)
@@ -210,21 +227,21 @@ class TestMaterialsContractsPipeline(unittest.TestCase):
             cast("bpy.types.ShaderNodeTexImage", missing_tex).image = None
             links.new(missing_tex.outputs["Color"], rough_sock)
 
-            repaired = SemanticTextureAuditor.repair_missing_textures_in_material(mat)
+            repaired = repair_missing_textures_in_material(mat)
             self.assertEqual(repaired, 1)
             self.assertAlmostEqual(rough_sock.default_value, 0.5, places=4)
 
             orphan_tex = nodes.new("ShaderNodeTexImage")
             orphan_name = orphan_tex.name
             self.assertIn(orphan_name, nodes)
-            removed = SemanticTextureAuditor.remove_orphan_texture_nodes(mat)
+            removed = remove_orphan_texture_nodes(mat)
             self.assertEqual(removed, 1)
             self.assertNotIn(orphan_name, nodes)
 
-            self.assertFalse(SemanticTextureAuditor.is_image_valid(None))
+            self.assertFalse(is_image_valid(None))
             img = bpy.data.images.new("QA_GenImg", width=4, height=4)
             try:
-                self.assertTrue(SemanticTextureAuditor.is_image_valid(img))
+                self.assertTrue(is_image_valid(img))
             finally:
                 bpy.data.images.remove(img)
 
@@ -246,9 +263,9 @@ class TestMaterialsContractsPipeline(unittest.TestCase):
             mat_msfs["msfs_material_type"] = 4
 
             for unprotected in (mat_body, mat_panel, mat_trim):
-                self.assertFalse(MaterialOptimizer.is_material_protected(unprotected), unprotected.name)
+                self.assertFalse(is_material_protected(unprotected), unprotected.name)
             for protected in (mat_glass, mat_light, mat_decal, mat_tag, mat_msfs):
-                self.assertTrue(MaterialOptimizer.is_material_protected(protected), protected.name)
+                self.assertTrue(is_material_protected(protected), protected.name)
 
             # Dominant + micro face with compaction enabled
             mat_bolt = bpy.data.materials.new("QA_Bolt")
@@ -261,7 +278,7 @@ class TestMaterialsContractsPipeline(unittest.TestCase):
                 ],
                 materials=[mat_body, mat_bolt],
             )
-            cons_res = MaterialOptimizer.consolidate_micro_materials(
+            cons_res = consolidate_micro_materials(
                 obj,
                 area_threshold_pct=1.0,
                 area_crit=0.01,
@@ -283,7 +300,7 @@ class TestMaterialsContractsPipeline(unittest.TestCase):
                 ],
                 materials=[mat_body, mat_trim],
             )
-            cap_res = MaterialOptimizer.consolidate_micro_materials(
+            cap_res = consolidate_micro_materials(
                 obj_cap, area_crit=2.0, protect_semantic_materials=False, preserve_slot_indexing=True
             )
             self.assertEqual(cap_res, {"consolidated_slots": 0, "faces_reassigned": 0})
@@ -299,9 +316,7 @@ class TestMaterialsContractsPipeline(unittest.TestCase):
                 ],
                 materials=[mat_glass, mat_light],
             )
-            prot_res = MaterialOptimizer.consolidate_micro_materials(
-                obj_prot, area_threshold_pct=1.0, protect_semantic_materials=True
-            )
+            prot_res = consolidate_micro_materials(obj_prot, area_threshold_pct=1.0, protect_semantic_materials=True)
             self.assertEqual(prot_res, {"consolidated_slots": 0, "faces_reassigned": 0})
 
             # Full pipeline orchestration
@@ -311,7 +326,7 @@ class TestMaterialsContractsPipeline(unittest.TestCase):
                 merge_duplicate_datablocks=False,
                 remove_orphan_nodes=True,
             )
-            stats = MaterialOptimizer.clean_materials_full([obj, obj_cap, obj_prot], options=opts, blend_data=bpy.data)
+            stats = clean_materials_full([obj, obj_cap, obj_prot], options=opts)
             for key in (
                 "slots_removed",
                 "faces_remapped",

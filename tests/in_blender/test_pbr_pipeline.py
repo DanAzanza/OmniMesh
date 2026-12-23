@@ -16,13 +16,13 @@ import numpy as np
 
 if TYPE_CHECKING:
     import bpy
-    from core.pbr_importer import BatchMaterialSlotMatcher, ShaderGraphBuilder
+    from core.pbr_importer import match_directory_to_slots, build_pbr_graph
     from core.pbr_presets import PBRImportPresetManager
     from tests.in_blender.fixtures import create_hierarchy_fixture, in_blender_sandbox
 else:
     try:
         import bpy
-        from core.pbr_importer import BatchMaterialSlotMatcher, ShaderGraphBuilder
+        from core.pbr_importer import match_directory_to_slots, build_pbr_graph
         from core.pbr_presets import PBRImportPresetManager
         from tests.in_blender.fixtures import create_hierarchy_fixture, in_blender_sandbox
     except ImportError:
@@ -81,9 +81,7 @@ class TestPBRPipeline(unittest.TestCase):
             preset = PBRImportPresetManager.get_preset("unreal_engine_5")
             self.assertIsNotNone(preset)
 
-            success = ShaderGraphBuilder.build_pbr_graph(
-                mat, texture_map, preset=preset, blend_data=bpy.context.blend_data
-            )
+            success = build_pbr_graph(mat, texture_map, preset=preset)
             self.assertTrue(success, "ShaderGraphBuilder must report successful graph generation.")
 
             self.assertTrue(mat.use_nodes)
@@ -122,9 +120,7 @@ class TestPBRPipeline(unittest.TestCase):
             preset = PBRImportPresetManager.get_preset("unity_hdrp_maskmap")
             self.assertIsNotNone(preset)
 
-            success = ShaderGraphBuilder.build_pbr_graph(
-                mat, texture_map, preset=preset, blend_data=bpy.context.blend_data
-            )
+            success = build_pbr_graph(mat, texture_map, preset=preset)
             self.assertTrue(success)
 
             if mat.node_tree is None:
@@ -158,7 +154,7 @@ class TestPBRPipeline(unittest.TestCase):
                 with open(path, "wb") as f:
                     f.write(b"\x89PNG\r\n\x1a\n")
 
-            matches = BatchMaterialSlotMatcher.match_directory_to_slots(active_obj, self.tmpdir)
+            matches = match_directory_to_slots(active_obj, self.tmpdir)
             self.assertIn("Asset_Body", matches)
             self.assertIn("Asset_Glass", matches)
             self.assertIn("base_color", matches["Asset_Body"])
@@ -249,9 +245,9 @@ class TestPBRPipeline(unittest.TestCase):
         """Verify packed PNG top-down orientation, live resolver colorspace, and relinker reload."""
         from core.png_writer import read_png_direct, write_png_direct
         from core.texture_pool import TexturePoolManager
-        from core.texture_relinker import ProjectTextureRelinker
-        from core.texture_resolver import PBRTextureResolver
-        from core.textures import TextureChannelPacker
+        from core.texture_relinker import relink_images
+        from core.texture_resolver import resolve_material_textures
+        from core.textures import pack_material_preset
 
         with in_blender_sandbox():
             if bpy is None:
@@ -271,9 +267,7 @@ class TestPBRPipeline(unittest.TestCase):
             mat.node_tree.links.new(tex_node.outputs["Color"], bsdf.inputs["Base Color"])
 
             preset = {"maps": [{"id": "albedo", "export_suffix": "_BC", "channels": {"rgb": {"target": "Base Color"}}}]}
-            futs = TextureChannelPacker.pack_material_preset(
-                mat, preset, self.tmpdir, asset_name="Live", target_size=(2, 2), blend_data=bpy.data
-            )
+            futs = pack_material_preset(mat, preset, self.tmpdir, asset_name="Live", target_size=(2, 2))
             self.assertTrue(all(TexturePoolManager.wait_all(futs, timeout=10.0)))
             packed_arr = read_png_direct(os.path.join(self.tmpdir, "Live_M_PackLiveOrient_BC.png"))
             self.assertGreaterEqual(int(packed_arr[0, 0, 0]), 250)  # top PNG row must be white
@@ -284,11 +278,10 @@ class TestPBRPipeline(unittest.TestCase):
             broken_img.source = "FILE"
             broken_img.filepath = "//missing/T_Asset_Normal.png"
             broken_img.buffers_free()
-            rel_sum = ProjectTextureRelinker.relink_images(
+            rel_sum = relink_images(
                 [broken_img],
                 [self.tmpdir],
                 blend_filepath=os.path.join(self.tmpdir, "scene.blend"),
-                blend_data=bpy.data,
             )
             self.assertEqual(rel_sum.relinked, 1)
 
@@ -300,12 +293,11 @@ class TestPBRPipeline(unittest.TestCase):
             mat.node_tree.links.new(norm_tex.outputs["Color"], norm_node.inputs["Color"])
             mat.node_tree.links.new(norm_node.outputs["Normal"], bsdf.inputs["Normal"])
 
-            res_sum = PBRTextureResolver.resolve_material_textures(
+            res_sum = resolve_material_textures(
                 [mat],
                 [self.tmpdir],
                 asset_name="Live",
                 blend_filepath=os.path.join(self.tmpdir, "scene.blend"),
-                blend_data=bpy.data,
             )
             self.assertEqual(res_sum.relinked, 1)
             norm_img = cast("bpy.types.Image | None", norm_tex.image)
@@ -317,7 +309,7 @@ class TestPBRPipeline(unittest.TestCase):
 
     def test_live_pbr_graph_colorspace_normal_emission_alpha_and_scoped_purge(self) -> None:
         """Verify live ShaderGraphBuilder OCIO spaces, DirectX normal, Emission/Alpha, and scoped image purge."""
-        from core.pbr_importer import ShaderGraphBuilder
+        from core.pbr_importer import build_pbr_graph
         from core.png_writer import write_png_direct
 
         with in_blender_sandbox():
@@ -359,12 +351,11 @@ class TestPBRPipeline(unittest.TestCase):
                     },
                 ],
             }
-            ok = ShaderGraphBuilder.build_pbr_graph(
+            ok = build_pbr_graph(
                 mat,
                 {"base_color": rgb_png, "normal": norm_png, "emissive": emis_png},
                 preset=preset,
                 preserve_existing=False,
-                blend_data=bpy.data,
             )
             self.assertTrue(ok)
             self.assertIn("Unrelated_ZeroUser_KeepMe", bpy.data.images)

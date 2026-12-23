@@ -18,7 +18,7 @@ import math
 from typing import TYPE_CHECKING
 
 from .exceptions import TopologyError
-from .sanitizer import MeshSanitizer
+from .sanitizer import execute_tier0_pure_hygiene
 from .topology_repair import BMESH_OP_ERRORS, _refresh_bmesh_tables, find_connected_face_islands
 
 logger = logging.getLogger(__name__)
@@ -180,7 +180,7 @@ def _classify_open_tube_island(
     if not (1e-5 < t_tube < max_dim):
         return None
     ar_tube = max_dim / max(1e-6, t_tube)
-    if ar_tube < SlenderFeatureCuller.MIN_ASPECT_RATIO:
+    if ar_tube < MIN_ASPECT_RATIO:
         return None
     return {
         "thickness": t_tube,
@@ -204,7 +204,7 @@ def _classify_island_slenderness(
     """Classifies island thickness and slenderness across watertight, open-tube, and ribbon regimes."""
     # 1. Watertight closed volume: max(hydraulic thickness, perimeter-equivalent plate width)
     if not boundary_edges and abs_vol > 1e-8 and total_area > 1e-8:
-        t_hydro = SlenderFeatureCuller.compute_hydraulic_thickness(abs_vol, total_area)
+        t_hydro = compute_hydraulic_thickness(abs_vol, total_area)
         t_area = total_area / (math.pi * max_dim) if max_dim > 1e-6 else t_hydro
         t_eff = max(t_hydro, t_area)
         ar_eff = max_dim / t_eff if t_eff > 1e-9 else 0.0
@@ -236,195 +236,182 @@ def _classify_island_slenderness(
     return {"thickness": t_obb, "aspect_ratio": ar_obb, "volume": abs_vol, "area": total_area, "max_dim": max_dim}
 
 
-class SlenderFeatureCuller:
+MIN_ASPECT_RATIO = 4.0  # Length-to-thickness ratio for slender rods/wires
+MAX_RELATIVE_CULL_FRACTION = 0.03  # Never cull parts thicker than 3% of asset radius on far LODs
+
+
+def compute_hydraulic_thickness(volume: float, surface_area: float) -> float:
     """
-    Detects and culls sub-pixel small parts and slender geometry
-    strictly using the LOD tier's Screen-Space Error (SSE) tolerance bound.
+    Computes the hydraulic cross-sectional thickness ``t = 4 * |V| / A``.
+    Invariant on curved, sagging (catenary), or spiral trajectories.
     """
+    if not math.isfinite(volume) or not math.isfinite(surface_area) or surface_area <= 1e-9:
+        return 0.0
+    return (4.0 * abs(volume)) / surface_area
 
-    MIN_ASPECT_RATIO = 4.0  # Length-to-thickness ratio for slender rods/wires
-    MAX_RELATIVE_CULL_FRACTION = 0.03  # Never cull parts thicker than 3% of asset radius on far LODs
 
-    @staticmethod
-    def compute_hydraulic_thickness(volume: float, surface_area: float) -> float:
-        """
-        Computes the hydraulic cross-sectional thickness ``t = 4 * |V| / A``.
-        Invariant on curved, sagging (catenary), or spiral trajectories.
-        """
-        if not math.isfinite(volume) or not math.isfinite(surface_area) or surface_area <= 1e-9:
-            return 0.0
-        return (4.0 * abs(volume)) / surface_area
+def compute_slenderness_aspect_ratio(surface_area: float, volume: float, max_dim: float = 0.0) -> float:
+    """
+    Computes the topological slenderness aspect ratio (Length / Diameter).
+    If max_dim is provided: AR = max_dim / t_hydro.
+    Dimensionless hydraulic cylinder formula: AR = A^3 / (16 * pi * V^2).
+    """
+    if not (math.isfinite(surface_area) and math.isfinite(volume) and math.isfinite(max_dim)):
+        return 0.0
+    abs_vol = abs(volume)
+    if abs_vol <= 1e-9 or surface_area <= 1e-9:
+        return 0.0
+    if max_dim > 0.0:
+        t_hydro = (4.0 * abs_vol) / surface_area
+        return max_dim / max(1e-6, t_hydro)
+    return (surface_area / abs_vol) * (surface_area / abs_vol) * (surface_area / (16.0 * math.pi))
 
-    @staticmethod
-    def compute_slenderness_aspect_ratio(surface_area: float, volume: float, max_dim: float = 0.0) -> float:
-        """
-        Computes the topological slenderness aspect ratio (Length / Diameter).
-        If max_dim is provided: AR = max_dim / t_hydro.
-        Dimensionless hydraulic cylinder formula: AR = A^3 / (16 * pi * V^2).
-        """
-        if not (math.isfinite(surface_area) and math.isfinite(volume) and math.isfinite(max_dim)):
-            return 0.0
-        abs_vol = abs(volume)
-        if abs_vol <= 1e-9 or surface_area <= 1e-9:
-            return 0.0
-        if max_dim > 0.0:
-            t_hydro = (4.0 * abs_vol) / surface_area
-            return max_dim / max(1e-6, t_hydro)
-        return (surface_area / abs_vol) * (surface_area / abs_vol) * (surface_area / (16.0 * math.pi))
 
-    @staticmethod
-    def compute_screen_projected_thickness(
-        thickness_m: float, screen_size_pct: float, resolution_y: int, root_radius_m: float
-    ) -> float:
-        """
-        Computes the projected thickness in screen pixels:
-        w_proj (px) = t * ((S_i / 100) * R_y / (2 * R_root))
-        """
-        if not all(math.isfinite(val) for val in (thickness_m, screen_size_pct, float(resolution_y), root_radius_m)):
-            return 0.0
-        if thickness_m <= 0.0 or resolution_y <= 0:
-            return 0.0
-        if root_radius_m <= 1e-7:
-            return 999.0
-        s_frac = max(0.0001, screen_size_pct / 100.0)
-        return thickness_m * (s_frac * resolution_y) / (2.0 * root_radius_m)
+def compute_screen_projected_thickness(
+    thickness_m: float, screen_size_pct: float, resolution_y: int, root_radius_m: float
+) -> float:
+    """
+    Computes the projected thickness in screen pixels:
+    w_proj (px) = t * ((S_i / 100) * R_y / (2 * R_root))
+    """
+    if not all(math.isfinite(val) for val in (thickness_m, screen_size_pct, float(resolution_y), root_radius_m)):
+        return 0.0
+    if thickness_m <= 0.0 or resolution_y <= 0:
+        return 0.0
+    if root_radius_m <= 1e-7:
+        return 999.0
+    s_frac = max(0.0001, screen_size_pct / 100.0)
+    return thickness_m * (s_frac * resolution_y) / (2.0 * root_radius_m)
 
-    @staticmethod
-    def compute_world_tolerance(tau_sse: float, screen_size_pct: float, root_radius_m: float = 1.0) -> float:
-        """
-        Computes maximum allowable world-space thickness below which an element is sub-pixel:
-        delta_world = (2 * tau_frac * R_root) / S_frac
-        where tau_sse is expressed as a percentage of viewport height (tau_frac = tau_sse / 100.0).
-        """
-        if not (math.isfinite(tau_sse) and math.isfinite(screen_size_pct) and math.isfinite(root_radius_m)):
-            return 0.0
-        if root_radius_m <= 1e-6:
-            return 0.0
 
-        s_frac = max(0.0001, screen_size_pct / 100.0)
-        tau_frac = max(0.0001, tau_sse / 100.0)
-        return (tau_frac * 2.0 * root_radius_m) / s_frac
+def compute_world_tolerance(tau_sse: float, screen_size_pct: float, root_radius_m: float = 1.0) -> float:
+    """
+    Computes maximum allowable world-space thickness below which an element is sub-pixel:
+    delta_world = (2 * tau_frac * R_root) / S_frac
+    where tau_sse is expressed as a percentage of viewport height (tau_frac = tau_sse / 100.0).
+    """
+    if not (math.isfinite(tau_sse) and math.isfinite(screen_size_pct) and math.isfinite(root_radius_m)):
+        return 0.0
+    if root_radius_m <= 1e-6:
+        return 0.0
 
-    @classmethod
-    def analyze_island_geometry(
-        cls,
-        face_group: Sequence[bmesh.types.BMFace],
-        world_matrix: Matrix | None = None,
-    ) -> dict[str, float]:
-        """
-        Analyzes a connected face island's volume, area, bounding extents, and slenderness.
-        Handles both watertight closed shells and open/uncapped cables, tubes, and ribbons.
-        When world_matrix is provided, evaluates extents, area, and volume in world space.
-        """
-        empty = {"thickness": 0.0, "aspect_ratio": 0.0, "volume": 0.0, "area": 0.0, "max_dim": 0.0}
-        if not face_group:
-            return empty
+    s_frac = max(0.0001, screen_size_pct / 100.0)
+    tau_frac = max(0.0001, tau_sse / 100.0)
+    return (tau_frac * 2.0 * root_radius_m) / s_frac
 
-        vert_coords, min_co, max_co = _collect_island_bounds(face_group, world_matrix)
-        if not vert_coords:
-            return empty
 
-        n_verts = len(vert_coords)
-        centroid = (
-            sum(co[0] for co in vert_coords.values()) / n_verts,
-            sum(co[1] for co in vert_coords.values()) / n_verts,
-            sum(co[2] for co in vert_coords.values()) / n_verts,
-        )
-        total_area, abs_vol = _integrate_area_and_volume(
-            face_group,
-            vert_coords,
-            centroid,
-            compute_world_area=(world_matrix is not None),
-        )
-        dims = sorted([max(0.0, max_co[i] - min_co[i]) for i in range(3)])
-        boundary_edges = _extract_island_boundary_edges(face_group)
-        return _classify_island_slenderness(
-            total_area,
-            abs_vol,
-            dims[2],
-            dims[1],
-            boundary_edges,
-            vert_coords,
-            has_world_matrix=(world_matrix is not None),
-        )
+def analyze_island_geometry(
+    face_group: Sequence[bmesh.types.BMFace],
+    world_matrix: Matrix | None = None,
+) -> dict[str, float]:
+    """
+    Analyzes a connected face island's volume, area, bounding extents, and slenderness.
+    Handles both watertight closed shells and open/uncapped cables, tubes, and ribbons.
+    When world_matrix is provided, evaluates extents, area, and volume in world space.
+    """
+    empty = {"thickness": 0.0, "aspect_ratio": 0.0, "volume": 0.0, "area": 0.0, "max_dim": 0.0}
+    if not face_group:
+        return empty
 
-    @classmethod
-    def _select_slender_islands(
-        cls,
-        islands: list[list[bmesh.types.BMFace]],
-        delta_world: float,
-        world_matrix: Matrix | None,
-    ) -> tuple[list[tuple[list[bmesh.types.BMFace], float]], list[tuple[list[bmesh.types.BMFace], float]]]:
-        """Partitions ``islands`` into ``(all_with_area, cull_candidates_with_area)`` in world space."""
-        analyzed: list[tuple[list[bmesh.types.BMFace], float]] = []
-        candidates: list[tuple[list[bmesh.types.BMFace], float]] = []
-        for island in islands:
-            analysis = cls.analyze_island_geometry(island, world_matrix=world_matrix)
-            area = analysis["area"]
-            analyzed.append((island, area))
-            is_small_part = 0.0 < analysis["max_dim"] <= delta_world
-            is_slender_wire = (
-                0.0 < analysis["thickness"] <= delta_world and analysis["aspect_ratio"] >= cls.MIN_ASPECT_RATIO
-            )
-            if is_small_part or is_slender_wire:
-                candidates.append((island, area))
-        return analyzed, candidates
+    vert_coords, min_co, max_co = _collect_island_bounds(face_group, world_matrix)
+    if not vert_coords:
+        return empty
 
-    @classmethod
-    def cull_slender_features(
-        cls,
-        bm: bmesh.types.BMesh | None,
-        screen_size_pct: float,
-        root_radius_m: float = 1.0,
-        tau_sse: float = 0.08,
-        world_matrix: Matrix | None = None,
-    ) -> dict[str, int]:
-        """
-        Identifies and removes all sub-pixel small parts and slender face islands from BMesh.
-        - Case A (Compact Micro-Parts): max_dim <= delta_world
-        - Case B (Slender Thin Features): thickness <= delta_world AND aspect_ratio >= MIN_ASPECT_RATIO
-        Returns: {"culled_islands": int, "culled_faces": int}
-        """
-        empty = {"culled_islands": 0, "culled_faces": 0}
-        if not bmesh or not bm or bm.faces is None or len(bm.faces) == 0:
-            return empty
+    n_verts = len(vert_coords)
+    centroid = (
+        sum(co[0] for co in vert_coords.values()) / n_verts,
+        sum(co[1] for co in vert_coords.values()) / n_verts,
+        sum(co[2] for co in vert_coords.values()) / n_verts,
+    )
+    total_area, abs_vol = _integrate_area_and_volume(
+        face_group,
+        vert_coords,
+        centroid,
+        compute_world_area=(world_matrix is not None),
+    )
+    dims = sorted([max(0.0, max_co[i] - min_co[i]) for i in range(3)])
+    boundary_edges = _extract_island_boundary_edges(face_group)
+    return _classify_island_slenderness(
+        total_area,
+        abs_vol,
+        dims[2],
+        dims[1],
+        boundary_edges,
+        vert_coords,
+        has_world_matrix=(world_matrix is not None),
+    )
 
-        raw_delta = cls.compute_world_tolerance(
-            tau_sse=tau_sse,
-            screen_size_pct=screen_size_pct,
-            root_radius_m=root_radius_m,
-        )
-        if raw_delta <= 0.0:
-            return empty
-        max_cull_delta = max(1e-4, float(root_radius_m) * cls.MAX_RELATIVE_CULL_FRACTION)
-        delta_world = min(raw_delta, max_cull_delta)
 
-        islands = find_connected_face_islands(bm)
-        if len(islands) <= 1:
-            return empty
+def _select_slender_islands(
+    islands: list[list[bmesh.types.BMFace]],
+    delta_world: float,
+    world_matrix: Matrix | None,
+) -> tuple[list[tuple[list[bmesh.types.BMFace], float]], list[tuple[list[bmesh.types.BMFace], float]]]:
+    """Partitions ``islands`` into ``(all_with_area, cull_candidates_with_area)`` in world space."""
+    analyzed: list[tuple[list[bmesh.types.BMFace], float]] = []
+    candidates: list[tuple[list[bmesh.types.BMFace], float]] = []
+    for island in islands:
+        analysis = analyze_island_geometry(island, world_matrix=world_matrix)
+        area = analysis["area"]
+        analyzed.append((island, area))
+        is_small_part = 0.0 < analysis["max_dim"] <= delta_world
+        is_slender_wire = 0.0 < analysis["thickness"] <= delta_world and analysis["aspect_ratio"] >= MIN_ASPECT_RATIO
+        if is_small_part or is_slender_wire:
+            candidates.append((island, area))
+    return analyzed, candidates
 
-        analyzed_islands, cull_candidates = cls._select_slender_islands(islands, delta_world, world_matrix)
-        if not cull_candidates:
-            return empty
 
-        # Protect largest island (in world-space surface area) if all islands would be culled
-        if len(cull_candidates) >= len(analyzed_islands):
-            largest_island, _ = max(analyzed_islands, key=lambda item: item[1])
-            cull_candidates = [(isl, area) for isl, area in cull_candidates if isl is not largest_island]
+def cull_slender_features(
+    bm: bmesh.types.BMesh | None,
+    screen_size_pct: float,
+    root_radius_m: float = 1.0,
+    tau_sse: float = 0.08,
+    world_matrix: Matrix | None = None,
+) -> dict[str, int]:
+    """
+    Identifies and removes all sub-pixel small parts and slender face islands from BMesh.
+    - Case A (Compact Micro-Parts): max_dim <= delta_world
+    - Case B (Slender Thin Features): thickness <= delta_world AND aspect_ratio >= MIN_ASPECT_RATIO
+    Returns: {"culled_islands": int, "culled_faces": int}
+    """
+    empty = {"culled_islands": 0, "culled_faces": 0}
+    if not bmesh or not bm or bm.faces is None or len(bm.faces) == 0:
+        return empty
 
-        culled_faces: list[bmesh.types.BMVert | bmesh.types.BMEdge | bmesh.types.BMFace] = [
-            f for isl, _ in cull_candidates for f in isl
-        ]
-        if not culled_faces:
-            return empty
+    raw_delta = compute_world_tolerance(
+        tau_sse=tau_sse,
+        screen_size_pct=screen_size_pct,
+        root_radius_m=root_radius_m,
+    )
+    if raw_delta <= 0.0:
+        return empty
+    max_cull_delta = max(1e-4, float(root_radius_m) * MAX_RELATIVE_CULL_FRACTION)
+    delta_world = min(raw_delta, max_cull_delta)
 
-        try:
-            bmesh.ops.delete(bm, geom=culled_faces, context="FACES")
-            MeshSanitizer.execute_tier0_pure_hygiene(bm)
-            _refresh_bmesh_tables(bm, "cull_slender_features")
-        except BMESH_OP_ERRORS as exc:
-            raise TopologyError(
-                f"Failed deleting slender geometry islands: {exc}. Verify BMesh faces are valid."
-            ) from exc
+    islands = find_connected_face_islands(bm)
+    if len(islands) <= 1:
+        return empty
 
-        return {"culled_islands": len(cull_candidates), "culled_faces": len(culled_faces)}
+    analyzed_islands, cull_candidates = _select_slender_islands(islands, delta_world, world_matrix)
+    if not cull_candidates:
+        return empty
+
+    # Protect largest island (in world-space surface area) if all islands would be culled
+    if len(cull_candidates) >= len(analyzed_islands):
+        largest_island, _ = max(analyzed_islands, key=lambda item: item[1])
+        cull_candidates = [(isl, area) for isl, area in cull_candidates if isl is not largest_island]
+
+    culled_faces: list[bmesh.types.BMVert | bmesh.types.BMEdge | bmesh.types.BMFace] = [
+        f for isl, _ in cull_candidates for f in isl
+    ]
+    if not culled_faces:
+        return empty
+
+    try:
+        bmesh.ops.delete(bm, geom=culled_faces, context="FACES")
+        execute_tier0_pure_hygiene(bm)
+        _refresh_bmesh_tables(bm, "cull_slender_features")
+    except BMESH_OP_ERRORS as exc:
+        raise TopologyError(f"Failed deleting slender geometry islands: {exc}. Verify BMesh faces are valid.") from exc
+
+    return {"culled_islands": len(cull_candidates), "culled_faces": len(culled_faces)}

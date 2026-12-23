@@ -18,13 +18,15 @@ try:
     )
     from ..core.exceptions import OmniMeshError
     from ..core.gltf_assembly import (
-        GLTFAssemblyEngine,
         bind_manifest_to_omnimesh,
         classify_imported_mesh_node,
+        deduplicate_materials,
+        import_gltf_into_collection,
+        retarget_armatures_to_master,
     )
     from ..core.hierarchy import safe_remove_collection_objects
-    from ..core.msfs.project_scanner import MSFSProjectScanner
-    from ..core.texture_resolver import PBRTextureResolver
+    from ..core.msfs.project_scanner import scan
+    from ..core.texture_resolver import extract_unique_materials_from_objects, resolve_material_textures
     from ..core.units import get_scene_unit_scale, is_non_meter_scene
     from .engine_import_helpers import (
         import_attachments,
@@ -42,7 +44,6 @@ try:
     from .rna_helpers import mock_prop, register_classes, unregister_classes
     from .utils import (
         get_or_create_engine_import_collection,
-        resolve_blend_data,
         resolve_ui_path,
         safe_report,
     )
@@ -53,13 +54,15 @@ except (ImportError, ValueError):
     )
     from core.exceptions import OmniMeshError
     from core.gltf_assembly import (
-        GLTFAssemblyEngine,
         bind_manifest_to_omnimesh,
         classify_imported_mesh_node,
+        deduplicate_materials,
+        import_gltf_into_collection,
+        retarget_armatures_to_master,
     )
     from core.hierarchy import safe_remove_collection_objects
-    from core.msfs.project_scanner import MSFSProjectScanner
-    from core.texture_resolver import PBRTextureResolver
+    from core.msfs.project_scanner import scan
+    from core.texture_resolver import extract_unique_materials_from_objects, resolve_material_textures
     from core.units import get_scene_unit_scale, is_non_meter_scene
     from ui.engine_import_helpers import (
         import_attachments,
@@ -77,7 +80,6 @@ except (ImportError, ValueError):
     from ui.rna_helpers import mock_prop, register_classes, unregister_classes
     from ui.utils import (
         get_or_create_engine_import_collection,
-        resolve_blend_data,
         resolve_ui_path,
         safe_report,
     )
@@ -139,7 +141,6 @@ def _collection_matches_sub_asset(c_name: str, sub_assets: set[str]) -> bool:
 
 def _clear_category_collections(
     context: Any,
-    bdata: Any,
     asset_name: str,
     *,
     has_interior: bool,
@@ -149,24 +150,18 @@ def _clear_category_collections(
 ) -> None:
     if do_spatial:
         for role in ("SPATIAL", "ATTACHMENTS"):
-            safe_remove_collection_objects(
-                get_or_create_engine_import_collection(context, asset_name, role), blend_data=bdata
-            )
+            safe_remove_collection_objects(get_or_create_engine_import_collection(context, asset_name, role))
     if do_lights:
-        safe_remove_collection_objects(
-            get_or_create_engine_import_collection(context, asset_name, "LIGHTS"), blend_data=bdata
-        )
+        safe_remove_collection_objects(get_or_create_engine_import_collection(context, asset_name, "LIGHTS"))
         if has_interior:
             safe_remove_collection_objects(
-                get_or_create_engine_import_collection(context, f"{asset_name}_Interior", "LIGHTS"), blend_data=bdata
+                get_or_create_engine_import_collection(context, f"{asset_name}_Interior", "LIGHTS")
             )
     if do_cameras:
-        safe_remove_collection_objects(
-            get_or_create_engine_import_collection(context, asset_name, "CAMERAS"), blend_data=bdata
-        )
+        safe_remove_collection_objects(get_or_create_engine_import_collection(context, asset_name, "CAMERAS"))
         if has_interior:
             safe_remove_collection_objects(
-                get_or_create_engine_import_collection(context, f"{asset_name}_Interior", "CAMERAS"), blend_data=bdata
+                get_or_create_engine_import_collection(context, f"{asset_name}_Interior", "CAMERAS")
             )
 
 
@@ -188,29 +183,27 @@ def _relink_imported_textures(
     asset_name: str,
     primary_sub_asset: str,
     lod_mesh_map: dict[int, list[Any]],
-    bdata: Any,
 ) -> int:
     lod0_objs = lod_mesh_map.get(0, []) or _find_lod0_meshes_in_collections(
-        bdata.collections, primary_sub_asset, asset_name
+        bpy.data.collections, primary_sub_asset, asset_name
     )
-    mats = PBRTextureResolver.extract_unique_materials_from_objects(lod0_objs) if lod0_objs else []
+    mats = extract_unique_materials_from_objects(lod0_objs) if lod0_objs else []
     if not mats:
         return 0
     relink_roots: list[str] = [folder]
-    blend_fp = getattr(bdata, "filepath", None)
+    blend_fp = getattr(bpy.data, "filepath", None)
     blend_file = blend_fp if isinstance(blend_fp, str) and blend_fp else None
     if blend_file:
         blend_dir = os.path.dirname(os.path.abspath(blend_file))
         if blend_dir and blend_dir not in relink_roots:
             relink_roots.append(blend_dir)
     try:
-        summary = PBRTextureResolver.resolve_material_textures(
+        summary = resolve_material_textures(
             materials=mats,
             search_roots=relink_roots,
             asset_name=asset_name,
             blend_filepath=blend_file,
             make_relative=True,
-            blend_data=bdata,
         )
         if summary.has_errors:
             logger.warning("Engine import: %s texture(s) could not be resolved in package.", len(summary.unresolved))
@@ -291,7 +284,7 @@ class OMNIMESH_OT_import_engine_project(Operator):
             if abs_dir and os.path.isdir(abs_dir):
                 self.directory = abs_dir
         if not self.directory:
-            bdata = resolve_blend_data(context)
+            bdata = bpy.data if bpy is not None else None
             blend_fp = getattr(bdata, "filepath", None) if bdata is not None else None
             if isinstance(blend_fp, str) and blend_fp:
                 blend_dir = os.path.dirname(os.path.abspath(blend_fp))
@@ -328,10 +321,9 @@ class OMNIMESH_OT_import_engine_project(Operator):
         asset_name: str,
         props: Any,
         preset: dict[str, Any],
-        blend_data: Any,
     ) -> int:
         """Removes existing geometry/LOD objects for targeted sub-assets prior to re-import."""
-        collections_container = getattr(blend_data, "collections", None)
+        collections_container = getattr(bpy.data, "collections", None)
         if collections_container is None:
             return 0
         target_models = self._resolve_target_models(manifest, props, preset)
@@ -342,7 +334,7 @@ class OMNIMESH_OT_import_engine_project(Operator):
             else list(collections_container)
         )
         return sum(
-            safe_remove_collection_objects(col, blend_data=blend_data)
+            safe_remove_collection_objects(col)
             for col in all_collections
             if col.name and _collection_matches_sub_asset(col.name, sub_assets)
         )
@@ -350,7 +342,6 @@ class OMNIMESH_OT_import_engine_project(Operator):
     def _import_single_model(
         self,
         context: Any,
-        bdata: Any,
         asset_name: str,
         model_name: str,
         model_info: Any,
@@ -373,13 +364,12 @@ class OMNIMESH_OT_import_engine_project(Operator):
             )
             if tier_col is None:
                 continue
-            new_objs = GLTFAssemblyEngine.import_gltf_into_collection(
+            new_objs = import_gltf_into_collection(
                 context,
                 lod_info.gltf_path,
                 tier_col,
                 asset_name=sub_asset,
                 is_interior=(not is_exterior),
-                blend_data=bdata,
             )
             _scale_imported_roots(new_objs, unit_scale, context)
             model_objs.extend(new_objs)
@@ -393,7 +383,7 @@ class OMNIMESH_OT_import_engine_project(Operator):
             if lod_info.index == 0 and master_armature is None:
                 master_armature = next((o for o in new_objs if o.type == "ARMATURE"), None)
         if reuse_rig and master_armature and model_objs:
-            GLTFAssemblyEngine.retarget_armatures_to_master(master_armature, model_objs, blend_data=bdata)
+            retarget_armatures_to_master(master_armature, model_objs)
         return model_objs
 
     def _import_geometry_models(
@@ -405,7 +395,7 @@ class OMNIMESH_OT_import_engine_project(Operator):
         preset: dict[str, Any],
     ) -> tuple[list[Any], dict[int, list[Any]]]:
         """Ingests exterior, interior, and variant glTF LODs and binds to scene tiers."""
-        bdata = resolve_blend_data(context)
+        bdata = bpy.data if bpy is not None else None
         if bdata is None:
             return [], {}
         use_lod0_suffix = getattr(props, "engine_import_use_lod0_suffix", preset.get("use_lod0_suffix", True))
@@ -422,7 +412,6 @@ class OMNIMESH_OT_import_engine_project(Operator):
             all_objs.extend(
                 self._import_single_model(
                     context,
-                    bdata,
                     asset_name,
                     model_name,
                     model_info,
@@ -434,7 +423,7 @@ class OMNIMESH_OT_import_engine_project(Operator):
                 )
             )
         if dedup_mats and all_objs:
-            GLTFAssemblyEngine.deduplicate_materials(all_objs, blend_data=bdata)
+            deduplicate_materials(all_objs)
         if auto_assign:
             bind_manifest_to_omnimesh(context, manifest, lod_mesh_map)
         return all_objs, lod_mesh_map
@@ -460,7 +449,6 @@ class OMNIMESH_OT_import_engine_project(Operator):
     def _ingest_manifest_sections(
         self,
         context: Any,
-        bdata: Any,
         manifest: Any,
         folder: str,
         asset_name: str,
@@ -475,10 +463,9 @@ class OMNIMESH_OT_import_engine_project(Operator):
 
         get_or_create_engine_import_collection(context, asset_name, "ROOT", use_lod0)
         get_or_create_engine_import_collection(context, asset_name, "HELPERS")
-        has_interior = manifest.interior_model is not None or f"{asset_name}_Interior" in bdata.collections
+        has_interior = manifest.interior_model is not None or f"{asset_name}_Interior" in bpy.data.collections
         _clear_category_collections(
             context,
-            bdata,
             asset_name,
             has_interior=has_interior,
             do_spatial=do_spatial,
@@ -489,7 +476,7 @@ class OMNIMESH_OT_import_engine_project(Operator):
         lod_mesh_map: dict[int, list[Any]] = {}
         relinked_count = 0
         if do_geo and manifest.has_geometry:
-            self._clear_existing_geometry_collections(manifest, asset_name, props, preset, bdata)
+            self._clear_existing_geometry_collections(manifest, asset_name, props, preset)
             try:
                 _, lod_mesh_map = self._import_geometry_models(context, manifest, asset_name, props, preset)
             except OmniMeshError as exc:
@@ -498,7 +485,7 @@ class OMNIMESH_OT_import_engine_project(Operator):
                 return None
             target_models = self._resolve_target_models(manifest, props, preset)
             primary_sub = _resolve_sub_asset_name(asset_name, target_models[0][0])[0] if target_models else asset_name
-            relinked_count = _relink_imported_textures(folder, asset_name, primary_sub, lod_mesh_map, bdata)
+            relinked_count = _relink_imported_textures(folder, asset_name, primary_sub, lod_mesh_map)
 
         spatial_count, datum_empty = (
             self._import_spatial_points(context, manifest, asset_name, props) if do_spatial else (0, None)
@@ -519,7 +506,7 @@ class OMNIMESH_OT_import_engine_project(Operator):
         if not folder or not os.path.isdir(folder):
             safe_report(self, {"ERROR"}, "Please select a valid directory.")
             return {"CANCELLED"}
-        bdata = resolve_blend_data(context)
+        bdata = bpy.data if bpy is not None else None
         if bdata is None:
             safe_report(self, {"ERROR"}, "BlendData is not available for engine import.")
             return {"CANCELLED"}
@@ -531,7 +518,7 @@ class OMNIMESH_OT_import_engine_project(Operator):
         preset_id = (props.engine_import_preset if props is not None else "") or DEFAULT_ENGINE_IMPORT_PRESET_ID
         preset = get_engine_import_preset(preset_id)
         try:
-            manifest = MSFSProjectScanner.scan(folder)
+            manifest = scan(folder)
         except (OmniMeshError, OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:
             logger.exception("Project scan failed: %s", exc)
             safe_report(self, {"ERROR"}, f"Failed scanning project directory: {exc}")
@@ -539,7 +526,7 @@ class OMNIMESH_OT_import_engine_project(Operator):
 
         asset_name = manifest.asset_name or "Asset"
         _apply_import_metadata(props, asset_name, preset_id)
-        summary_text = self._ingest_manifest_sections(context, bdata, manifest, folder, asset_name, props, preset)
+        summary_text = self._ingest_manifest_sections(context, manifest, folder, asset_name, props, preset)
         if summary_text is None:
             return {"CANCELLED"}
         if props is not None:

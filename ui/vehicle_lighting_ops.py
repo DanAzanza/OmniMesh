@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, Literal, Optional
 
 try:
     from ..core.exceptions import OmniMeshError
-    from ..core.msfs.cst_parser import MSFSCSTParser
+    from ..core.msfs.cst_parser import insert_record_into_section, parse_file, serialize_and_save
     from ..core.msfs.models import CFGLineRecord, LightPoint
     from ..core.msfs.transforms import (
         blender_rotation_to_msfs_pbh,
@@ -33,7 +33,7 @@ try:
         register_classes,
         unregister_classes,
     )
-    from .utils import resolve_blend_data, safe_report
+    from .utils import safe_report
     from .vehicle_helpers import (
         acquire_updated_depsgraph,
         apply_object_parent,
@@ -44,7 +44,7 @@ try:
     )
 except (ImportError, ValueError):
     from core.exceptions import OmniMeshError
-    from core.msfs.cst_parser import MSFSCSTParser
+    from core.msfs.cst_parser import insert_record_into_section, parse_file, serialize_and_save
     from core.msfs.models import CFGLineRecord, LightPoint
     from core.msfs.transforms import (
         blender_rotation_to_msfs_pbh,
@@ -62,7 +62,7 @@ except (ImportError, ValueError):
         register_classes,
         unregister_classes,
     )
-    from ui.utils import resolve_blend_data, safe_report
+    from ui.utils import safe_report
     from ui.vehicle_helpers import (
         acquire_updated_depsgraph,
         apply_object_parent,
@@ -171,7 +171,7 @@ def _insert_mirrored_light_record(
         raw_tags["EmMesh"] = em_mesh
     if effect_file:
         raw_tags["EffectFile"] = effect_file
-    MSFSCSTParser.insert_record_into_section(
+    insert_record_into_section(
         config,
         "LIGHTS",
         CFGLineRecord(
@@ -231,12 +231,12 @@ class OMNIMESH_OT_import_msfs_lights(Operator):
         if not target_file or not os.path.isfile(target_file):
             safe_report(self, {"ERROR"}, "Please select a valid systems.cfg or light.cfg file.")
             return {"CANCELLED"}
-        bdata = resolve_blend_data(context)
+        bdata = bpy.data if bpy is not None else None
         if bdata is None:
             safe_report(self, {"ERROR"}, "BlendData is not available for importing lights.")
             return {"CANCELLED"}
         try:
-            config = MSFSCSTParser.parse_file(target_file)
+            config = parse_file(target_file)
         except (OmniMeshError, OSError, ValueError, RuntimeError) as exc:
             logger.error("Failed to parse MSFS lights config %s: %s", target_file, exc)
             safe_report(self, {"ERROR"}, f"Failed parsing config: {exc}")
@@ -249,7 +249,7 @@ class OMNIMESH_OT_import_msfs_lights(Operator):
             safe_report(self, {"ERROR"}, "Failed to access lights collection.")
             return {"CANCELLED"}
 
-        datum_empty = find_scene_datum(context, bdata)
+        datum_empty = find_scene_datum(context)
         for light in config.lights:
             self._ensure_light_object(col=lights_col, light=light, datum_empty=datum_empty, context=context)
         count = len(config.lights)
@@ -268,7 +268,7 @@ class OMNIMESH_OT_import_msfs_lights(Operator):
         context: Any,
     ) -> Object:
         """Idempotently creates or updates a Blender Light object with accurate optics."""
-        bdata = resolve_blend_data(context) or (bpy.data if bpy else None)
+        bdata = bpy.data if bpy is not None else None
         if bdata is None:
             raise ValueError("BlendData is not available for light creation.")
         light_data_type, energy, color, spot_size_rad = _compute_light_optics(light)
@@ -346,7 +346,7 @@ class OMNIMESH_OT_export_msfs_lights(Operator):
             safe_report(self, {"ERROR"}, "No valid systems.cfg or light.cfg selected.")
             return {"CANCELLED"}
         try:
-            config = MSFSCSTParser.parse_file(cfg_path)
+            config = parse_file(cfg_path)
         except (OmniMeshError, OSError, ValueError, RuntimeError) as exc:
             safe_report(self, {"ERROR"}, f"Failed reading source config: {exc}")
             return {"CANCELLED"}
@@ -362,8 +362,7 @@ class OMNIMESH_OT_export_msfs_lights(Operator):
             return {"CANCELLED"}
 
         depsgraph = acquire_updated_depsgraph(context)
-        bdata = resolve_blend_data(context)
-        datum_empty = find_scene_datum(context, bdata)
+        datum_empty = find_scene_datum(context)
         unit_scale = get_scene_unit_scale(context.scene)
         updated_coords, updated_rotations = _collect_light_updates(
             config, search_objs, datum_empty, depsgraph, unit_scale
@@ -372,7 +371,7 @@ class OMNIMESH_OT_export_msfs_lights(Operator):
             safe_report(self, {"WARNING"}, "No lights found to synchronize.")
             return {"CANCELLED"}
         try:
-            backup_path = MSFSCSTParser.serialize_and_save(
+            backup_path = serialize_and_save(
                 config, updated_points=updated_coords, updated_rotations=updated_rotations, target_path=cfg_path
             )
         except (OmniMeshError, OSError, ValueError, RuntimeError) as exc:

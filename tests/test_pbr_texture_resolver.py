@@ -7,12 +7,16 @@ from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import MagicMock, patch
 
-import pytest
 
 from core.texture_resolver import (
-    PBRTextureResolver,
     TextureResolutionSummary,
     UnresolvedTexture,
+    deduce_texture_type,
+    deduce_texture_type_from_sockets,
+    extract_all_texture_nodes,
+    find_texture_by_preset_pattern,
+    resolve_material_textures,
+    sanitize_material_name,
 )
 
 
@@ -69,19 +73,19 @@ class MockImage:
 
 
 def test_sanitize_material_name():
-    assert PBRTextureResolver.sanitize_material_name("M_Fuselage") == "Fuselage"
-    assert PBRTextureResolver.sanitize_material_name("MAT_Cockpit.001") == "Cockpit"
-    assert PBRTextureResolver.sanitize_material_name("MI_Wing_Top.002") == "Wing_Top"
-    assert PBRTextureResolver.sanitize_material_name("FUSELAGE") == "FUSELAGE"
+    assert sanitize_material_name("M_Fuselage") == "Fuselage"
+    assert sanitize_material_name("MAT_Cockpit.001") == "Cockpit"
+    assert sanitize_material_name("MI_Wing_Top.002") == "Wing_Top"
+    assert sanitize_material_name("FUSELAGE") == "FUSELAGE"
 
 
 def test_deduce_texture_type():
     # 1. From node label / filename
     node1 = MockNode("Tex_Base", "TEX_IMAGE", label="Base Color")
-    assert PBRTextureResolver.deduce_texture_type(node1, "") == "ALBEDO"  # type: ignore
+    assert deduce_texture_type(node1, "") == "ALBEDO"  # type: ignore
 
     node2 = MockNode("Tex_Norm", "TEX_IMAGE", label="Normal")
-    assert PBRTextureResolver.deduce_texture_type(node2, "D:/tex/fuselage_norm.png") == "NORMAL"  # type: ignore
+    assert deduce_texture_type(node2, "D:/tex/fuselage_norm.png") == "NORMAL"  # type: ignore
 
     # 2. Downstream socket tracing
     node3 = MockNode("Unknown_Tex", "TEX_IMAGE", label="")
@@ -89,7 +93,7 @@ def test_deduce_texture_type():
     bsdf_color_sock = MockSocket("Base Color", bsdf)
     link = MockLink(node3, node3.outputs[0], bsdf, bsdf_color_sock)
     node3.outputs[0].links = [link]
-    assert PBRTextureResolver.deduce_texture_type(node3, "") == "ALBEDO"  # type: ignore
+    assert deduce_texture_type(node3, "") == "ALBEDO"  # type: ignore
 
 
 def test_extract_all_texture_nodes_with_nested_groups():
@@ -108,7 +112,7 @@ def test_extract_all_texture_nodes_with_nested_groups():
     root_tree = MockNodeTree([tex1, group_node])
     cyclic_group.node_tree = root_tree
 
-    nodes = PBRTextureResolver.extract_all_texture_nodes(root_tree)  # type: ignore
+    nodes = extract_all_texture_nodes(root_tree)  # type: ignore
     assert len(nodes) == 2
     assert tex1 in nodes
     assert tex2 in nodes
@@ -123,7 +127,7 @@ def test_find_texture_by_preset_pattern():
         "simpleaircraft_fuselage_albd_000.png": [cand_exact],
     }
 
-    match = PBRTextureResolver.find_texture_by_preset_pattern(
+    match = find_texture_by_preset_pattern(
         asset_name="SimpleAircraft",
         material_name="FUSELAGE",
         texture_type="ALBEDO",
@@ -132,7 +136,7 @@ def test_find_texture_by_preset_pattern():
     assert match == cand_exact
 
     # Fallback to cand_other when asset_name does not match any key
-    match_fallback = PBRTextureResolver.find_texture_by_preset_pattern(
+    match_fallback = find_texture_by_preset_pattern(
         asset_name="NonExistentAsset",
         material_name="FUSELAGE",
         texture_type="ALBEDO",
@@ -149,7 +153,7 @@ def test_find_texture_by_preset_pattern():
             {"id": "albedo", "suffixes": ["_CustomColor"]},
         ],
     }
-    match_custom = PBRTextureResolver.find_texture_by_preset_pattern(
+    match_custom = find_texture_by_preset_pattern(
         asset_name="SimpleAircraft",
         material_name="FUSELAGE",
         texture_type="ALBEDO",
@@ -167,7 +171,7 @@ def test_find_texture_by_preset_pattern():
             {"id": "normal", "suffixes": ["_CustomNorm"]},
         ],
     }
-    match_wrong_channel = PBRTextureResolver.find_texture_by_preset_pattern(
+    match_wrong_channel = find_texture_by_preset_pattern(
         asset_name="SimpleAircraft",
         material_name="FUSELAGE",
         texture_type="ALBEDO",
@@ -188,7 +192,7 @@ def test_find_texture_by_preset_pattern():
     }
     cand_valid = Path("C:/Project/Textures/SimpleAircraft_FUSELAGE_ValidCustom.png")
     index_malformed = {"simpleaircraft_fuselage_validcustom.png": [cand_valid]}
-    match_malformed = PBRTextureResolver.find_texture_by_preset_pattern(
+    match_malformed = find_texture_by_preset_pattern(
         asset_name="SimpleAircraft",
         material_name="FUSELAGE",
         texture_type="ALBEDO",
@@ -219,13 +223,10 @@ def test_resolve_material_textures_relinks_and_reports_unresolved():
 
         mat = MockMaterial("FUSELAGE", MockNodeTree([node_albd, node_norm]))
 
-        from tests.conftest import MockBlendData
-
-        summary = PBRTextureResolver.resolve_material_textures(
+        summary = resolve_material_textures(
             materials=[mat],  # type: ignore
             search_roots=[temp_dir],
             asset_name="SimpleAircraft",
-            blend_data=MockBlendData(),
         )
 
         assert isinstance(summary, TextureResolutionSummary)
@@ -257,13 +258,10 @@ def test_resolve_material_textures_ignores_unassigned_optional_slots():
 
         mat = MockMaterial("FUSELAGE", MockNodeTree([node_detail, node_mask]))
 
-        from tests.conftest import MockBlendData
-
-        summary = PBRTextureResolver.resolve_material_textures(
+        summary = resolve_material_textures(
             materials=[mat],  # type: ignore
             search_roots=[temp_dir],
             asset_name="SimpleAircraft",
-            blend_data=MockBlendData(),
         )
 
         assert isinstance(summary, TextureResolutionSummary)
@@ -301,15 +299,16 @@ def test_operator_import_pbr_set_error_toast_on_unresolved():
 
     context = MagicMock()
     context.scene.lod_tool.pbr_import_directory = "C:/EmptyDir"
+    context.scene.lod_tool.active_asset = "Hero"
+    context.scene.lod_tool.export_base_name = "Hero"
 
     with (
         patch("ui.pbr_ops.bpy", mock_bpy),
         patch("ui.utils.bpy", mock_bpy),
         patch("ui.pbr_ops.get_lod0_mesh_objects", return_value=[obj]),
         patch("os.path.isdir", return_value=True),
-        patch.object(
-            PBRTextureResolver,
-            "resolve_material_textures",
+        patch(
+            "ui.pbr_ops.resolve_material_textures",
             return_value=TextureResolutionSummary(
                 total_nodes_checked=1,
                 already_valid=0,
@@ -357,15 +356,12 @@ def test_operator_import_pbr_set_reports_populated_slots_when_relinked_is_zero()
         patch("ui.utils.bpy", mock_bpy),
         patch("ui.pbr_ops.get_lod0_mesh_objects", return_value=[obj]),
         patch("os.path.isdir", return_value=True),
-        patch.object(
-            PBRTextureResolver,
-            "resolve_material_textures",
+        patch(
+            "ui.pbr_ops.resolve_material_textures",
             return_value=TextureResolutionSummary(total_nodes_checked=0, already_valid=0, relinked=0, unresolved=()),
         ),
-        patch(
-            "ui.pbr_ops.BatchMaterialSlotMatcher.match_directory_to_slots", return_value={"MatID_1": {"albedo": "x"}}
-        ),
-        patch("ui.pbr_ops.ShaderGraphBuilder.build_pbr_graph", return_value=True),
+        patch("ui.pbr_ops.match_directory_to_slots", return_value={"MatID_1": {"albedo": "x"}}),
+        patch("ui.pbr_ops.build_pbr_graph", return_value=True),
     ):
         res = op.execute(context)
         assert res == {"FINISHED"}
@@ -402,11 +398,6 @@ def test_operator_import_pbr_set_invoke_opens_fileselect():
 
 
 def test_resolver_di_socket_priority_and_anti_false_positive_tokens():
-    from core.exceptions import DependencyInjectionError
-
-    with pytest.raises(DependencyInjectionError):
-        PBRTextureResolver.resolve_material_textures([], [], blend_data=cast(Any, None))
-
     # Socket priority: NORMAL_MAP / SEPARATE_COLOR / Emission Color must NOT collapse to ALBEDO
     norm_node = MockNode("N", "NORMAL_MAP")
     sep_node = MockNode("S", "SEPARATE_COLOR")
@@ -414,13 +405,13 @@ def test_resolver_di_socket_priority_and_anti_false_positive_tokens():
     cast(Any, tex_norm).outputs = [
         SimpleNamespace(links=[SimpleNamespace(to_node=norm_node, to_socket=SimpleNamespace(name="Color"))])
     ]
-    assert PBRTextureResolver.deduce_texture_type_from_sockets(tex_norm) == "NORMAL"  # type: ignore[arg-type]
+    assert deduce_texture_type_from_sockets(tex_norm) == "NORMAL"  # type: ignore[arg-type]
 
     tex_sep = MockNode("TexS", "TEX_IMAGE")
     cast(Any, tex_sep).outputs = [
         SimpleNamespace(links=[SimpleNamespace(to_node=sep_node, to_socket=SimpleNamespace(name="Color"))])
     ]
-    assert PBRTextureResolver.deduce_texture_type_from_sockets(tex_sep) == "COMP"  # type: ignore[arg-type]
+    assert deduce_texture_type_from_sockets(tex_sep) == "COMP"  # type: ignore[arg-type]
 
     tex_em = MockNode("TexE", "TEX_IMAGE")
     cast(Any, tex_em).outputs = [
@@ -432,15 +423,15 @@ def test_resolver_di_socket_priority_and_anti_false_positive_tokens():
             ]
         )
     ]
-    assert PBRTextureResolver.deduce_texture_type_from_sockets(tex_em) == "EMISSIVE"  # type: ignore[arg-type]
+    assert deduce_texture_type_from_sockets(tex_em) == "EMISSIVE"  # type: ignore[arg-type]
 
     # Anti-false-positive filename token checks
     dummy_tex = MockNode("Tex", "TEX_IMAGE")
-    assert PBRTextureResolver.deduce_texture_type(dummy_tex, r"D:\dir\column_roughness.png") == "ROUGHNESS"  # type: ignore[arg-type]
-    assert PBRTextureResolver.deduce_texture_type(dummy_tex, r"D:\dir\helmet_emissive.png") == "EMISSIVE"  # type: ignore[arg-type]
-    assert PBRTextureResolver.deduce_texture_type(dummy_tex, r"D:\dir\armor_roughness.png") == "ROUGHNESS"  # type: ignore[arg-type]
+    assert deduce_texture_type(dummy_tex, r"D:\dir\column_roughness.png") == "ROUGHNESS"  # type: ignore[arg-type]
+    assert deduce_texture_type(dummy_tex, r"D:\dir\helmet_emissive.png") == "EMISSIVE"  # type: ignore[arg-type]
+    assert deduce_texture_type(dummy_tex, r"D:\dir\armor_roughness.png") == "ROUGHNESS"  # type: ignore[arg-type]
 
     # Empty material or UNKNOWN texture_type must return None
     idx = {"foo_comp.png": [Path("foo_comp.png")]}
-    assert PBRTextureResolver.find_texture_by_preset_pattern("A", "", "ALBEDO", idx) is None
-    assert PBRTextureResolver.find_texture_by_preset_pattern("A", "Mat", "UNKNOWN", idx) is None
+    assert find_texture_by_preset_pattern("A", "", "ALBEDO", idx) is None
+    assert find_texture_by_preset_pattern("A", "Mat", "UNKNOWN", idx) is None

@@ -16,12 +16,12 @@ else:
     _MockBase = object
 
 from core.rigging import (
-    KinematicBonePruner,
-    WeightSanitizer,
     _safe_invert_matrix,
     armature_rest_pose_context,
     compute_rest_pose_inverted_matrix,
     normalize_weights_pure,
+    prune_kinematic_subtrees,
+    normalize_and_clamp_weights,
 )
 
 
@@ -262,7 +262,7 @@ def test_armature_rest_pose_context_manager():
 
 def test_weight_sanitizer_and_pruner_guards():
     # Null / non-mesh guards
-    assert WeightSanitizer.normalize_and_clamp_weights(None) == {
+    assert normalize_and_clamp_weights(None) == {
         "normalized": 0,
         "singularities_fixed": 0,
         "purged_vgs": 0,
@@ -271,14 +271,14 @@ def test_weight_sanitizer_and_pruner_guards():
     class NonMesh(_MockBase):
         type = "CAMERA"
 
-    assert WeightSanitizer.normalize_and_clamp_weights(NonMesh()) == {
+    assert normalize_and_clamp_weights(NonMesh()) == {
         "normalized": 0,
         "singularities_fixed": 0,
         "purged_vgs": 0,
     }
 
-    assert KinematicBonePruner.prune_kinematic_subtrees(None, None, 10.0, 1.0, 1080) == 0
-    assert KinematicBonePruner.prune_kinematic_subtrees(NonMesh(), None, float("nan"), float("inf"), -100) == 0
+    assert prune_kinematic_subtrees(None, None, 10.0, 1.0, 1080) == 0
+    assert prune_kinematic_subtrees(NonMesh(), None, float("nan"), float("inf"), -100) == 0
 
 
 def test_weight_sanitizer_raises_rigging_error_on_bmesh_failure(monkeypatch):
@@ -306,7 +306,7 @@ def test_weight_sanitizer_raises_rigging_error_on_bmesh_failure(monkeypatch):
     monkeypatch.setattr("core.rigging.bmesh", MockBMeshModule())
 
     with pytest.raises(RiggingError, match="Weight normalization failed on 'CorruptObj'"):
-        WeightSanitizer.normalize_and_clamp_weights(MockObj())
+        normalize_and_clamp_weights(MockObj())
 
 
 def test_bool_parameter_guards_and_nan_singularity_counting(monkeypatch):
@@ -376,7 +376,7 @@ def test_bool_parameter_guards_and_nan_singularity_counting(monkeypatch):
     monkeypatch.setattr("core.rigging.bpy", object())
     monkeypatch.setattr("core.rigging.bmesh", bm_mod)
 
-    stats = WeightSanitizer.normalize_and_clamp_weights(obj)
+    stats = normalize_and_clamp_weights(obj)
     assert stats["normalized"] == 1
     assert stats["singularities_fixed"] == 1
     assert stats["purged_vgs"] == 1

@@ -191,9 +191,12 @@ def test_callbacks_asset_state_and_tiers_deep() -> None:
 
     callbacks.on_active_lod_index_updated(props, ctx)
 
-    with patch(
-        "core.simulator.LODSimulatorEngine.evaluate_distance_scrub",
-        return_value={"root_name": "Hero", "current_tier": 1, "active_tris": 500, "distance_m": 25.0},
+    with (
+        patch.object(callbacks, "bpy", MagicMock()),
+        patch(
+            "core.simulator.LODSimulatorEngine.evaluate_distance_scrub",
+            return_value={"root_name": "Hero", "current_tier": 1, "active_tris": 500, "distance_m": 25.0},
+        ),
     ):
         callbacks.on_virtual_distance_updated(props, ctx)
         assert "Hero" in props.last_scrub_status
@@ -338,7 +341,7 @@ def test_export_ops_deep(tmp_path) -> None:
         op_pack = MagicMock()
         with (
             patch.object(export_ops.PBRExportPresetManager, "get_preset", return_value={"name": "UE5"}),
-            patch.object(export_ops.TextureChannelPacker, "pack_material_preset", return_value=["fut1"]),
+            patch.object(export_ops, "pack_material_preset", return_value=["fut1"]),
             patch.object(export_ops.TexturePoolManager, "wait_all", return_value=[True]),
         ):
             assert export_ops.LOD_OT_pack_pbr_textures.execute(op_pack, ctx) == {"FINISHED"}
@@ -350,10 +353,8 @@ def test_export_ops_deep(tmp_path) -> None:
         ctx.active_object = arm_obj
         op_bake = MagicMock()
         with (
-            patch.object(
-                export_ops.AnimationRigSanitizer, "bake_deform_animation", return_value=MagicMock(name="Baked")
-            ),
-            patch.object(export_ops.AnimationRigSanitizer, "setup_clean_nla_export"),
+            patch.object(export_ops, "bake_deform_animation", return_value=MagicMock(name="Baked")),
+            patch.object(export_ops, "setup_clean_nla_export"),
         ):
             assert export_ops.LOD_OT_bake_rig_animation.execute(op_bake, ctx) == {"FINISHED"}
 
@@ -463,9 +464,10 @@ def test_engine_import_helpers_deep(tmp_path) -> None:
 
     ctx.blend_data = mock_bpy.data
     with (
+        patch.object(engine_import_helpers, "bpy", mock_bpy),
         patch.object(engine_import_helpers, "get_or_create_engine_import_collection", return_value=col_mock),
-        patch.object(engine_import_helpers.MSFSCSTParser, "parse_file", side_effect=[parsed_fm, parsed_lights]),
-        patch.object(engine_import_helpers.MSFSCSTParser, "parse_cameras_file", return_value=parsed_cams),
+        patch.object(engine_import_helpers, "parse_file", side_effect=[parsed_fm, parsed_lights]),
+        patch.object(engine_import_helpers, "parse_cameras_file", return_value=parsed_cams),
         patch("ui.vehicle_lighting_ops.OMNIMESH_OT_import_msfs_lights._ensure_light_object"),
         patch("ui.vehicle_attachment_ops.import_msfs_attachments_file", return_value=3),
     ):
@@ -615,8 +617,8 @@ def test_vehicle_ground_ops_deep(tmp_path) -> None:
         patch.object(vehicle_ground_ops, "find_spatial_collection", return_value=col_mock),
         patch.object(vehicle_ground_ops, "collect_airframe_vertices", return_value=verts),
         patch.object(vehicle_ground_ops, "extract_world_vertices_numpy", return_value=verts),
-        patch.object(vehicle_ground_ops.MSFSCSTParser, "parse_file", return_value=MagicMock()),
-        patch.object(vehicle_ground_ops.MSFSCSTParser, "update_scalar_param", return_value=str(cfg_file) + ".bak"),
+        patch.object(vehicle_ground_ops, "parse_file", return_value=MagicMock()),
+        patch.object(vehicle_ground_ops, "update_scalar_param", return_value=str(cfg_file) + ".bak"),
     ):
         op_scrape = MagicMock()
         assert vehicle_ground_ops.OMNIMESH_OT_generate_vehicle_scrape_points.execute(op_scrape, ctx) == {"FINISHED"}
@@ -697,7 +699,7 @@ def test_prepare_mesh_lod0_merge_opt_in_and_all_asset_isolation(monkeypatch):
     for m_obj, m_name in ((a1, "A1"), (a2, "A2"), (b1, "B1"), (b2, "B2")):
         m_obj.name = m_name
         m_obj.get.return_value = False
-    mock_context.blend_data.collections.get.side_effect = lambda n: {"AssetA_LOD0": col_a, "AssetB_LOD0": col_b}.get(n)
+    mock_bpy.data.collections.get.side_effect = lambda n: {"AssetA_LOD0": col_a, "AssetB_LOD0": col_b}.get(n)
     monkeypatch.setattr(cleanup_ops, "get_lod0_mesh_objects", lambda _ctx: [a1, a2, b1, b2])
     monkeypatch.setattr(cleanup_ops, "get_available_asset_names", lambda _ctx: ["AssetA", "AssetB"])
     monkeypatch.setattr(

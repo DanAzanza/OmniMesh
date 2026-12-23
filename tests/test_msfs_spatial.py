@@ -10,7 +10,7 @@ import os
 import tempfile
 import pytest
 
-from core.msfs.cst_parser import MSFSCSTParser
+from core.msfs.cst_parser import insert_record_into_section, parse_file, serialize_and_save, update_scalar_param
 from core.msfs.transforms import (
     FEET_TO_METERS,
     blender_to_msfs,
@@ -96,7 +96,7 @@ def test_cst_parser_msfs2024():
         tf_path = tf.name
 
     try:
-        config = MSFSCSTParser.parse_file(tf_path)
+        config = parse_file(tf_path)
 
         assert config.reference_datum_ft == (3.6, 0.0, 0.0)
         assert config.empty_weight_cg_ft == (-4.0, 0.0, 0.2)
@@ -117,7 +117,7 @@ def test_cst_parser_msfs2024():
         updated = {
             "CONTACT_POINTS:point.0": (4.5, 0.0, -4.5),  # moved nose gear
         }
-        backup = MSFSCSTParser.serialize_and_save(config, updated)
+        backup = serialize_and_save(config, updated)
 
         assert os.path.exists(backup)
         with open(tf_path, "r", encoding="utf-8") as f:
@@ -155,14 +155,14 @@ def test_cst_parser_untagged_classic_syntax():
         tf_path = tf.name
 
     try:
-        config = MSFSCSTParser.parse_file(tf_path)
+        config = parse_file(tf_path)
         p0 = config.get_point_by_id("CONTACT_POINTS:point.0")
         assert p0 is not None
         assert p0.coords_msfs_rel_ft == (3.5, 0.0, -3.2)
         assert p0.point_class == 1
 
         updated = {"CONTACT_POINTS:point.0": (3.8, 0.0, -3.1)}
-        backup = MSFSCSTParser.serialize_and_save(config, updated)
+        backup = serialize_and_save(config, updated)
 
         with open(tf_path, "r", encoding="utf-8") as f:
             content = f.read()
@@ -183,7 +183,7 @@ def test_parse_real_simpleaircraft_sample():
     if not os.path.isfile(sample_cfg):
         pytest.skip("MSFS 2024 SDK SimpleAircraft sample not installed on local machine")
 
-    config = MSFSCSTParser.parse_file(sample_cfg)
+    config = parse_file(sample_cfg)
     assert config.reference_datum_ft == (3.6, 0.0, 0.0)
 
     # SimpleAircraft has 10 contact points (point.0 to point.9)
@@ -198,19 +198,21 @@ def test_parse_real_simpleaircraft_sample():
 def test_msfs_parsers_record_parse_warnings_and_scanner_os_errors(tmp_path, monkeypatch):
     import pytest
     from core.exceptions import ImportPipelineError
-    from core.msfs.attachments_cst import MSFSAttachmentsCST
-    from core.msfs.camera_cst import MSFSCameraCST
-    from core.msfs.cst_parser import MSFSCSTParser
+    from core.msfs.attachments_cst import parse_attachments_file
+    from core.msfs.camera_cst import parse_cameras_file
+    from core.msfs.cst_parser import (
+        parse_file,
+    )
     import core.msfs.project_scanner as scanner_mod
 
     att_cfg = tmp_path / "attached_objects.cfg"
     att_cfg.write_text("[VERSION]\nmajor = bad_int\nminor = nope\n", encoding="utf-8")
-    parsed_att = MSFSAttachmentsCST.parse_attachments_file(str(att_cfg))
+    parsed_att = parse_attachments_file(str(att_cfg))
     assert len(parsed_att.parse_warnings) == 2
 
     cam_cfg = tmp_path / "cameras.cfg"
     cam_cfg.write_text("[VIEWS]\neyepoint = x, y, z\n", encoding="utf-8")
-    parsed_cam = MSFSCameraCST.parse_cameras_file(str(cam_cfg))
+    parsed_cam = parse_cameras_file(str(cam_cfg))
     assert len(parsed_cam.parse_warnings) == 1
 
     fm_cfg = tmp_path / "flight_model.cfg"
@@ -218,7 +220,7 @@ def test_msfs_parsers_record_parse_warnings_and_scanner_os_errors(tmp_path, monk
         "[CONTACT_POINTS]\npoint.0 = bad, 1, 2, 3\n[WEIGHT_AND_BALANCE]\nstation_load.0 = bad, 1, 2, 3\n",
         encoding="utf-8",
     )
-    parsed_fm = MSFSCSTParser.parse_file(str(fm_cfg))
+    parsed_fm = parse_file(str(fm_cfg))
     assert len(parsed_fm.parse_warnings) == 2
 
     monkeypatch.setattr(type(tmp_path), "glob", lambda *_a, **_k: (_ for _ in ()).throw(PermissionError("denied")))
@@ -285,7 +287,7 @@ def test_spatial_parsers_sections_empty_columns_and_tags(tmp_path):
     cfg_file = tmp_path / "flight_model.cfg"
     cfg_file.write_bytes(b"\xff\xfe" + cfg_text.encode("utf-16-le"))
 
-    parsed = MSFSCSTParser.parse_file(str(cfg_file))
+    parsed = parse_file(str(cfg_file))
     assert parsed.encoding == "utf-16-le"
     assert parsed.has_bom is True
     assert parsed.station_loads[0].station_type == 2
@@ -295,18 +297,18 @@ def test_spatial_parsers_sections_empty_columns_and_tags(tmp_path):
     assert parsed.lights[0].potentiometer_index == 2
 
     # Rotation-only tagged light update + empty CSV columns preserved + UTF-16 LE BOM preserved
-    MSFSCSTParser.serialize_and_save(
+    serialize_and_save(
         parsed,
         updated_points={"TURBINE_ENGINE:Engine.0": (6.0, -1.0, 0.5)},
         updated_rotations={"LIGHTS:lightdef.0": (5.0, -2.0, 45.0)},
     )
     # Consecutive save updates the updated record cleanly
-    MSFSCSTParser.serialize_and_save(
+    serialize_and_save(
         parsed,
         updated_points={"TURBINE_ENGINE:Engine.0": (7.5, -1.0, 0.5)},
     )
 
-    reparsed = MSFSCSTParser.parse_file(str(cfg_file))
+    reparsed = parse_file(str(cfg_file))
     assert reparsed.has_bom is True and reparsed.encoding == "utf-16-le"
     assert reparsed.engines[0].coords_msfs_rel_ft == (7.5, -1.0, 0.5)
     assert reparsed.lights[0].coords_msfs_rel_ft == (1.0, 2.0, 3.0)
@@ -323,15 +325,15 @@ def test_insert_and_scalar_param_edge_cases(tmp_path):
 
     cfg_path = tmp_path / "scalar.cfg"
     cfg_path.write_bytes(b"[WEIGHT_AND_BALANCE]\r\nreference_datum_position = 0, 0, 0")
-    cfg = MSFSCSTParser.parse_file(str(cfg_path))
+    cfg = parse_file(str(cfg_path))
 
-    MSFSCSTParser.update_scalar_param(cfg, "CONTACT_POINTS", "static_cg_height", "4.25")
+    update_scalar_param(cfg, "CONTACT_POINTS", "static_cg_height", "4.25")
     text = cfg_path.read_text(encoding="utf-8")
     assert "[CONTACT_POINTS]" in text
     assert "static_cg_height = 4.25" in text
 
     with pytest.raises(ValueError):
-        MSFSCSTParser.update_scalar_param(cfg, "CONTACT_POINTS", "bad", "1.0\ninjected = 2")
+        update_scalar_param(cfg, "CONTACT_POINTS", "bad", "1.0\ninjected = 2")
     with pytest.raises(ValueError):
-        MSFSCSTParser.update_scalar_param(AircraftSpatialConfig(), "CONTACT_POINTS", "k", "1")
-    assert MSFSCSTParser.insert_record_into_section(cfg, "CUSTOM", CFGLineRecord(raw_line="x = 1", key="x")) > 0
+        update_scalar_param(AircraftSpatialConfig(), "CONTACT_POINTS", "k", "1")
+    assert insert_record_into_section(cfg, "CUSTOM", CFGLineRecord(raw_line="x = 1", key="x")) > 0

@@ -17,7 +17,6 @@ from core import png_writer
 from core.config_presets import ConfigPresetManager
 from core.lod_presets import LODPresetManager
 from core.pbr_presets import PBRExportPresetManager
-from core.preset_spawner import ConfigPresetSpawner
 from exporters.engine_export import AssetMeshResolver
 from exporters.manager import ExporterManager
 from ui import config_preset_ops, export_ops, hull_impostor_ops, lod_preset_ops, popover_presets, popovers
@@ -164,24 +163,27 @@ class TestPopoversDeep:
         )
         ctx: Any = SimpleNamespace(
             scene=SimpleNamespace(lod_tool=props),
-            blend_data=MagicMock(),
             active_object=mesh_obj,
         )
         op: Any = hull_impostor_ops.LOD_OT_generate_impostor.__new__(hull_impostor_ops.LOD_OT_generate_impostor)
         op.use_lod_settings = False
 
         with (
-            patch.object(hull_impostor_ops, "bpy", SimpleNamespace(app=SimpleNamespace(background=True))),
+            patch.object(
+                hull_impostor_ops,
+                "bpy",
+                SimpleNamespace(
+                    data=SimpleNamespace(objects={}, collections={}, meshes={}), app=SimpleNamespace(background=True)
+                ),
+            ),
             patch.object(hull_impostor_ops, "resolve_lod_context", return_value=(props, None, None)),
             patch.object(hull_impostor_ops, "get_lod0_mesh_objects", return_value=[mesh_obj]),
             patch.object(hull_impostor_ops, "resolve_effective_asset_name", return_value="Aircraft"),
             patch.object(hull_impostor_ops, "resolve_impostor_export_dir", return_value="C:/tmp/tex"),
+            patch.object(hull_impostor_ops, "generate_impostor_for_objects", return_value=impostor_obj) as gen_mock,
+            patch.object(hull_impostor_ops, "bind_baked_textures_to_material"),
             patch.object(
-                hull_impostor_ops.ImpostorManager, "generate_impostor_for_objects", return_value=impostor_obj
-            ) as gen_mock,
-            patch.object(hull_impostor_ops.ImpostorManager, "bind_baked_textures_to_material"),
-            patch.object(
-                hull_impostor_ops.ImpostorAtlasBaker,
+                hull_impostor_ops,
                 "bake_impostor_textures",
                 return_value={"BaseColor": "bc.png"},
             ) as bake_mock,
@@ -269,7 +271,6 @@ class TestConfigPresetOpsDeep:
         ctx: Any = SimpleNamespace(
             scene=SimpleNamespace(lod_tool=props, collection=None),
             window_manager=wm,
-            blend_data=SimpleNamespace(objects=[]),
             active_object=None,
             selected_objects=[],
             view_layer=None,
@@ -287,7 +288,7 @@ class TestConfigPresetOpsDeep:
                 assert add_op.execute(ctx) == {"CANCELLED"}
 
             with patch.object(ConfigPresetManager, "get_preset", return_value={"name": "Custom"}):
-                with patch.object(ConfigPresetSpawner, "spawn_preset_objects", return_value=3):
+                with patch("ui.config_preset_ops.spawn_preset_objects", return_value=3):
                     assert add_op.execute(ctx) == {"FINISHED"}
 
             # Create config preset + draw + error path
@@ -483,7 +484,6 @@ class TestExportOpsDeep:
             scene=SimpleNamespace(lod_tool=props, objects={obj.name: obj}),
             selected_objects=[obj],
             active_object=obj,
-            blend_data=SimpleNamespace(objects=[], collections={}),
         )
 
         with (
@@ -504,7 +504,7 @@ class TestExportOpsDeep:
                     "get_preset",
                     side_effect=[KeyError("nope"), {"name": "UE5"}],
                 ),
-                patch.object(export_ops.TextureChannelPacker, "pack_material_preset", return_value=[MagicMock()]),
+                patch.object(export_ops, "pack_material_preset", return_value=[MagicMock()]),
                 patch.object(export_ops.TexturePoolManager, "wait_all"),
             ):
                 assert pack_op.execute(ctx) == {"FINISHED"}
@@ -517,15 +517,15 @@ class TestExportOpsDeep:
                 animation_data=SimpleNamespace(action=SimpleNamespace(name="Act")),
                 parent=None,
             )
-            ctx_arm: Any = SimpleNamespace(active_object=arm, blend_data=ctx.blend_data)
+            ctx_arm: Any = SimpleNamespace(active_object=arm)
             assert LOD_OT_bake_rig_animation.poll(ctx_arm) is True
             with (
                 patch.object(
-                    export_ops.AnimationRigSanitizer,
+                    export_ops,
                     "bake_deform_animation",
                     return_value=SimpleNamespace(name="BakedAct"),
                 ),
-                patch.object(export_ops.AnimationRigSanitizer, "setup_clean_nla_export"),
+                patch.object(export_ops, "setup_clean_nla_export"),
             ):
                 assert bake_op.execute(ctx_arm) == {"FINISHED"}
             assert bake_op.execute(ctx) == {"CANCELLED"}  # mesh has no animation_data
@@ -621,7 +621,6 @@ class TestExportOpsDeep:
             scene=SimpleNamespace(lod_tool=props),
             selected_objects=[mesh_obj, imp_obj],
             active_object=mesh_obj,
-            blend_data=SimpleNamespace(objects=[mesh_obj, imp_obj], collections={}),
         )
 
         pack_op: Any = LOD_OT_pack_pbr_textures.__new__(LOD_OT_pack_pbr_textures)
@@ -631,7 +630,7 @@ class TestExportOpsDeep:
             patch.object(export_ops, "resolve_lod_context", return_value=(props, None, None)),
             patch.object(export_ops, "get_lod0_mesh_objects", return_value=[mesh_obj, imp_obj]),
             patch.object(export_ops, "resolve_effective_asset_name", return_value="Plane"),
-            patch.object(export_ops.TextureChannelPacker, "pack_material_preset", return_value=[]) as pack_mat_mock,
+            patch.object(export_ops, "pack_material_preset", return_value=[]) as pack_mat_mock,
             patch.object(export_ops.TexturePoolManager, "wait_all"),
         ):
             assert pack_op.execute(ctx) == {"FINISHED"}

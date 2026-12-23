@@ -42,21 +42,19 @@ from .msfs_gltf_patcher import collect_tier_materials, patch_msfs_gltf_materials
 
 if TYPE_CHECKING:
     import bpy
-    from bpy.types import BlendData
 else:
     try:
         import bpy
     except ImportError:
         bpy = None
-    BlendData = object
 
 try:
-    from ..core.msfs.xml_merger import ModelXMLMerger
+    from ..core.msfs.xml_merger import merge_lods_file
 except (ImportError, ValueError):
     try:
-        from core.msfs.xml_merger import ModelXMLMerger
+        from core.msfs.xml_merger import merge_lods_file
     except (ImportError, ValueError):
-        ModelXMLMerger = None
+        merge_lods_file = None
 
 logger = logging.getLogger(__name__)
 
@@ -288,9 +286,9 @@ class MSFSExporter(EngineExporterBase):
         cull_pct: float,
     ) -> None:
         xml_path = os.path.join(resolved_dir, f"{clean_name}.xml")
-        if ModelXMLMerger is not None and os.path.isfile(xml_path):
+        if merge_lods_file is not None and os.path.isfile(xml_path):
             merger_tiers = cls._compute_msfs_lod_entries(clean_name, tier_data, cull_screen_size_pct=cull_pct)
-            if not ModelXMLMerger.merge_lods_file(xml_path, merger_tiers):
+            if not merge_lods_file(xml_path, merger_tiers):
                 raise ExportPipelineError(f"Failed to write/merge ModelInfo XML at '{xml_path}'")
             return
 
@@ -356,9 +354,7 @@ class MSFSExporter(EngineExporterBase):
             return False, str(exc)
 
         props = _get_msfs_props(_safe_scene(context))
-        bdata_in = kwargs.get("blend_data")
-        bdata = cast("BlendData | None", bdata_in) if bdata_in is not None else context.blend_data
-        payload = AssetMeshResolver.resolve_payload(context, asset_name, blend_data=bdata)
+        payload = AssetMeshResolver.resolve_payload(context, asset_name)
         if not payload.lod_tiers:
             return False, f"No valid LOD objects found to export for '{clean_name}'."
 
@@ -633,9 +629,7 @@ class MSFSExporter(EngineExporterBase):
         if not ok:
             return False, f"Exterior export failed: {msg}"
 
-        raw_bd = kwargs.get("blend_data")
-        bdata = cast("BlendData | None", raw_bd) if raw_bd is not None else context.blend_data
-        bdata_cols = bdata.collections if bdata is not None else None
+        bdata_cols = bpy.data.collections if bpy is not None else None
         interior_name = f"{clean_base}_Interior"
         has_interior, int_cnt = cls._export_package_interior(context, model_dir, bdata_cols, clean_base, kwargs)
         exported_count = 1 + int_cnt
@@ -661,9 +655,7 @@ class MSFSExporter(EngineExporterBase):
 
         written_cfgs: list[str] = []
         if not is_scenery:
-            written_cfgs, cfg_warnings = export_msfs_package_configs(
-                context, pkg_root, clean_base, blend_data=bdata, props=props
-            )
+            written_cfgs, cfg_warnings = export_msfs_package_configs(context, pkg_root, clean_base, props=props)
             if cfg_warnings:
                 logger.warning("MSFS CFG export warnings: %s", "; ".join(cfg_warnings))
 

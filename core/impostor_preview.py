@@ -15,7 +15,6 @@ import os
 from typing import TYPE_CHECKING, Sequence, cast
 
 from .compat import extract_action_fcurves, remove_datablock_safe
-from .exceptions import DependencyInjectionError
 from .impostor_math import normalize_impostor_grid_size
 from .impostor_preview_material import (
     create_octahedral_preview_material,
@@ -26,7 +25,6 @@ logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     import bpy
-    from bpy.types import BlendData
     import mathutils
     from mathutils import Vector
 else:
@@ -38,14 +36,13 @@ else:
         bpy = None
         mathutils = None
         from .compat import Vector
-    BlendData = object  # runtime fallback for type annotations
 
 
-def _resolve_scene(context: bpy.types.Context | None, blend_data: BlendData) -> bpy.types.Scene | None:
+def _resolve_scene(context: bpy.types.Context | None) -> bpy.types.Scene | None:
     if context and context.scene:
         return context.scene
-    if blend_data is not None and len(blend_data.scenes) > 0:
-        return blend_data.scenes[0]
+    if bpy is not None and len(bpy.data.scenes) > 0:
+        return bpy.data.scenes[0]
     return None
 
 
@@ -114,13 +111,12 @@ def _resolve_preview_texture_paths(
 
 def _ensure_preview_collection(
     scene: bpy.types.Scene,
-    blend_data: BlendData,
     rig_coll_name: str,
 ) -> bpy.types.Collection | None:
     """Gets or creates the isolated preview rig collection and ensures it is linked to scene."""
-    rig_coll = blend_data.collections.get(rig_coll_name)
+    rig_coll = bpy.data.collections.get(rig_coll_name)
     if rig_coll is None:
-        rig_coll = blend_data.collections.new(rig_coll_name)
+        rig_coll = bpy.data.collections.new(rig_coll_name)
     if rig_coll is None:
         return None
     if scene.collection and scene.collection.children is not None:
@@ -131,7 +127,6 @@ def _ensure_preview_collection(
 
 
 def _ensure_preview_proxy_quad(
-    blend_data: BlendData,
     rig_coll: bpy.types.Collection,
     proxy_name: str,
     center: Vector,
@@ -139,9 +134,9 @@ def _ensure_preview_proxy_quad(
     offset_x: float,
 ) -> bpy.types.Object | None:
     """Gets or constructs the preview billboard proxy quad with [0, 1]^2 UVs."""
-    proxy_obj = blend_data.objects.get(proxy_name)
+    proxy_obj = bpy.data.objects.get(proxy_name)
     if proxy_obj is None:
-        mesh_data = blend_data.meshes.new(f"{proxy_name}_Mesh")
+        mesh_data = bpy.data.meshes.new(f"{proxy_name}_Mesh")
         half_size = radius * 1.04
         verts = [
             (-half_size, 0.0, -half_size),
@@ -158,7 +153,7 @@ def _ensure_preview_proxy_quad(
             for loop in mesh_data.loops:
                 uv_layer.data[loop.index].uv = uv_coords[loop.vertex_index]
 
-        proxy_obj = blend_data.objects.new(proxy_name, mesh_data)
+        proxy_obj = bpy.data.objects.new(proxy_name, mesh_data)
         rig_coll.objects.link(proxy_obj)
 
     if proxy_obj is not None:
@@ -167,7 +162,6 @@ def _ensure_preview_proxy_quad(
 
 
 def _ensure_preview_camera_and_tracker(
-    blend_data: BlendData,
     rig_coll: bpy.types.Collection,
     base_name: str,
     center: Vector,
@@ -177,11 +171,11 @@ def _ensure_preview_camera_and_tracker(
 ) -> tuple[bpy.types.Object | None, bpy.types.Object | None, Vector, float]:
     """Gets or creates the preview camera and decoupled tracker empty target."""
     cam_name = f"{base_name}_Preview_Camera"
-    cam_obj = blend_data.objects.get(cam_name)
+    cam_obj = bpy.data.objects.get(cam_name)
     if cam_obj is None:
-        cam_data = blend_data.cameras.new(f"{cam_name}_Data")
+        cam_data = bpy.data.cameras.new(f"{cam_name}_Data")
         cam_data.lens = 50
-        cam_obj = blend_data.objects.new(cam_name, cam_data)
+        cam_obj = bpy.data.objects.new(cam_name, cam_data)
         rig_coll.objects.link(cam_obj)
 
     cam_dist = radius * 5.6
@@ -194,9 +188,9 @@ def _ensure_preview_camera_and_tracker(
             cam_obj.rotation_euler = dir_cam.to_track_quat("-Z", "Y").to_euler()
 
     target_name = f"{base_name}_Preview_Tracker_Target"
-    target_empty = blend_data.objects.get(target_name)
+    target_empty = bpy.data.objects.get(target_name)
     if target_empty is None:
-        target_empty = blend_data.objects.new(target_name, None)
+        target_empty = bpy.data.objects.new(target_name, None)
         target_empty.empty_display_type = "PLAIN_AXES"
         target_empty.empty_display_size = 0.2
         rig_coll.objects.link(target_empty)
@@ -207,18 +201,17 @@ def _ensure_preview_camera_and_tracker(
 
 
 def _ensure_preview_sun(
-    blend_data: BlendData,
     rig_coll: bpy.types.Collection,
     base_name: str,
     center: Vector,
 ) -> None:
     """Creates a directional sun light in the preview collection for normal validation."""
     sun_name = f"{base_name}_Preview_Sun"
-    if blend_data.objects.get(sun_name) is not None:
+    if bpy.data.objects.get(sun_name) is not None:
         return
-    sun_data = cast("bpy.types.SunLight", blend_data.lights.new(name=f"{sun_name}_Data", type="SUN"))
+    sun_data = cast("bpy.types.SunLight", bpy.data.lights.new(name=f"{sun_name}_Data", type="SUN"))
     sun_data.energy = 3.0
-    sun_obj = blend_data.objects.new(sun_name, sun_data)
+    sun_obj = bpy.data.objects.new(sun_name, sun_data)
     rig_coll.objects.link(sun_obj)
     sun_obj.location = Vector((center.x + 5.0, center.y - 5.0, center.z + 10.0))
     sun_obj.rotation_euler = (0.7, 0.2, 0.5)
@@ -260,18 +253,14 @@ def setup_impostor_tracking(
     proxy_obj: bpy.types.Object | None,
     camera_obj: bpy.types.Object | None = None,
     context: bpy.types.Context | None = None,
-    *,
-    blend_data: BlendData,
 ) -> bpy.types.TrackToConstraint | None:
     """
     Configures a TRACK_TO constraint on the proxy quad to orient continuously toward the camera.
     """
-    if blend_data is None:
-        raise DependencyInjectionError("setup_impostor_tracking requires an explicit blend_data instance.")
     if not bpy or not proxy_obj or proxy_obj.constraints is None:
         return None
 
-    sc = _resolve_scene(context, blend_data)
+    sc = _resolve_scene(context)
     cam = camera_obj or (sc.camera if sc else None)
     if not cam:
         return None
@@ -306,22 +295,18 @@ def setup_preview_turntable(
     height: float,
     num_frames: int = 72,
     context: bpy.types.Context | None = None,
-    *,
-    blend_data: BlendData,
 ) -> bool:
     """
     Keyframes an elevated circular camera orbit around target_center over frames 1..num_frames.
     Dynamically updates the world-space view ray on every frame so the shader samples matching
     octahedral tiles while preventing lateral occlusion and preserving production transforms.
     """
-    if blend_data is None:
-        raise DependencyInjectionError("setup_preview_turntable requires an explicit blend_data instance.")
     if num_frames < 1:
         raise ValueError(f"num_frames must be >= 1, got {num_frames}.")
     if not bpy or not cam_obj:
         return False
 
-    scene = _resolve_scene(context, blend_data)
+    scene = _resolve_scene(context)
     if not scene:
         return False
 
@@ -334,8 +319,8 @@ def setup_preview_turntable(
         if cam_obj.animation_data:
             cam_obj.animation_data_clear()
         if old_action is not None and isinstance(old_action.users, (int, float)) and old_action.users == 0:
-            if blend_data.actions is not None:
-                remove_datablock_safe(blend_data.actions, old_action, label="replaced preview turntable action")
+            if bpy.data.actions is not None:
+                remove_datablock_safe(bpy.data.actions, old_action, label="replaced preview turntable action")
 
         center_vec = Vector((target_center[0], target_center[1], target_center[2])) if Vector else target_center
         _apply_turntable_keyframes(cam_obj, center_vec, radius, height, num_frames)
@@ -362,7 +347,6 @@ def _assign_preview_material_to_proxy(
     grid_size: int,
     target_engine: str,
     impostor_mode: str,
-    blend_data: BlendData,
 ) -> str:
     """Creates and assigns the dynamic octahedral preview material to the proxy quad."""
     mat_name = f"M_{rig_base_name}_Octahedral_Preview"
@@ -374,7 +358,6 @@ def _assign_preview_material_to_proxy(
         grid_size=normalize_impostor_grid_size(grid_size),
         target_engine=target_engine,
         mode=impostor_mode,
-        blend_data=blend_data,
     )
     if preview_mat is not None:
         proxy_data = cast("bpy.types.Mesh", proxy_obj.data)
@@ -394,19 +377,15 @@ def setup_impostor_preview_rig(
     create_turntable: bool = False,
     grid_size: int = 8,
     impostor_mode: str = "OCTAHEDRAL_HEMI",
-    *,
-    blend_data: BlendData,
 ) -> dict[str, str]:
     """
     Constructs an isolated, complete In-Blender preview test rig for Octahedral Impostors.
     Places all temporary objects in a dedicated '{base_name}_Preview_Rig' collection.
     Never alters the production transforms of mesh_objs.
     """
-    if blend_data is None:
-        raise DependencyInjectionError("setup_impostor_preview_rig requires an explicit blend_data instance.")
     if not bpy:
         return {}
-    scene = _resolve_scene(context, blend_data)
+    scene = _resolve_scene(context)
     if not scene:
         return {}
 
@@ -416,14 +395,14 @@ def setup_impostor_preview_rig(
     rig_base_name, base_color_file, normal_file, orm_file = resolved_textures
 
     rig_coll_name = f"{rig_base_name}_Preview_Rig"
-    rig_coll = _ensure_preview_collection(scene, blend_data, rig_coll_name)
+    rig_coll = _ensure_preview_collection(scene, rig_coll_name)
     if rig_coll is None:
         return {}
 
     center, radius = _compute_preview_bounds(mesh_objs)
     offset_x = radius * 2.8 if mode == "SIDE_BY_SIDE" else 0.0
     proxy_name = f"{rig_base_name}_Preview_Impostor"
-    proxy_obj = _ensure_preview_proxy_quad(blend_data, rig_coll, proxy_name, center, radius, offset_x)
+    proxy_obj = _ensure_preview_proxy_quad(rig_coll, proxy_name, center, radius, offset_x)
     if proxy_obj is None:
         return {}
 
@@ -436,16 +415,15 @@ def setup_impostor_preview_rig(
         grid_size,
         target_engine,
         impostor_mode,
-        blend_data,
     )
     cam_obj, target_empty, aim_target, cam_dist = _ensure_preview_camera_and_tracker(
-        blend_data, rig_coll, rig_base_name, center, radius, offset_x, mode
+        rig_coll, rig_base_name, center, radius, offset_x, mode
     )
     if cam_obj is None:
         return {}
 
-    setup_impostor_tracking(proxy_obj, target_empty, context=context, blend_data=blend_data)
-    _ensure_preview_sun(blend_data, rig_coll, rig_base_name, center)
+    setup_impostor_tracking(proxy_obj, target_empty, context=context)
+    _ensure_preview_sun(rig_coll, rig_base_name, center)
     if create_turntable:
         setup_preview_turntable(
             cam_obj=cam_obj,
@@ -454,7 +432,6 @@ def setup_impostor_preview_rig(
             height=radius * 2.2,
             num_frames=num_frames,
             context=context,
-            blend_data=blend_data,
         )
 
     scene.camera = cam_obj
@@ -466,67 +443,63 @@ def setup_impostor_preview_rig(
     }
 
 
-def _remove_orphan_datablock(effective_bdata: BlendData, obj_data: object) -> bool:
-    """Removes an orphaned mesh, camera, or light datablock from ``effective_bdata``."""
+def _remove_orphan_datablock(obj_data: object) -> bool:
+    """Removes an orphaned mesh, camera, or light datablock from ``bpy.data``."""
     for collection, label in (
-        (effective_bdata.meshes, "orphan preview mesh"),
-        (effective_bdata.cameras, "orphan preview camera"),
-        (effective_bdata.lights, "orphan preview light"),
+        (bpy.data.meshes, "orphan preview mesh"),
+        (bpy.data.cameras, "orphan preview camera"),
+        (bpy.data.lights, "orphan preview light"),
     ):
         if collection is not None and obj_data in collection.values():
             return remove_datablock_safe(collection, obj_data, label=label)
     return False
 
 
-def _remove_preview_object(blend_data: BlendData, obj: bpy.types.Object) -> None:
+def _remove_preview_object(obj: bpy.types.Object) -> None:
     """Unlinks and removes a single preview rig object and its orphaned action/datablock."""
     action = obj.animation_data.action if obj.animation_data else None
     if obj.animation_data:
         obj.animation_data_clear()
     if action is not None and isinstance(action.users, (int, float)) and action.users == 0:
-        if blend_data.actions is not None:
-            remove_datablock_safe(blend_data.actions, action, label="orphan preview action")
+        if bpy.data.actions is not None:
+            remove_datablock_safe(bpy.data.actions, action, label="orphan preview action")
 
     obj_data = obj.data
     try:
-        blend_data.objects.remove(obj, do_unlink=True)
+        bpy.data.objects.remove(obj, do_unlink=True)
     except (TypeError, RuntimeError):
-        blend_data.objects.remove(obj)
+        bpy.data.objects.remove(obj)
 
     users = obj_data.users if obj_data else 1
     if obj_data is not None and isinstance(users, (int, float)) and users == 0:
-        _remove_orphan_datablock(blend_data, obj_data)
+        _remove_orphan_datablock(obj_data)
 
 
 def teardown_impostor_preview_rig(
     context: bpy.types.Context | None,
     base_name: str,
-    *,
-    blend_data: BlendData,
 ) -> bool:
     """
     Cleanly destroys all preview rig elements and removes the '{base_name}_Preview_Rig' collection.
     Restores active camera when it was the preview camera and removes orphaned datablocks/actions.
     """
-    if blend_data is None:
-        raise DependencyInjectionError("teardown_impostor_preview_rig requires an explicit blend_data instance.")
     if not bpy:
         return False
 
     rig_coll_name = f"{base_name}_Preview_Rig"
-    rig_coll = blend_data.collections.get(rig_coll_name)
+    rig_coll = bpy.data.collections.get(rig_coll_name)
     if not rig_coll:
         return False
 
-    scene = _resolve_scene(context, blend_data)
+    scene = _resolve_scene(context)
     was_preview_cam = bool(scene and scene.camera and scene.camera.name == f"{base_name}_Preview_Camera")
 
     for obj in list(rig_coll.objects):
-        _remove_preview_object(blend_data, obj)
+        _remove_preview_object(obj)
 
-    blend_data.collections.remove(rig_coll)
+    bpy.data.collections.remove(rig_coll)
 
-    mats = blend_data.materials
+    mats = bpy.data.materials
     if mats:
         mat = mats.get(f"M_{base_name}_Octahedral_Preview")
         if mat:

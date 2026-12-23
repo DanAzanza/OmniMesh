@@ -11,35 +11,20 @@ from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Protocol, cast
 
 from .compat import ensure_unique_mesh_data, set_socket_default_value
-from .exceptions import DependencyInjectionError, MaterialError
+from .exceptions import MaterialError
 from .material_hasher import find_active_output_node
 
 if TYPE_CHECKING:
     import bpy
-    from bpy.types import BlendData, Material, Node
+    from bpy.types import Material, Node
 else:
     try:
         import bpy
-        from bpy.types import BlendData, Material, Node
+        from bpy.types import Material, Node
     except ImportError:
         bpy = None
-        BlendData = object
         Material = object
         Node = object
-
-
-class _BlRnaCollectionProto(Protocol):
-    def __contains__(self, key: object, /) -> bool: ...
-
-
-class _HasBlRnaPropertiesProto(Protocol):
-    @property
-    def properties(self) -> _BlRnaCollectionProto: ...
-
-
-class _HasBlRnaProto(Protocol):
-    @property
-    def bl_rna(self) -> _HasBlRnaPropertiesProto: ...
 
 
 class _MsfsMaterialTypeProto(Protocol):
@@ -112,8 +97,7 @@ def _set_msfs_material_type(mat: Material, mat_type: int) -> None:
     """Assigns MSFS material type both as custom property and RNA property when available."""
     mat["msfs_material_type"] = mat_type
     try:
-        props = cast(_HasBlRnaProto, mat).bl_rna.properties
-        if "msfs_material_type" in props:
+        if "msfs_material_type" in mat.bl_rna.properties:
             cast(_MsfsMaterialTypeProto, mat).msfs_material_type = mat_type
     except (AttributeError, TypeError):
         return
@@ -197,8 +181,6 @@ def create_or_update_material_preset(
     roughness: float = 0.4,
     metallic: float = 0.0,
     emission_strength: float = 5.0,
-    *,
-    blend_data: BlendData,
 ) -> Material | None:
     """
     Creates or updates a Blender Material datablock configured according to the selected preset.
@@ -210,16 +192,14 @@ def create_or_update_material_preset(
         - INVISIBLE_COLLIDER: Zero-opacity trigger / mouse collision volume.
         - EMISSIVE_LIGHT: High-intensity emissive lamp material for instruments / bloom.
     """
-    if blend_data is None:
-        raise DependencyInjectionError("blend_data is required for create_or_update_material_preset.")
     if preset_type not in _PRESET_HANDLERS:
         raise MaterialError(f"Unsupported material preset type: {preset_type!r}")
     if len(base_color) < 3:
         raise MaterialError(f"base_color must contain at least 3 channels, got {len(base_color)}.")
-    if not bpy or blend_data.materials is None:
+    if not bpy or bpy.data.materials is None:
         return None
 
-    bdata_mats = blend_data.materials
+    bdata_mats = bpy.data.materials
     clean_name = str(material_name).strip() or f"Mat_{preset_type}"
     mat = bdata_mats.get(clean_name) or bdata_mats.new(name=clean_name)
     if not mat.use_nodes:

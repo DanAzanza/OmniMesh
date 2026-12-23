@@ -26,21 +26,29 @@ else:
 
 try:
     from core.lod_generator import _count_triangles
-    from core.rigging import WeightSanitizer
-    from core.sanitizer import MeshSanitizer, SanitizeOptions
+    from core.rigging import normalize_and_clamp_weights
+    from core.sanitizer import SanitizeOptions, execute_tier2_pipeline_guards, sanitize_mesh_full
     from core.topology_repair import (
-        TopologyRepairEngine,
         TopologyRepairOptions,
         _find_connected_face_fans,
+        cull_subpixel_islands,
+        execute_tier1_topological_repair,
+        fill_small_boundary_holes,
+        split_bowtie_vertices,
+        split_non_manifold_edges,
     )
 except (ImportError, ValueError):
     from ...core.lod_generator import _count_triangles
-    from ...core.rigging import WeightSanitizer
-    from ...core.sanitizer import MeshSanitizer, SanitizeOptions
+    from ...core.rigging import normalize_and_clamp_weights
+    from ...core.sanitizer import SanitizeOptions, execute_tier2_pipeline_guards, sanitize_mesh_full
     from ...core.topology_repair import (
-        TopologyRepairEngine,
         TopologyRepairOptions,
         _find_connected_face_fans,
+        cull_subpixel_islands,
+        execute_tier1_topological_repair,
+        fill_small_boundary_holes,
+        split_bowtie_vertices,
+        split_non_manifold_edges,
     )
 
 
@@ -93,7 +101,7 @@ class TestSanitizerAndTopologyContractsPipeline(unittest.TestCase):
                 bm.normal_update()
                 initial_faces = len(bm.faces)
 
-                res = MeshSanitizer.sanitize_mesh_full(
+                res = sanitize_mesh_full(
                     bm,
                     options=SanitizeOptions(
                         enable_weld=True,
@@ -110,12 +118,12 @@ class TestSanitizerAndTopologyContractsPipeline(unittest.TestCase):
                 self.assertLess(len(bm.faces), initial_faces)
                 self.assertGreaterEqual(len(bm.faces), 7)
 
-                force_res = MeshSanitizer.execute_tier2_pipeline_guards(bm, normal_recalc_policy="FORCE_ALL")
+                force_res = execute_tier2_pipeline_guards(bm, normal_recalc_policy="FORCE_ALL")
                 self.assertIs(force_res["recalculated_normals"], True)
-                off_res = MeshSanitizer.execute_tier2_pipeline_guards(bm, normal_recalc_policy="OFF")
+                off_res = execute_tier2_pipeline_guards(bm, normal_recalc_policy="OFF")
                 self.assertIs(off_res["recalculated_normals"], False)
                 with self.assertRaises(ValueError):
-                    MeshSanitizer.execute_tier2_pipeline_guards(bm, normal_recalc_policy="INVALID_POLICY")
+                    execute_tier2_pipeline_guards(bm, normal_recalc_policy="INVALID_POLICY")
 
                 # Ensure all vertices remain finite
                 for v in bm.verts:
@@ -151,7 +159,7 @@ class TestSanitizerAndTopologyContractsPipeline(unittest.TestCase):
                 bm.faces.ensure_lookup_table()
                 self.assertEqual(len(_find_connected_face_fans(vc)), 3)
 
-                split_count = TopologyRepairEngine.split_bowtie_vertices(bm)
+                split_count = split_bowtie_vertices(bm)
                 self.assertEqual(split_count, 2)
                 self.assertEqual(len(bm.faces), 3)
                 # Verify split vertices inherited deform weights
@@ -166,7 +174,7 @@ class TestSanitizerAndTopologyContractsPipeline(unittest.TestCase):
             bm_cube = bmesh.new()
             try:
                 bmesh.ops.create_cube(bm_cube, size=1.0)
-                self.assertEqual(TopologyRepairEngine.split_bowtie_vertices(bm_cube), 0)
+                self.assertEqual(split_bowtie_vertices(bm_cube), 0)
             finally:
                 bm_cube.free()
 
@@ -186,7 +194,7 @@ class TestSanitizerAndTopologyContractsPipeline(unittest.TestCase):
                         lp[uv_lay].uv = (0.25 * lp_i, 0.2 * (idx + 1))
                 bm_nm.edges.ensure_lookup_table()
                 bm_nm.faces.ensure_lookup_table()
-                nm_splits = TopologyRepairEngine.split_non_manifold_edges(bm_nm)
+                nm_splits = split_non_manifold_edges(bm_nm)
                 self.assertEqual(nm_splits, 2)
                 self.assertEqual(len(bm_nm.faces), 4)
                 for edge in bm_nm.edges:
@@ -203,10 +211,10 @@ class TestSanitizerAndTopologyContractsPipeline(unittest.TestCase):
             bm_hole = bmesh.new()
             try:
                 bmesh.ops.create_cube(bm_hole, size=1.0)
-                self.assertEqual(TopologyRepairEngine.fill_small_boundary_holes(bm_hole, max_edges=4), 0)
+                self.assertEqual(fill_small_boundary_holes(bm_hole, max_edges=4), 0)
                 bm_hole.faces.ensure_lookup_table()
                 bm_hole.faces.remove(bm_hole.faces[0])
-                filled = TopologyRepairEngine.fill_small_boundary_holes(bm_hole, max_edges=4)
+                filled = fill_small_boundary_holes(bm_hole, max_edges=4)
                 self.assertGreater(filled, 0)
             finally:
                 bm_hole.free()
@@ -224,9 +232,9 @@ class TestSanitizerAndTopologyContractsPipeline(unittest.TestCase):
                 t1 = bm_isl.verts.new((20.001, 0.0, 0.0))
                 t2 = bm_isl.verts.new((20.0, 0.001, 0.0))
                 bm_isl.faces.new((t0, t1, t2))
-                self.assertEqual(TopologyRepairEngine.cull_subpixel_islands(bm_isl, w_crit=float("nan")), 0)
-                self.assertEqual(TopologyRepairEngine.cull_subpixel_islands(bm_isl, w_crit=float("inf")), 0)
-                culled = TopologyRepairEngine.cull_subpixel_islands(bm_isl, w_crit=0.05)
+                self.assertEqual(cull_subpixel_islands(bm_isl, w_crit=float("nan")), 0)
+                self.assertEqual(cull_subpixel_islands(bm_isl, w_crit=float("inf")), 0)
+                culled = cull_subpixel_islands(bm_isl, w_crit=0.05)
                 self.assertEqual(culled, 1)
                 self.assertEqual(len(bm_isl.faces), 1)
             finally:
@@ -239,7 +247,7 @@ class TestSanitizerAndTopologyContractsPipeline(unittest.TestCase):
                 t2 = bm_ext.verts.new((0.0, 0.001, 0.0))
                 bm_ext.faces.new((t0, t1, t2))
                 # Extinction guard keeps the sole surviving island
-                self.assertEqual(TopologyRepairEngine.cull_subpixel_islands(bm_ext, w_crit=1.0), 0)
+                self.assertEqual(cull_subpixel_islands(bm_ext, w_crit=1.0), 0)
                 self.assertEqual(len(bm_ext.faces), 1)
             finally:
                 bm_ext.free()
@@ -261,7 +269,7 @@ class TestSanitizerAndTopologyContractsPipeline(unittest.TestCase):
                     enable_split_non_manifold=False,
                     enable_triangulate_ngons=True,
                 )
-                res = TopologyRepairEngine.execute_tier1_topological_repair(bm_t1, options=opts)
+                res = execute_tier1_topological_repair(bm_t1, options=opts)
                 self.assertEqual(res["split_non_manifold_edges"], 0)
                 self.assertGreaterEqual(res["triangulated_ngons"], 1)
                 self.assertTrue(all(len(f.verts) == 3 for f in bm_t1.faces))
@@ -292,7 +300,7 @@ class TestSanitizerAndTopologyContractsPipeline(unittest.TestCase):
             arm_mod.object = arm
 
             self.assertEqual(_count_triangles(mesh), 12)
-            clamp_res = WeightSanitizer.normalize_and_clamp_weights(obj, max_influences=4)
+            clamp_res = normalize_and_clamp_weights(obj, max_influences=4)
             self.assertIsInstance(clamp_res, dict)
             groups = mesh.vertices[0].groups
             self.assertLessEqual(len(groups), 4)

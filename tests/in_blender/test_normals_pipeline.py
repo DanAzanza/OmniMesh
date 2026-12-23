@@ -11,13 +11,21 @@ import unittest
 if TYPE_CHECKING:
     import bmesh
     import bpy
-    from core.normals import NormalManager
+    from core.normals import (
+        _kdtree_normal_transfer_fallback,
+        ensure_sharp_edge_attribute,
+        reproject_custom_split_normals,
+    )
     from tests.in_blender.fixtures import in_blender_sandbox
 else:
     try:
         import bmesh
         import bpy
-        from core.normals import NormalManager
+        from core.normals import (
+            _kdtree_normal_transfer_fallback,
+            ensure_sharp_edge_attribute,
+            reproject_custom_split_normals,
+        )
         from tests.in_blender.fixtures import in_blender_sandbox
     except ImportError:
         bmesh = None  # type: ignore
@@ -63,7 +71,7 @@ class TestNormalsPipeline(unittest.TestCase):
             if "sharp_edge" in mesh.attributes:
                 mesh.attributes.remove(mesh.attributes["sharp_edge"])
 
-            attr = NormalManager.ensure_sharp_edge_attribute(mesh)
+            attr = ensure_sharp_edge_attribute(mesh)
             self.assertIsNotNone(attr, "ensure_sharp_edge_attribute must return the attribute.")
             self.assertIn("sharp_edge", mesh.attributes)
             self.assertEqual(mesh.attributes["sharp_edge"].domain, "EDGE")
@@ -95,7 +103,7 @@ class TestNormalsPipeline(unittest.TestCase):
             lod1_obj.data.polygons.foreach_set("use_smooth", [True] * len(lod1_obj.data.polygons))
 
             # Execute normal transfer
-            success = NormalManager.reproject_custom_split_normals(lod1_obj, lod0_obj, context=bpy.context)
+            success = reproject_custom_split_normals(lod1_obj, lod0_obj, context=bpy.context)
             self.assertTrue(success, "Normal reprojection must report success.")
 
             # Target mesh must have sharp_edge attribute, custom normals, and aligned loop normals
@@ -117,7 +125,7 @@ class TestNormalsPipeline(unittest.TestCase):
             lod0_obj = create_test_cylinder("SM_KDTreeSource", segments=24)
             lod1_obj = create_test_cylinder("SM_KDTreeTarget", segments=8)
 
-            success = NormalManager._kdtree_normal_transfer_fallback(lod1_obj, lod0_obj)
+            success = _kdtree_normal_transfer_fallback(lod1_obj, lod0_obj)
             self.assertTrue(success, "KDTree normal fallback must return True.")
             lod1_mesh = lod1_obj.data
             self.assertIn("sharp_edge", lod1_mesh.attributes)

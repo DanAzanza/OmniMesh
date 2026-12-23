@@ -19,30 +19,25 @@ logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     import bpy
-    from bpy.types import BlendData
     from mathutils import Matrix, Vector
 else:
     try:
         import bpy
-        from bpy.types import BlendData
         from mathutils import Matrix, Vector
     except ImportError:
         bpy = None
-        BlendData = object
         Matrix = None
         Vector = None
 
 from .compat import invert_matrix_or_none
-from .exceptions import CollectionHierarchyError, DependencyInjectionError
-from .mesh_merge import MeshMergeEngine, get_rest_world_matrix_for_static
-from .pivot import PivotPreservationEngine
+from .exceptions import CollectionHierarchyError
+from .mesh_merge import get_rest_world_matrix_for_static
+from .pivot import clone_pivot_empty, identify_pivots_and_sockets, reparent_sockets_to_pivot
 
 __all__ = [
     "LayerCollectionGuard",
-    "CollectionCloneDAG",
     "get_or_create_engine_import_collection",
     "safe_remove_collection_objects",
-    "MeshMergeEngine",
     "get_rest_world_matrix_for_static",
 ]
 
@@ -158,201 +153,174 @@ def _resolve_active_view_layer(
     return vl
 
 
-class CollectionCloneDAG:
-    """Manages sibling LOD collections (Model_LOD1..k) and pivot/socket preservation."""
+def get_or_create_sibling_collection(
+    root_coll: bpy.types.Collection | None,
+    tier_idx: int,
+    base_name: str,
+    scene: bpy.types.Scene | None = None,
+) -> bpy.types.Collection | None:
+    """Creates or retrieves a sibling collection for LOD tier i (e.g. Model_LOD1)."""
+    if bpy is None:
+        return None
+    tier_name = f"{base_name}_LOD{tier_idx}" if tier_idx > 0 else base_name
+    existing = bpy.data.collections.get(tier_name)
+    if existing is not None:
+        return existing
 
-    @classmethod
-    def get_or_create_sibling_collection(
-        cls,
-        root_coll: bpy.types.Collection | None,
-        tier_idx: int,
-        base_name: str,
-        scene: bpy.types.Scene | None = None,
-        *,
-        blend_data: BlendData,
-    ) -> bpy.types.Collection | None:
-        """Creates or retrieves a sibling collection for LOD tier i (e.g. Model_LOD1)."""
-        if blend_data is None:
-            raise DependencyInjectionError("get_or_create_sibling_collection requires explicit blend_data injection.")
-
-        tier_name = f"{base_name}_LOD{tier_idx}" if tier_idx > 0 else base_name
-        existing = blend_data.collections.get(tier_name)
-        if existing is not None:
-            return existing
-
-        target_coll = blend_data.collections.new(tier_name)
-        base_container = blend_data.collections.get(base_name)
-        if base_container is not None and base_container != target_coll and tier_idx > 0:
-            if target_coll.name not in base_container.children:
-                base_container.children.link(target_coll)
-            return target_coll
-
-        if cls._link_under_parent_collection(root_coll, target_coll, blend_data):
-            return target_coll
-
-        sc = scene or (blend_data.scenes[0] if len(blend_data.scenes) > 0 else None)
-        if sc and sc.collection and sc.collection.children is not None:
-            sc.collection.children.link(target_coll)
+    target_coll = bpy.data.collections.new(tier_name)
+    base_container = bpy.data.collections.get(base_name)
+    if base_container is not None and base_container != target_coll and tier_idx > 0:
+        if target_coll.name not in base_container.children:
+            base_container.children.link(target_coll)
         return target_coll
 
-    @staticmethod
-    def _link_under_parent_collection(
-        root_coll: bpy.types.Collection | None,
-        target_coll: bpy.types.Collection,
-        blend_data: BlendData,
-    ) -> bool:
-        """Links target_coll alongside root_coll inside its parent collection if present."""
-        if root_coll is None:
-            return False
-        for parent_c in blend_data.collections:
-            if root_coll.name in parent_c.children:
-                parent_c.children.link(target_coll)
-                return True
+    if _link_under_parent_collection(root_coll, target_coll):
+        return target_coll
+
+    sc = scene or (bpy.data.scenes[0] if len(bpy.data.scenes) > 0 else None)
+    if sc and sc.collection and sc.collection.children is not None:
+        sc.collection.children.link(target_coll)
+    return target_coll
+
+
+def _link_under_parent_collection(
+    root_coll: bpy.types.Collection | None,
+    target_coll: bpy.types.Collection,
+) -> bool:
+    """Links target_coll alongside root_coll inside its parent collection if present."""
+    if root_coll is None:
         return False
+    for parent_c in bpy.data.collections:
+        if root_coll.name in parent_c.children:
+            parent_c.children.link(target_coll)
+            return True
+    return False
 
-    @classmethod
-    def clone_collection_hierarchy(
-        cls,
-        root_coll: bpy.types.Collection | None,
-        target_coll: bpy.types.Collection | None,
-        tier_idx: int,
-        base_name: str,
-        armature_obj: bpy.types.Object | None = None,
-        pivot_obj: bpy.types.Object | None = None,
-        context: bpy.types.Context | None = None,
-        *,
-        blend_data: BlendData,
-    ) -> dict[str, Any]:
-        """Clones Pivot Empty and Sockets from root_coll into target_coll for a given LOD tier."""
-        _ = armature_obj
-        if blend_data is None:
-            raise DependencyInjectionError("clone_collection_hierarchy requires explicit blend_data injection.")
-        if not bpy or not root_coll or not target_coll:
-            return {"source_meshes": [], "pivot": None, "sockets": [], "target_collection": target_coll}
 
-        pivot_src, sockets_src, meshes_src, _ = PivotPreservationEngine.identify_pivots_and_sockets(root_coll)
-        active_pivot = pivot_src or pivot_obj
+def clone_collection_hierarchy(
+    root_coll: bpy.types.Collection | None,
+    target_coll: bpy.types.Collection | None,
+    tier_idx: int,
+    base_name: str,
+    armature_obj: bpy.types.Object | None = None,
+    pivot_obj: bpy.types.Object | None = None,
+    context: bpy.types.Context | None = None,
+) -> dict[str, Any]:
+    """Clones Pivot Empty and Sockets from root_coll into target_coll for a given LOD tier."""
+    _ = armature_obj
+    if not bpy or not root_coll or not target_coll:
+        return {"source_meshes": [], "pivot": None, "sockets": [], "target_collection": target_coll}
 
-        tier_pivot = None
-        if active_pivot:
-            tier_pivot = PivotPreservationEngine.clone_pivot_empty(
-                active_pivot, target_coll, tier_idx, base_name, blend_data=blend_data
-            )
+    pivot_src, sockets_src, meshes_src, _ = identify_pivots_and_sockets(root_coll)
+    active_pivot = pivot_src or pivot_obj
 
-        tier_sockets = []
-        if sockets_src and tier_pivot:
-            tier_sockets = PivotPreservationEngine.reparent_sockets_to_pivot(
-                sockets_src, tier_pivot, target_coll, context=context
-            )
+    tier_pivot = None
+    if active_pivot:
+        tier_pivot = clone_pivot_empty(active_pivot, target_coll, tier_idx, base_name)
 
-        return {
-            "source_meshes": meshes_src,
-            "pivot": tier_pivot,
-            "sockets": tier_sockets,
-            "target_collection": target_coll,
-        }
+    tier_sockets = []
+    if sockets_src and tier_pivot:
+        tier_sockets = reparent_sockets_to_pivot(sockets_src, tier_pivot, target_coll, context=context)
 
-    @classmethod
-    def wrap_loose_objects_into_root_collection(
-        cls,
-        objects: list[bpy.types.Object],
-        base_name: str,
-        scene: bpy.types.Scene | None = None,
-        context: bpy.types.Context | None = None,
-        *,
-        blend_data: BlendData,
-    ) -> tuple[bpy.types.Collection | None, bpy.types.Object | None]:
-        """Auto-wraps loose objects into {base_name} and instantiates an AABB bottom-center Pivot Empty."""
-        if blend_data is None:
-            raise DependencyInjectionError(
-                "wrap_loose_objects_into_root_collection requires explicit blend_data injection."
-            )
-        if not objects:
-            return None, None
+    return {
+        "source_meshes": meshes_src,
+        "pivot": tier_pivot,
+        "sockets": tier_sockets,
+        "target_collection": target_coll,
+    }
 
-        sc = scene or (blend_data.scenes[0] if len(blend_data.scenes) > 0 else None)
-        coll = cls._ensure_wrapped_root_collection(objects, base_name, sc, blend_data)
 
-        pivot_src, _, _, _ = PivotPreservationEngine.identify_pivots_and_sockets(coll)
-        if pivot_src:
-            return coll, pivot_src
+def wrap_loose_objects_into_root_collection(
+    objects: list[bpy.types.Object],
+    base_name: str,
+    scene: bpy.types.Scene | None = None,
+    context: bpy.types.Context | None = None,
+) -> tuple[bpy.types.Collection | None, bpy.types.Object | None]:
+    """Auto-wraps loose objects into {base_name} and instantiates an AABB bottom-center Pivot Empty."""
+    if not objects or bpy is None:
+        return None, None
 
-        pivot_coords = _compute_objects_bottom_center(objects)
-        pivot_obj = cls._spawn_bottom_pivot(base_name, pivot_coords, coll, blend_data)
-        vl = _resolve_active_view_layer(context, sc)
-        if vl:
-            try:
-                vl.update()
-            except (RuntimeError, AttributeError) as exc:
-                logger.error("View layer update failed: %s", exc)
-                raise CollectionHierarchyError(f"View layer update failed: {exc}") from exc
+    sc = scene or (bpy.data.scenes[0] if len(bpy.data.scenes) > 0 else None)
+    coll = _ensure_wrapped_root_collection(objects, base_name, sc)
 
-        cls._parent_loose_objects_to_pivot(objects, pivot_obj, pivot_coords, has_view_layer=vl is not None)
-        return coll, pivot_obj
+    pivot_src, _, _, _ = identify_pivots_and_sockets(coll)
+    if pivot_src:
+        return coll, pivot_src
 
-    @staticmethod
-    def _ensure_wrapped_root_collection(
-        objects: list[bpy.types.Object],
-        base_name: str,
-        sc: bpy.types.Scene | None,
-        blend_data: BlendData,
-    ) -> bpy.types.Collection:
-        """Links loose objects exclusively into the root asset collection."""
-        coll = blend_data.collections.get(base_name)
-        if coll is None:
-            coll = blend_data.collections.new(base_name)
-            if sc and sc.collection and sc.collection.children is not None:
-                sc.collection.children.link(coll)
+    pivot_coords = _compute_objects_bottom_center(objects)
+    pivot_obj = _spawn_bottom_pivot(base_name, pivot_coords, coll)
+    vl = _resolve_active_view_layer(context, sc)
+    if vl:
+        try:
+            vl.update()
+        except (RuntimeError, AttributeError) as exc:
+            logger.error("View layer update failed: %s", exc)
+            raise CollectionHierarchyError(f"View layer update failed: {exc}") from exc
 
-        coll["_is_lod_root"] = True
-        for obj in objects:
-            if obj.name not in coll.objects:
-                coll.objects.link(obj)
-            for c in list(obj.users_collection or []):
-                if c != coll:
-                    c.objects.unlink(obj)
-            if sc and sc.collection and obj.name in sc.collection.objects:
-                sc.collection.objects.unlink(obj)
-        return coll
+    _parent_loose_objects_to_pivot(objects, pivot_obj, pivot_coords, has_view_layer=vl is not None)
+    return coll, pivot_obj
 
-    @staticmethod
-    def _spawn_bottom_pivot(
-        base_name: str,
-        pivot_coords: tuple[float, float, float],
-        coll: bpy.types.Collection,
-        blend_data: BlendData,
-    ) -> bpy.types.Object:
-        """Creates and links the root Pivot Empty at pivot_coords."""
-        pivot_loc = Vector(pivot_coords) if Vector is not None else pivot_coords
-        pivot_obj = blend_data.objects.new(f"{base_name}_Pivot", None)
-        pivot_obj.empty_display_type = "ARROWS"
-        pivot_obj.empty_display_size = 0.5
-        pivot_obj.location = pivot_loc
-        pivot_obj["is_pivot"] = True
-        pivot_obj["_is_pivot"] = True
-        coll.objects.link(pivot_obj)
-        return pivot_obj
 
-    @staticmethod
-    def _parent_loose_objects_to_pivot(
-        objects: list[bpy.types.Object],
-        pivot_obj: bpy.types.Object,
-        pivot_coords: tuple[float, float, float],
-        *,
-        has_view_layer: bool,
-    ) -> None:
-        """Parents top-level objects cleanly under pivot_obj preserving world transforms."""
-        parent_inv: object = None
-        if has_view_layer:
-            parent_inv = invert_matrix_or_none(pivot_obj.matrix_world)
-        elif Matrix is not None:
-            parent_inv = invert_matrix_or_none(Matrix.Translation(pivot_coords))
+def _ensure_wrapped_root_collection(
+    objects: list[bpy.types.Object],
+    base_name: str,
+    sc: bpy.types.Scene | None,
+) -> bpy.types.Collection:
+    """Links loose objects exclusively into the root asset collection."""
+    coll = bpy.data.collections.get(base_name)
+    if coll is None:
+        coll = bpy.data.collections.new(base_name)
+        if sc and sc.collection and sc.collection.children is not None:
+            sc.collection.children.link(coll)
 
-        for obj in objects:
-            if not obj.parent and obj != pivot_obj:
-                obj.parent = pivot_obj
-                if parent_inv is not None:
-                    obj.matrix_parent_inverse = parent_inv
+    coll["_is_lod_root"] = True
+    for obj in objects:
+        if obj.name not in coll.objects:
+            coll.objects.link(obj)
+        for c in list(obj.users_collection or []):
+            if c != coll:
+                c.objects.unlink(obj)
+        if sc and sc.collection and obj.name in sc.collection.objects:
+            sc.collection.objects.unlink(obj)
+    return coll
+
+
+def _spawn_bottom_pivot(
+    base_name: str,
+    pivot_coords: tuple[float, float, float],
+    coll: bpy.types.Collection,
+) -> bpy.types.Object:
+    """Creates and links the root Pivot Empty at pivot_coords."""
+    pivot_loc = Vector(pivot_coords) if Vector is not None else pivot_coords
+    pivot_obj = bpy.data.objects.new(f"{base_name}_Pivot", None)
+    pivot_obj.empty_display_type = "ARROWS"
+    pivot_obj.empty_display_size = 0.5
+    pivot_obj.location = pivot_loc
+    pivot_obj["is_pivot"] = True
+    pivot_obj["_is_pivot"] = True
+    coll.objects.link(pivot_obj)
+    return pivot_obj
+
+
+def _parent_loose_objects_to_pivot(
+    objects: list[bpy.types.Object],
+    pivot_obj: bpy.types.Object,
+    pivot_coords: tuple[float, float, float],
+    *,
+    has_view_layer: bool,
+) -> None:
+    """Parents top-level objects cleanly under pivot_obj preserving world transforms."""
+    parent_inv: object = None
+    if has_view_layer:
+        parent_inv = invert_matrix_or_none(pivot_obj.matrix_world)
+    elif Matrix is not None:
+        parent_inv = invert_matrix_or_none(Matrix.Translation(pivot_coords))
+
+    for obj in objects:
+        if not obj.parent and obj != pivot_obj:
+            obj.parent = pivot_obj
+            if parent_inv is not None:
+                obj.matrix_parent_inverse = parent_inv
 
 
 def _tag_root_collection_role(
@@ -384,15 +352,16 @@ def _tag_root_collection_role(
 def _ensure_child_collection(
     parent_col: bpy.types.Collection,
     name: str,
-    blend_data: BlendData,
     label: str,
     *,
     unlink_from: bpy.types.Collection | None = None,
 ) -> bpy.types.Collection:
     """Retrieves or creates collection `name`, ensures linkage under `parent_col`, and prunes stray link."""
-    col = blend_data.collections.get(name)
+    if bpy is None:
+        raise CollectionHierarchyError(f"{label} collection '{name}' unavailable without bpy.")
+    col = bpy.data.collections.get(name)
     if col is None:
-        col = blend_data.collections.new(name)
+        col = bpy.data.collections.new(name)
         parent_col.children.link(col)
         return col
 
@@ -431,13 +400,9 @@ def get_or_create_engine_import_collection(
     role: str,
     use_lod0_suffix: bool = True,
     bpy_module: object = None,
-    *,
-    blend_data: BlendData,
 ) -> bpy.types.Collection | None:
     """Finds or creates a collection adhering to OmniMesh's neutral engine package hierarchy."""
     _ = bpy_module
-    if blend_data is None:
-        raise DependencyInjectionError("get_or_create_engine_import_collection requires explicit blend_data injection.")
     if not context_or_scene:
         return None
 
@@ -450,7 +415,7 @@ def get_or_create_engine_import_collection(
 
     clean_asset = asset_name.strip() or "Asset"
     role_upper = role.upper()
-    root_col = _ensure_child_collection(scene.collection, clean_asset, blend_data, "Root")
+    root_col = _ensure_child_collection(scene.collection, clean_asset, "Root")
     _tag_root_collection_role(root_col, clean_asset, role_upper, scene.collection.children)
 
     if role_upper in ("ROOT", "PACKAGE_ROOT", "MODEL_ROOT"):
@@ -459,11 +424,11 @@ def get_or_create_engine_import_collection(
     sub_name = _resolve_role_subcollection_name(clean_asset, role, use_lod0_suffix)
     parent_col = root_col
     if role_upper in _CONFIG_CHILD_ROLES:
-        config_col = _ensure_child_collection(root_col, f"{clean_asset}_Config", blend_data, "Config")
+        config_col = _ensure_child_collection(root_col, f"{clean_asset}_Config", "Config")
         config_col["_omnimesh_role"] = "CONFIG"
         parent_col = config_col
 
-    sub_col = _ensure_child_collection(parent_col, sub_name, blend_data, "Subcollection", unlink_from=root_col)
+    sub_col = _ensure_child_collection(parent_col, sub_name, "Subcollection", unlink_from=root_col)
     sub_col["_omnimesh_role"] = role_upper
     return sub_col
 
@@ -474,30 +439,30 @@ class _DatablockContainerProto(Protocol):
     def __contains__(self, item: object) -> bool: ...
 
 
-def _get_datablock_container(blend_data: BlendData, obj_type: str) -> _DatablockContainerProto | None:
+def _get_datablock_container(obj_type: str) -> _DatablockContainerProto | None:
     """Maps an object type to its BlendData datablock collection in O(1)."""
     container: object | None = None
     try:
         if obj_type == "MESH":
-            container = blend_data.meshes
+            container = bpy.data.meshes
         elif obj_type == "LIGHT":
-            container = blend_data.lights
+            container = bpy.data.lights
         elif obj_type == "CAMERA":
-            container = blend_data.cameras
+            container = bpy.data.cameras
         elif obj_type == "ARMATURE":
-            container = blend_data.armatures
+            container = bpy.data.armatures
         elif obj_type in ("CURVE", "FONT", "SURFACE"):
-            container = blend_data.curves
+            container = bpy.data.curves
         elif obj_type == "LATTICE":
-            container = blend_data.lattices
+            container = bpy.data.lattices
         elif obj_type == "META":
-            container = blend_data.metaballs
+            container = bpy.data.metaballs
     except AttributeError:
         return None
     return cast(_DatablockContainerProto, container) if container is not None else None
 
 
-def _remove_single_collection_object(obj: bpy.types.Object, blend_data: BlendData) -> None:
+def _remove_single_collection_object(obj: bpy.types.Object) -> None:
     """Unparents, removes an object, and releases its single-user datablock in O(1)."""
     for child in list(obj.children or []):
         if child:
@@ -515,11 +480,11 @@ def _remove_single_collection_object(obj: bpy.types.Object, blend_data: BlendDat
             data_name = data.name
 
     obj_type = obj.type if data_to_remove is not None else ""
-    blend_data.objects.remove(obj, do_unlink=True)
+    bpy.data.objects.remove(obj, do_unlink=True)
     if data_to_remove is None:
         return
 
-    container = _get_datablock_container(blend_data, obj_type)
+    container = _get_datablock_container(obj_type)
     if container is None:
         return
     try:
@@ -534,14 +499,10 @@ def safe_remove_collection_objects(
     col: bpy.types.Collection | None,
     bpy_module: object = None,
     predicate: Callable[[bpy.types.Object], bool] | None = None,
-    *,
-    blend_data: BlendData,
 ) -> int:
     """Safely removes collection objects matching predicate along with single-user datablocks."""
     _ = bpy_module
-    if blend_data is None:
-        raise DependencyInjectionError("safe_remove_collection_objects requires explicit blend_data injection.")
-    if col is None:
+    if col is None or bpy is None:
         return 0
 
     removed = 0
@@ -558,7 +519,7 @@ def safe_remove_collection_objects(
             except (RuntimeError, ReferenceError) as deselect_err:
                 deselect_failed_count += 1
                 last_deselect_err = f"{obj_name}: {deselect_err}"
-            _remove_single_collection_object(obj, blend_data)
+            _remove_single_collection_object(obj)
             removed += 1
         except CollectionHierarchyError:
             raise

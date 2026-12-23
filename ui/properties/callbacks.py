@@ -34,7 +34,6 @@ try:
     from ..utils import (
         get_asset_base_meshes,
         get_asset_existing_lods,
-        resolve_blend_data,
         resolve_effective_asset_name,
         tag_view3d_redraw,
     )
@@ -58,7 +57,6 @@ except (ImportError, ValueError):
     from ui.utils import (
         get_asset_base_meshes,
         get_asset_existing_lods,
-        resolve_blend_data,
         resolve_effective_asset_name,
         tag_view3d_redraw,
     )
@@ -642,11 +640,11 @@ def on_virtual_distance_updated(self: Any, context: Any) -> None:
     except (ImportError, ValueError):
         from core.simulator import LODSimulatorEngine
 
-    bdata = resolve_blend_data(context)
+    bdata = bpy.data if bpy is not None else None
     if bdata is None:
         return
     dist = float(self.virtual_distance_override)
-    summary = LODSimulatorEngine.evaluate_distance_scrub(context, dist, blend_data=bdata)
+    summary = LODSimulatorEngine.evaluate_distance_scrub(context, dist)
     props.last_scrub_status = (
         f"Active: {summary['root_name']} (LOD{summary['current_tier']}, "
         f"{summary['active_tris']:,} tris, {summary['distance_m']:.1f}m)"

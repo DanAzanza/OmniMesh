@@ -82,7 +82,7 @@ def run_live_mcp_pipeline_tests() -> str:
         props.export_base_name = "Suzanne"
         project_preset_tiers(props, bpy.context, asset_name="Suzanne")
 
-        success, msg = generate_all_lods(bpy.context, props, [monkey], base_name="Suzanne", blend_data=bpy.data)
+        success, msg = generate_all_lods(bpy.context, props, [monkey], base_name="Suzanne")
         assert success, f"LOD generation failed: {msg}"
 
         # Verify created LOD collections
@@ -112,20 +112,19 @@ def run_live_mcp_pipeline_tests() -> str:
     # Step 3: Bake PBR Impostor Textures
     tmp_dir = tempfile.mkdtemp(prefix="om_mcp_test_")
     try:
-        from core.impostor import ImpostorManager
-        from core.impostor_baker import ImpostorAtlasBaker
+        from core.impostor import generate_impostor_for_objects
+        from core.impostor_baker import bake_impostor_textures
 
-        imp_obj = ImpostorManager.generate_impostor_for_objects(
+        imp_obj = generate_impostor_for_objects(
             mesh_objs=[monkey],
             base_name="Suzanne",
             mode="ORTHO_3_AXES",
             target_engine="UE5",
             atlas_resolution=512,
             scene=bpy.context.scene,
-            blend_data=bpy.data,
         )
 
-        bake_results = ImpostorAtlasBaker.bake_impostor_textures(
+        bake_results = bake_impostor_textures(
             mesh_objs=[monkey],
             base_name="Suzanne",
             impostor_obj=imp_obj,
@@ -134,7 +133,6 @@ def run_live_mcp_pipeline_tests() -> str:
             atlas_resolution=512,
             target_engine="UE5",
             dilation_iterations=2,
-            blend_data=bpy.data,
         )
 
         assert "BaseColor" in bake_results, "BaseColor map was not generated"
@@ -167,14 +165,14 @@ def run_live_mcp_pipeline_tests() -> str:
         # Scrub at 10m, 40m, 120m
         scrub_evals = []
         for dist in [10.0, 40.0, 120.0]:
-            LODSimulatorEngine.evaluate_distance_scrub(bpy.context, dist, blend_data=bpy.data)
+            LODSimulatorEngine.evaluate_distance_scrub(bpy.context, dist)
             # Query collection visibility
             visible_cols = [
                 c.name for c in bpy.data.collections if "Suzanne" in c.name and not getattr(c, "hide_viewport", False)
             ]
             scrub_evals.append({"distance": dist, "visible_collections": visible_cols})
 
-        LODSimulatorEngine.reset_distance_scrub(bpy.context, blend_data=bpy.data)
+        LODSimulatorEngine.reset_distance_scrub(bpy.context)
         results["tests"]["distance_scrubber"] = {
             "status": "PASS",
             "evaluations": scrub_evals,

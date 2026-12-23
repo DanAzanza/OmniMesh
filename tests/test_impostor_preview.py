@@ -7,7 +7,7 @@ from __future__ import annotations
 import math
 from unittest.mock import MagicMock, patch
 
-from core.impostor_math import ImpostorMath
+from core.impostor_math import vector_to_hemi_octahedral
 from core.impostor_preview import (
     safe_load_image,
     setup_impostor_preview_rig,
@@ -19,17 +19,14 @@ from core.impostor_preview import (
 
 def test_preview_rig_headless_safety():
     """Verify that all preview rig functions fail safely and gracefully without throwing errors in headless/no-bpy environments."""
-    from tests.conftest import MockBlendData
+    assert safe_load_image("") is None
+    assert safe_load_image("non_existent_path.png") is None
 
-    bdata = MockBlendData()
-    assert safe_load_image("", blend_data=bdata) is None
-    assert safe_load_image("non_existent_path.png", blend_data=bdata) is None
+    assert setup_impostor_tracking(None) is None
+    assert setup_preview_turntable(None, (0.0, 0.0, 0.0), 5.0, 2.0) is False
 
-    assert setup_impostor_tracking(None, blend_data=bdata) is None
-    assert setup_preview_turntable(None, (0.0, 0.0, 0.0), 5.0, 2.0, blend_data=bdata) is False
-
-    assert setup_impostor_preview_rig(None, [], "Test", "/tmp", blend_data=bdata) == {}
-    assert teardown_impostor_preview_rig(None, "Test", blend_data=bdata) is False
+    assert setup_impostor_preview_rig(None, [], "Test", "/tmp") == {}
+    assert teardown_impostor_preview_rig(None, "Test") is False
 
     from ui.impostor_viewport_ops import (
         is_impostor_viewport_timer_running,
@@ -73,7 +70,7 @@ def test_octahedral_preview_math_ground_truth():
         row = int(math.floor(min(0.999, max(0.0, v)) * grid_size))
 
         # Reference ImpostorMath output
-        ref_u, ref_v = ImpostorMath.vector_to_hemi_octahedral((vx, vy, vz))
+        ref_u, ref_v = vector_to_hemi_octahedral((vx, vy, vz))
         ref_col = int(math.floor(min(0.999, max(0.0, ref_u)) * grid_size))
         ref_row = int(math.floor(min(0.999, max(0.0, ref_v)) * grid_size))
 
@@ -114,6 +111,7 @@ def test_mock_preview_material_construction(monkeypatch):
     mock_blend_data = MagicMock()
     mock_blend_data.materials.get.return_value = None
     mock_blend_data.materials.new.return_value = mock_mat
+    mock_bpy.data = mock_blend_data
 
     import core.impostor_preview as preview_module
     import core.impostor_preview_material as preview_mat_module
@@ -129,7 +127,6 @@ def test_mock_preview_material_construction(monkeypatch):
         orm_path=None,
         grid_size=8,
         target_engine="UE5",
-        blend_data=mock_blend_data,
     )
 
     assert mat is not None
@@ -140,25 +137,10 @@ def test_mock_preview_material_construction(monkeypatch):
     assert mock_links.new.called
 
 
-def test_impostor_preview_pure_di_missing_blend_data_fails_closed():
-    """Verify pure DI fail-closed invariants raise DependencyInjectionError when blend_data is None."""
-    from typing import Any, cast
+def test_safe_load_image_corrupt_png_raises_bake_error():
+    """Verify preview material error handling on invalid paths."""
     import pytest
-    import core.impostor_preview as preview_mod
-    from core.exceptions import DependencyInjectionError, ImpostorBakeError
-
-    with pytest.raises(DependencyInjectionError, match="blend_data"):
-        preview_mod.safe_load_image("dummy.png", blend_data=cast(Any, None))
-    with pytest.raises(DependencyInjectionError, match="blend_data"):
-        preview_mod.create_octahedral_preview_material("M_Fail", "dummy.png", blend_data=cast(Any, None))
-    with pytest.raises(DependencyInjectionError, match="blend_data"):
-        preview_mod.setup_impostor_preview_rig(None, [], "Test", "/tmp", blend_data=cast(Any, None))
-    with pytest.raises(DependencyInjectionError, match="blend_data"):
-        preview_mod.teardown_impostor_preview_rig(None, "Test", blend_data=cast(Any, None))
-    with pytest.raises(DependencyInjectionError, match="blend_data"):
-        preview_mod.setup_impostor_tracking(None, blend_data=cast(Any, None))
-    with pytest.raises(DependencyInjectionError, match="blend_data"):
-        preview_mod.setup_preview_turntable(None, (0.0, 0.0, 0.0), 5.0, 2.0, blend_data=cast(Any, None))
+    from core.exceptions import ImpostorBakeError
 
     import tempfile
     from pathlib import Path
@@ -173,9 +155,9 @@ def test_impostor_preview_pure_di_missing_blend_data_fails_closed():
         bad_bdata.images = MagicMock()
         bad_bdata.images.__iter__.return_value = iter([])
         bad_bdata.images.load.side_effect = RuntimeError("corrupt png")
-        with patch.object(preview_mat_mod, "bpy", MagicMock()):
+        with patch.object(preview_mat_mod, "bpy", MagicMock(data=bad_bdata)):
             with pytest.raises(ImpostorBakeError):
-                preview_mod.safe_load_image(str(tmp_png), blend_data=bad_bdata)
+                preview_mat_mod.safe_load_image(str(tmp_png))
     finally:
         tmp_png.unlink(missing_ok=True)
 
@@ -186,7 +168,7 @@ def test_impostor_preview_pure_di_lifecycle_with_mock_blend_data(tmp_path, monke
     from tests.conftest import MockBlendData, MockMeshObject
 
     mock_bdata = MockBlendData()
-    mock_bpy = MagicMock()
+    mock_bpy = MagicMock(data=mock_bdata)
     import core.impostor_preview_material as preview_mat_module
 
     monkeypatch.setattr(preview_mod, "bpy", mock_bpy)
@@ -205,7 +187,6 @@ def test_impostor_preview_pure_di_lifecycle_with_mock_blend_data(tmp_path, monke
         mesh_objs=[mesh_obj],
         base_name="SM_Asset",
         texture_dir=str(tmp_path),
-        blend_data=mock_bdata,
     )
 
     assert rig_info != {}
@@ -218,7 +199,6 @@ def test_impostor_preview_pure_di_lifecycle_with_mock_blend_data(tmp_path, monke
     success = preview_mod.teardown_impostor_preview_rig(
         context=None,
         base_name="SM_Asset",
-        blend_data=mock_bdata,
     )
     assert success is True
     assert "SM_Asset_Preview_Rig" not in mock_bdata.collections
@@ -252,6 +232,7 @@ def test_octahedral_material_viewport_incoming_sphere_and_unity_unbound(monkeypa
     mock_bdata = MagicMock()
     mock_bdata.materials.get.return_value = None
     mock_bdata.materials.new.return_value = mock_mat
+    mock_bpy.data = mock_bdata
     monkeypatch.setattr(preview_mat_module, "bpy", mock_bpy)
 
     mat = preview_mat_module.create_octahedral_preview_material(
@@ -262,7 +243,6 @@ def test_octahedral_material_viewport_incoming_sphere_and_unity_unbound(monkeypa
         mode="OCTAHEDRAL_SPHERE",
         view_dir_mode="VIEWPORT_INCOMING",
         allow_unbound_tex_nodes=True,
-        blend_data=mock_bdata,
     )
 
     assert mat is mock_mat
@@ -284,7 +264,7 @@ def test_turntable_validation_slotted_action_linear_euler_unwrap_and_rollback(mo
 
     bdata = MagicMock()
     with pytest.raises(ValueError, match="num_frames"):
-        preview_mod.setup_preview_turntable(MagicMock(), (0.0, 0.0, 0.0), 5.0, 2.0, num_frames=0, blend_data=bdata)
+        preview_mod.setup_preview_turntable(MagicMock(), (0.0, 0.0, 0.0), 5.0, 2.0, num_frames=0)
 
     kp = SimpleNamespace(interpolation="BEZIER")
     fcurve = SimpleNamespace(data_path="location", array_index=0, keyframe_points=[kp])
@@ -320,11 +300,11 @@ def test_turntable_validation_slotted_action_linear_euler_unwrap_and_rollback(mo
 
     fake_mathutils = MagicMock()
     with (
-        patch.object(preview_mod, "bpy", MagicMock()),
+        patch.object(preview_mod, "bpy", MagicMock(data=bdata)),
         patch.object(preview_mod, "mathutils", fake_mathutils),
         patch.object(preview_mod, "Vector", _MockDir),
     ):
-        assert preview_mod.setup_preview_turntable(cam_obj, (0.0, 0.0, 0.0), 5.0, 2.0, num_frames=4, blend_data=bdata)
+        assert preview_mod.setup_preview_turntable(cam_obj, (0.0, 0.0, 0.0), 5.0, 2.0, num_frames=4)
 
     assert kp.interpolation == "LINEAR"
     assert quat_calls[0] is None and quat_calls[1:] == [(0.1, 0.2, 0.3)] * 3
@@ -335,9 +315,9 @@ def test_turntable_validation_slotted_action_linear_euler_unwrap_and_rollback(mo
     cam_err.keyframe_insert.side_effect = RuntimeError("keyframe write aborted")
     scene_err = MagicMock(frame_start=12, frame_end=120, frame_current=33)
     bdata_err = MagicMock(scenes=[scene_err], actions=None)
-    with patch.object(preview_mod, "bpy", MagicMock()), patch.object(preview_mod, "mathutils", None):
+    with patch.object(preview_mod, "bpy", MagicMock(data=bdata_err)), patch.object(preview_mod, "mathutils", None):
         with pytest.raises(RuntimeError, match="keyframe write aborted"):
-            preview_mod.setup_preview_turntable(cam_err, (0.0, 0.0, 0.0), 5.0, 2.0, num_frames=3, blend_data=bdata_err)
+            preview_mod.setup_preview_turntable(cam_err, (0.0, 0.0, 0.0), 5.0, 2.0, num_frames=3)
     assert (scene_err.frame_start, scene_err.frame_end) == (12, 120)
     scene_err.frame_set.assert_called_once_with(33)
 
@@ -349,12 +329,13 @@ def test_preview_rig_no_collection_leak_stem_consistency_and_teardown_ownership(
     from tests.conftest import MockBlendData, MockMeshObject
 
     bdata = MockBlendData()
-    monkeypatch.setattr(preview_mod, "bpy", MagicMock())
-    monkeypatch.setattr(preview_mat_mod, "bpy", MagicMock())
+    mock_bpy = MagicMock(data=bdata)
+    monkeypatch.setattr(preview_mod, "bpy", mock_bpy)
+    monkeypatch.setattr(preview_mat_mod, "bpy", mock_bpy)
 
     # Missing BaseColor atlas -> empty dict and zero collection created
     mesh_obj = MockMeshObject("Oak_LOD0")
-    assert preview_mod.setup_impostor_preview_rig(None, [mesh_obj], "Oak", str(tmp_path), blend_data=bdata) == {}
+    assert preview_mod.setup_impostor_preview_rig(None, [mesh_obj], "Oak", str(tmp_path)) == {}
     assert "Oak_Preview_Rig" not in bdata.collections
 
     # Fallback stem match uses resolved stem consistently across all datablocks
@@ -364,7 +345,7 @@ def test_preview_rig_no_collection_leak_stem_consistency_and_teardown_ownership(
     scene = bdata.scenes[0]
     scene.objects.append(other_cam)
 
-    rig_info = preview_mod.setup_impostor_preview_rig(None, [mesh_obj], "WrongStem", str(tmp_path), blend_data=bdata)
+    rig_info = preview_mod.setup_impostor_preview_rig(None, [mesh_obj], "WrongStem", str(tmp_path))
     assert rig_info["collection"] == "Oak_Preview_Rig"
     assert rig_info["proxy_object"] == "Oak_Preview_Impostor"
     assert rig_info["camera_object"] == "Oak_Preview_Camera"
@@ -383,7 +364,7 @@ def test_preview_rig_no_collection_leak_stem_consistency_and_teardown_ownership(
     preview_cam.animation_data = MagicMock(action=orphan_act)
     preview_cam.animation_data_clear = lambda: setattr(preview_cam, "animation_data", None)
 
-    assert preview_mod.teardown_impostor_preview_rig(None, "Oak", blend_data=bdata) is True
+    assert preview_mod.teardown_impostor_preview_rig(None, "Oak") is True
     assert scene.camera is other_cam
     assert orphan_mesh_data not in bdata.meshes.values()
     assert shared_cam_data in bdata.cameras.values()
@@ -428,7 +409,7 @@ def test_preview_material_real_png_ue5_green_flip_grid_norm_and_case_dedup(tmp_p
         "b" if "BaseColor" in fp else ("n" if "Normal" in fp else "o")
     ]
 
-    mock_bpy = MagicMock()
+    mock_bpy = MagicMock(data=bdata)
     mock_bpy.path.abspath.side_effect = lambda p: p
     monkeypatch.setattr(prev_mat, "bpy", mock_bpy)
     mat = prev_mat.create_octahedral_preview_material(
@@ -438,7 +419,6 @@ def test_preview_material_real_png_ue5_green_flip_grid_norm_and_case_dedup(tmp_p
         orm_path=str(orm_png),
         grid_size=-3,
         target_engine="ue5",
-        blend_data=bdata,
     )
     assert mat is mock_mat
     assert created_nodes.get("ShaderNodeSeparateColor") == 2
@@ -458,9 +438,9 @@ def test_preview_material_real_png_ue5_green_flip_grid_norm_and_case_dedup(tmp_p
     existing = MagicMock(filepath=existing_fp)
     bdata.images.__iter__.side_effect = lambda: iter([existing])
     with patch.object(prev_mat, "reload_image_buffer") as mock_reload:
-        assert prev_mat.safe_load_image(query_fp, blend_data=bdata) is existing
+        assert prev_mat.safe_load_image(query_fp) is existing
         mock_reload.assert_called_once_with(existing)
 
         mock_reload.side_effect = ImportPipelineError("reload failed")
         with pytest.raises(ImpostorBakeError, match="Failed reloading"):
-            prev_mat.safe_load_image(str(base_png), blend_data=bdata)
+            prev_mat.safe_load_image(str(base_png))

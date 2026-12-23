@@ -10,7 +10,6 @@ from .exceptions import (
     AnimationError,
     CollectionHierarchyError,
     DecimationError,
-    DependencyInjectionError,
     ExportPipelineError,
     ImportPipelineError,
     ImpostorBakeError,
@@ -31,5 +30,4 @@ __all__ = [
     "AnimationError",
     "MaterialError",
     "ImportPipelineError",
-    "DependencyInjectionError",
 ]

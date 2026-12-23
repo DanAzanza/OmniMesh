@@ -205,7 +205,7 @@ class TestUE5UnityExportContractsPipeline(unittest.TestCase):
             self.assertEqual([o.name for o in var_payload.lod_tiers[0]], ["Pontoons_LOD0"])
 
             # Pure DI resolution with context=None
-            di_payload = AssetMeshResolver.resolve_payload(None, "Simple_Aircraft", blend_data=bpy.data)
+            di_payload = AssetMeshResolver.resolve_payload(None, "Simple_Aircraft")
             self.assertEqual({o.name for o in di_payload.lod_tiers[0]}, {"Fuselage_LOD0", "Wing_LOD0"})
 
     def test_preflight_validator_auto_asset_resolution(self) -> None:
@@ -299,10 +299,11 @@ class TestUE5UnityExportContractsPipeline(unittest.TestCase):
 
                 real_bpy = bpy
                 failing_bpy = SimpleNamespace(
+                    data=real_bpy.data,
                     ops=SimpleNamespace(
                         object=real_bpy.ops.object,
                         export_scene=SimpleNamespace(fbx=_fail_fbx),
-                    )
+                    ),
                 )
                 fail_dir = Path(tmp_dir, "fail_lodgroup")
                 with patch.object(ue5_export, "bpy", failing_bpy):

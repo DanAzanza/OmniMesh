@@ -15,16 +15,12 @@ else:
 from typing import Any
 from unittest.mock import MagicMock
 
-from core.chunk_merger import HLODClusterMerger
-from core.chunking import (
-    AdaptiveCellClusterer,
-    MeshChunkSlicer,
-    SpatialGridSpec,
-)
+from core.chunk_merger import merge_chunks_for_hlod
+from core.chunking import SpatialGridSpec, cluster_cells, slice_and_partition
 from core.compat import recenter_pivot_stationary
-from core.decimator import MeshDecimator
-from core.exceptions import DependencyInjectionError, TopologyError
-from core.normals import NormalManager
+from core.decimator import execute_decimate_qem, lock_chunk_boundaries
+from core.exceptions import TopologyError
+from core.normals import transfer_boundary_loop_normals_kdtree
 
 
 class MockVector(_MockBase):
@@ -165,22 +161,20 @@ def test_recenter_pivot_stationary_logic():
 
 def test_hlod_cluster_merger_guards():
     from typing import Any, cast
-    from tests.conftest import MockBlendData
 
-    bdata = MockBlendData()
-    assert HLODClusterMerger.merge_chunks_for_hlod([], "Test", None, blend_data=bdata) is None
-    assert HLODClusterMerger.merge_chunks_for_hlod(cast(Any, [None]), "Test", None, blend_data=bdata) is None
+    assert merge_chunks_for_hlod([], "Test", None) is None
+    assert merge_chunks_for_hlod(cast(Any, [None]), "Test", None) is None
 
 
 def test_lock_chunk_boundaries_guard():
-    assert MeshDecimator.lock_chunk_boundaries(None) == set()
+    assert lock_chunk_boundaries(None) == set()
     mock_obj = MagicMock()
     mock_obj.type = "EMPTY"
-    assert MeshDecimator.lock_chunk_boundaries(mock_obj) == set()
+    assert lock_chunk_boundaries(mock_obj) == set()
 
 
 def test_normal_manager_transfer_boundary_loop_normals_kdtree_guard():
-    assert NormalManager.transfer_boundary_loop_normals_kdtree(None, None) is False
+    assert transfer_boundary_loop_normals_kdtree(None, None) is False
 
 
 def test_decimate_qem_strict_boundary_parameters():
@@ -191,7 +185,7 @@ def test_decimate_qem_strict_boundary_parameters():
     mock_obj.vertex_groups = {"OMNIMESH_SEAM_LOCKED": MagicMock()}
 
     # Execute decimate with custom factor and cleanup_group=False
-    MeshDecimator.execute_decimate_qem(
+    execute_decimate_qem(
         mock_obj,
         target_ratio=0.5,
         use_curvature_weight=True,
@@ -216,7 +210,7 @@ def test_adaptive_cell_clustering_logic():
         (3, 0, 0): list(range(0, 50)),
     }
 
-    clusters = AdaptiveCellClusterer.cluster_cells(buckets, grid, target_polys_per_cluster=50000)
+    clusters = cluster_cells(buckets, grid, target_polys_per_cluster=50000)
 
     # 4 sparse adjacent cells merged into one quad cluster
     assert "Cluster_X0-1_Y0-1" in clusters
@@ -233,20 +227,18 @@ def test_adaptive_cell_clustering_logic():
 
 def test_mesh_chunk_slicer_di_without_bpy_data():
     """Verify slice_and_partition handles missing bpy/blend_data gracefully."""
-    from core.chunking import MeshChunkSlicer, SpatialGridSpec
-    from tests.conftest import MockBlendData
+    from core.chunking import SpatialGridSpec, slice_and_partition
 
     grid = SpatialGridSpec(num_cells_x=2, num_cells_y=2, num_cells_z=1)
     # When source_obj is None or invalid, returns empty list without error
-    chunks = MeshChunkSlicer.slice_and_partition(None, grid, "Test", None, blend_data=MockBlendData())
+    chunks = slice_and_partition(None, grid, "Test", None)
     assert chunks == []
 
 
 def test_spatial_grid_and_chunker_validation_boundaries():
-    """Verify negative/sub-1m bounds, DependencyInjectionError, partitioning_mode, and singular matrix checks."""
+    """Verify negative/sub-1m bounds, partitioning_mode, and singular matrix checks."""
     import pytest
     from core.chunking import _collect_cut_seam_vert_indices
-    from tests.conftest import MockBlendData
 
     mock_obj = MagicMock()
     mock_obj.type = "MESH"
@@ -261,13 +253,8 @@ def test_spatial_grid_and_chunker_validation_boundaries():
     assert sub_spec.num_cells_x == 4
     assert sub_spec.cell_size_x == pytest.approx(0.25)
 
-    with pytest.raises(DependencyInjectionError, match="blend_data"):
-        MeshChunkSlicer.slice_and_partition(mock_obj, sub_spec, "Asset", None, blend_data=None)  # type: ignore[arg-type]
-
     with pytest.raises(ValueError, match="Unsupported partitioning_mode"):
-        MeshChunkSlicer.slice_and_partition(
-            mock_obj, sub_spec, "Asset", None, partitioning_mode="OCTREE_BOGUS", blend_data=MockBlendData()
-        )
+        slice_and_partition(mock_obj, sub_spec, "Asset", None, partitioning_mode="OCTREE_BOGUS")
 
     assert _collect_cut_seam_vert_indices(MagicMock(), None, SpatialGridSpec()) == set()
 
@@ -284,7 +271,7 @@ def test_spatial_grid_and_chunker_validation_boundaries():
     with (
         patch.object(chunking_mod, "bpy", MagicMock()),
         patch.object(chunking_mod, "bmesh", MagicMock()),
-        patch.object(chunking_mod.ModifierManager, "get_evaluated_mesh", return_value=(fake_eval_mesh, None)),
+        patch.object(chunking_mod, "get_evaluated_mesh", return_value=(fake_eval_mesh, None)),
     ):
         with pytest.raises(TopologyError, match="Singular world matrix"):
-            MeshChunkSlicer.slice_and_partition(singular_obj, sub_spec, "Asset", None, blend_data=MockBlendData())
+            slice_and_partition(singular_obj, sub_spec, "Asset", None)

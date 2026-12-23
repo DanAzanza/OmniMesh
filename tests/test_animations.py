@@ -13,7 +13,19 @@ else:
 import math
 import numpy as np
 
-from core.animations import AnimationRigSanitizer, _safe_invert_matrix
+from core.animations import (
+    _safe_invert_matrix,
+    bake_deform_animation,
+    create_action_fcurve,
+    enforce_quaternion_continuity,
+    functional_rdp_reduce,
+    get_action_fcurves,
+    get_deform_bone_names,
+    sanitize_action_name,
+    setup_clean_nla_export,
+    snap_action_to_integer_frames,
+    validate_action_bounds,
+)
 
 
 class DummyKeyframePoint(_MockBase):
@@ -69,13 +81,13 @@ class DummyArmature(_MockBase):
 
 
 def test_sanitize_action_name():
-    assert AnimationRigSanitizer.sanitize_action_name("Run Cycle! 01") == "Run_Cycle__01"
-    assert AnimationRigSanitizer.sanitize_action_name("Walk-Forward.001") == "Walk_Forward_001"
-    assert AnimationRigSanitizer.sanitize_action_name("___") == "Anim_Action"
-    assert AnimationRigSanitizer.sanitize_action_name("") == "Anim_Action"
-    assert AnimationRigSanitizer.sanitize_action_name(None) == "Anim_Action"  # type: ignore
-    assert AnimationRigSanitizer.sanitize_action_name("!@#$%^&*()") == "Anim_Action"
-    assert AnimationRigSanitizer.sanitize_action_name("Attack_01") == "Attack_01"
+    assert sanitize_action_name("Run Cycle! 01") == "Run_Cycle__01"
+    assert sanitize_action_name("Walk-Forward.001") == "Walk_Forward_001"
+    assert sanitize_action_name("___") == "Anim_Action"
+    assert sanitize_action_name("") == "Anim_Action"
+    assert sanitize_action_name(None) == "Anim_Action"  # type: ignore
+    assert sanitize_action_name("!@#$%^&*()") == "Anim_Action"
+    assert sanitize_action_name("Attack_01") == "Attack_01"
 
 
 def test_get_deform_bone_names():
@@ -87,19 +99,19 @@ def test_get_deform_bone_names():
             DummyBone("IK_foot.L", use_deform=False),
         ]
     )
-    deforms = AnimationRigSanitizer.get_deform_bone_names(arm)
+    deforms = get_deform_bone_names(arm)
     assert deforms == ["DEF-spine", "DEF-head"]
 
     # Edge cases
-    assert AnimationRigSanitizer.get_deform_bone_names(None) == []
+    assert get_deform_bone_names(None) == []
     from typing import Any, cast
 
-    assert AnimationRigSanitizer.get_deform_bone_names(cast(Any, object())) == []
+    assert get_deform_bone_names(cast(Any, object())) == []
 
     class NonArmature(_MockBase):
         type = "MESH"
 
-    assert AnimationRigSanitizer.get_deform_bone_names(NonArmature()) == []
+    assert get_deform_bone_names(NonArmature()) == []
 
 
 def test_validate_action_bounds_integer_frames():
@@ -107,7 +119,7 @@ def test_validate_action_bounds_integer_frames():
     fc2 = DummyFCurve('pose.bones["DEF-head"].rotation_quaternion', [0.0, 15.0, 30.0])
     action = DummyAction("Walk_Action", [fc1, fc2])
 
-    result = AnimationRigSanitizer.validate_action_bounds(action)
+    result = validate_action_bounds(action)
     assert result["valid"] is True
     assert result["start_frame"] == 0
     assert result["end_frame"] == 30
@@ -120,31 +132,31 @@ def test_validate_action_bounds_subframe_drift():
     fc = DummyFCurve('pose.bones["DEF-spine"].location', [0.0, 10.332, 20.45, 30.0])
     action = DummyAction("Mocap_Raw", [fc])
 
-    result = AnimationRigSanitizer.validate_action_bounds(action)
+    result = validate_action_bounds(action)
     assert result["valid"] is True
     assert result["has_subframe_drift"] is True
     assert result["subframe_drift_keys"] == 2
 
 
 def test_validate_action_bounds_empty_and_invalid():
-    assert AnimationRigSanitizer.validate_action_bounds(None)["valid"] is False
-    assert AnimationRigSanitizer.validate_action_bounds(DummyAction("Empty", []))["valid"] is False
+    assert validate_action_bounds(None)["valid"] is False
+    assert validate_action_bounds(DummyAction("Empty", []))["valid"] is False
 
     fc_empty = DummyFCurve("dummy", [])
-    assert AnimationRigSanitizer.validate_action_bounds(DummyAction("NoKeys", [fc_empty]))["valid"] is False
+    assert validate_action_bounds(DummyAction("NoKeys", [fc_empty]))["valid"] is False
 
 
 def test_snap_action_to_integer_frames():
     fc = DummyFCurve('pose.bones["DEF-spine"].location', [0.0, 10.2, 20.4, 30.05])
     action = DummyAction("Mocap_Drift", [fc])
 
-    assert AnimationRigSanitizer.validate_action_bounds(action)["has_subframe_drift"] is True
+    assert validate_action_bounds(action)["has_subframe_drift"] is True
 
-    snapped = AnimationRigSanitizer.snap_action_to_integer_frames(action, drift_threshold=0.5)
+    snapped = snap_action_to_integer_frames(action, drift_threshold=0.5)
     assert snapped == 3
 
     # All keys should now be exact integer frames: 0, 10, 20, 30
-    post_check = AnimationRigSanitizer.validate_action_bounds(action)
+    post_check = validate_action_bounds(action)
     assert post_check["has_subframe_drift"] is False
     assert post_check["subframe_drift_keys"] == 0
     assert fc.keyframe_points[1].co.x == 10.0
@@ -246,20 +258,18 @@ def test_blender_52_slotted_actions():
     action = DummySlottedAction("Test_52_Slotted")
 
     # Create F-Curve in slotted action
-    fc = AnimationRigSanitizer.create_action_fcurve(
-        action, data_path='pose.bones["Root"].location', index=0, slot_name="TestSlot"
-    )
+    fc = create_action_fcurve(action, data_path='pose.bones["Root"].location', index=0, slot_name="TestSlot")
     assert fc is not None
     assert fc.data_path == 'pose.bones["Root"].location'
     assert fc.array_index == 0
 
     # Extract F-Curves
-    extracted = AnimationRigSanitizer.get_action_fcurves(action)
+    extracted = get_action_fcurves(action)
     assert len(extracted) == 1
     assert extracted[0] is fc
 
     # Bounds validation on slotted action
-    bounds = AnimationRigSanitizer.validate_action_bounds(action)
+    bounds = validate_action_bounds(action)
     assert bounds["valid"] is True
     assert bounds["start_frame"] == 0
     assert bounds["end_frame"] == 20
@@ -290,19 +300,16 @@ def test_safe_invert_matrix_singularity():
 
 
 def test_bake_and_nla_guards():
-    from tests.conftest import MockBlendData
-
-    bdata = MockBlendData()
     # Calling bake / nla with null arguments returns None / False gracefully
-    assert AnimationRigSanitizer.bake_deform_animation(None, None, None, blend_data=bdata) is None
-    assert AnimationRigSanitizer.setup_clean_nla_export(None, None) is False
+    assert bake_deform_animation(None, None, None) is None
+    assert setup_clean_nla_export(None, None) is False
 
 
 def test_functional_rdp_reduce():
     """Verify 1D functional RDP decimation preserves extrema and reduces collinear points."""
     # Perfectly linear sequence: all internal points should be pruned
     linear_pts = [(float(i), float(i * 2.0)) for i in range(10)]
-    reduced = AnimationRigSanitizer.functional_rdp_reduce(linear_pts, epsilon=0.01)
+    reduced = functional_rdp_reduce(linear_pts, epsilon=0.01)
     assert len(reduced) == 2
     assert reduced[0] == (0.0, 0.0)
     assert reduced[-1] == (9.0, 18.0)
@@ -321,7 +328,7 @@ def test_functional_rdp_reduce():
         (9.0, 2.0),
         (10.0, 0.0),
     ]
-    reduced_triangle = AnimationRigSanitizer.functional_rdp_reduce(triangle_pts, epsilon=0.01)
+    reduced_triangle = functional_rdp_reduce(triangle_pts, epsilon=0.01)
     assert len(reduced_triangle) == 3
     assert reduced_triangle == [(0.0, 0.0), (5.0, 10.0), (10.0, 0.0)]
 
@@ -333,31 +340,31 @@ def test_quaternion_sign_continuity():
     q2 = (-1.0, 0.0, 0.0, 0.0)
 
     # enforce_quaternion_continuity should flip q2 to align with q1 (dot < 0)
-    q2_corrected = AnimationRigSanitizer.enforce_quaternion_continuity(q2, q1)
+    q2_corrected = enforce_quaternion_continuity(q2, q1)
     assert q2_corrected == q1
 
     # When dot >= 0, orientation should remain unchanged
     q3 = (1.0, 0.0, 0.0, 0.0)
-    q3_same = AnimationRigSanitizer.enforce_quaternion_continuity(q3, q1)
+    q3_same = enforce_quaternion_continuity(q3, q1)
     assert q3_same == q1
 
     # Safe handling of None
-    assert AnimationRigSanitizer.enforce_quaternion_continuity(None, q1) is None
-    assert AnimationRigSanitizer.enforce_quaternion_continuity(q1, None) == q1
+    assert enforce_quaternion_continuity(None, q1) is None
+    assert enforce_quaternion_continuity(q1, None) == q1
 
 
 def test_animation_rig_sanitizer_di_without_bpy_data():
     """Verify bake_deform_animation handles missing actions container gracefully."""
     from unittest.mock import MagicMock
-    from core.animations import AnimationRigSanitizer
-    from tests.conftest import MockBlendData
+    from core.animations import (
+        bake_deform_animation,
+    )
 
-    bdata = MockBlendData()
     mock_ctx = MagicMock()
     mock_ctx.scene = MagicMock()
     arm = MagicMock(type="ARMATURE")
     act = MagicMock()
 
     # When deform bones or valid bounds are missing, returns None gracefully
-    result = AnimationRigSanitizer.bake_deform_animation(mock_ctx, arm, act, blend_data=bdata)
+    result = bake_deform_animation(mock_ctx, arm, act)
     assert result is None

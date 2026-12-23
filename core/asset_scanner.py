@@ -10,19 +10,16 @@ import re
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from .compat import count_mesh_triangles
-from .exceptions import DependencyInjectionError
 
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     import bpy
-    from bpy.types import BlendData
 else:
     try:
         import bpy
     except ImportError:
         bpy = None
-    BlendData = object
 
 _EXCLUDED_COLLECTION_SUFFIXES: tuple[str, ...] = (
     "_Colliders",
@@ -99,12 +96,8 @@ def _collection_has_base_mesh(coll: bpy.types.Collection) -> bool:
 
 def get_available_asset_names(
     context: bpy.types.Context | None,
-    *,
-    blend_data: BlendData,
 ) -> list[str]:
     """Discovers available asset base names by scanning BlendData collections."""
-    if blend_data is None:
-        raise DependencyInjectionError("get_available_asset_names requires explicit blend_data injection.")
     if not bpy or not context:
         return []
 
@@ -112,7 +105,7 @@ def get_available_asset_names(
     if not scene or not scene.collection:
         return []
 
-    bdata_cols = blend_data.collections
+    bdata_cols = bpy.data.collections
     if bdata_cols is None:
         return []
 
@@ -130,18 +123,14 @@ def get_available_asset_names(
 def resolve_effective_asset_name(
     context: bpy.types.Context | None,
     props: AssetScannerPropsProtocol | None = None,
-    *,
-    blend_data: BlendData,
 ) -> str:
     """Resolves the active asset name from explicit props, active Outliner collection, object, or scene scan."""
-    if blend_data is None:
-        raise DependencyInjectionError("resolve_effective_asset_name requires explicit blend_data injection.")
     if props:
         selected_asset = props.active_asset
         if selected_asset and selected_asset not in ("AUTO", "NONE", "ALL"):
             return str(selected_asset)
 
-    available = get_available_asset_names(context, blend_data=blend_data)
+    available = get_available_asset_names(context)
     active_stem = _stem_from_active_layer_collection(context, available)
     if active_stem:
         return active_stem
@@ -188,14 +177,10 @@ def _stem_from_active_object(context: bpy.types.Context | None, available: list[
 def get_asset_collection(
     context: bpy.types.Context | None,
     asset_name: str,
-    *,
-    blend_data: BlendData,
 ) -> bpy.types.Collection | None:
     """Finds the root collection for asset_name (either '{BaseName}' or '{BaseName}_LOD0')."""
     _ = context
-    if blend_data is None:
-        raise DependencyInjectionError("get_asset_collection requires explicit blend_data injection.")
-    bdata_cols = blend_data.collections
+    bdata_cols = bpy.data.collections
     if bdata_cols is None or not asset_name:
         return None
 
@@ -229,13 +214,9 @@ def _is_base_asset_mesh(obj: bpy.types.Object) -> bool:
 def get_asset_base_meshes(
     context: bpy.types.Context | None,
     asset_name: str,
-    *,
-    blend_data: BlendData,
 ) -> list[bpy.types.Object]:
     """Retrieves all non-collider, non-impostor, non-trigger MESH objects from the root asset collection."""
-    if blend_data is None:
-        raise DependencyInjectionError("get_asset_base_meshes requires explicit blend_data injection.")
-    coll = get_asset_collection(context, asset_name, blend_data=blend_data)
+    coll = get_asset_collection(context, asset_name)
     if coll is None:
         selected = (context.selected_objects or []) if context else []
         meshes = [o for o in selected if o.type == "MESH"]
@@ -267,18 +248,14 @@ def _build_tier_entry(coll: bpy.types.Collection, name: str, *, force_impostor: 
 def scan_asset_state(
     context: bpy.types.Context | None,
     asset_name: str,
-    *,
-    blend_data: BlendData,
 ) -> dict[str, Any]:
     """Scans scene collections for existing LODs and geometry metrics for asset_name."""
-    if blend_data is None:
-        raise DependencyInjectionError("scan_asset_state requires explicit blend_data injection.")
-    base_meshes = get_asset_base_meshes(context, asset_name, blend_data=blend_data)
+    base_meshes = get_asset_base_meshes(context, asset_name)
     base_tris = sum(count_mesh_triangles(cast("bpy.types.Mesh | None", m.data)) for m in base_meshes)
     mat_slots = sum(len(m.material_slots) for m in base_meshes)
 
     existing_tiers: dict[int, dict[str, Any]] = {}
-    l0_coll = get_asset_collection(context, asset_name, blend_data=blend_data)
+    l0_coll = get_asset_collection(context, asset_name)
     if l0_coll is not None:
         existing_tiers[0] = {
             "collection_name": l0_coll.name,
@@ -287,7 +264,7 @@ def scan_asset_state(
             "is_impostor": False,
         }
 
-    bdata_cols = blend_data.collections
+    bdata_cols = bpy.data.collections
     if bdata_cols is not None and asset_name:
         for i in range(1, 11):
             c_name = f"{asset_name}_LOD{i}"

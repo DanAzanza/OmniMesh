@@ -30,8 +30,9 @@ else:
         in_blender_sandbox = None  # type: ignore[assignment]
 
 try:
-    from core.msfs.attachments_cst import MSFSAttachmentsCST
-    from core.msfs.cst_parser import MSFSCSTParser
+    from core.msfs.attachments_cst import parse_attachments_file
+    from core.msfs.camera_cst import parse_cameras_file
+    from core.msfs.cst_parser import parse_file
     from core.msfs.transforms import (
         FEET_TO_METERS,
         msfs_pbh_to_blender_empty_rotation,
@@ -40,8 +41,9 @@ try:
     from exporters.msfs_cfg_export import _export_flight_model_cfg
     from exporters.msfs_export import MSFSExporter
 except (ImportError, ValueError):
-    from ...core.msfs.attachments_cst import MSFSAttachmentsCST
-    from ...core.msfs.cst_parser import MSFSCSTParser
+    from ...core.msfs.attachments_cst import parse_attachments_file
+    from ...core.msfs.camera_cst import parse_cameras_file
+    from ...core.msfs.cst_parser import parse_file
     from ...core.msfs.transforms import (
         FEET_TO_METERS,
         msfs_pbh_to_blender_empty_rotation,
@@ -522,7 +524,7 @@ class TestMSFSExportContractsPipeline(unittest.TestCase):
                 props.msfs_configs.attached_objects_cfg_path = str(src_att)
 
                 pkg_rt = Path(tmp_dir, "Pkg_RT")
-                with patch.object(MSFSCSTParser, "parse_file", wraps=MSFSCSTParser.parse_file) as spy_parse:
+                with patch("exporters.msfs_cfg_export.parse_file", wraps=parse_file) as spy_parse:
                     ok_rt, msg_rt = MSFSExporter.export_project_package(bpy.context, str(pkg_rt), "Airframe")
                 self.assertTrue(ok_rt, msg_rt)
                 self.assertGreaterEqual(spy_parse.call_count, 1)
@@ -531,7 +533,7 @@ class TestMSFSExportContractsPipeline(unittest.TestCase):
                 fm_text = (cfg_dir / "flight_model.cfg").read_text(encoding="utf-8")
                 self.assertIn("; preserve datum comment", fm_text)
                 self.assertIn("; nose gear", fm_text)
-                fm_parsed = MSFSCSTParser.parse_file(str(cfg_dir / "flight_model.cfg"))
+                fm_parsed = parse_file(str(cfg_dir / "flight_model.cfg"))
                 _assert_triple_close(self, fm_parsed.reference_datum_ft, (2.0, 0.0, 1.0))
                 pt0 = fm_parsed.get_point_by_id("CONTACT_POINTS:point.0")
                 assert pt0 is not None
@@ -539,20 +541,20 @@ class TestMSFSExportContractsPipeline(unittest.TestCase):
 
                 sys_text = (cfg_dir / "systems.cfg").read_text(encoding="utf-8")
                 self.assertIn("EffectFile:LIGHT_ASOBO_Landing", sys_text)
-                sys_parsed = MSFSCSTParser.parse_file(str(cfg_dir / "systems.cfg"))
+                sys_parsed = parse_file(str(cfg_dir / "systems.cfg"))
                 _assert_triple_close(self, sys_parsed.lights[0].coords_msfs_rel_ft, (5.0, 0.0, 0.0))
                 _assert_triple_close(self, sys_parsed.lights[0].rotation_pbh_deg, (15.0, 0.0, -10.0), tol=1e-2)
 
                 cam_text = (cfg_dir / "cameras.cfg").read_text(encoding="utf-8")
                 self.assertIn("; pilot eye", cam_text)
                 self.assertIn("; custom zoom comment", cam_text)
-                cam_parsed = MSFSCSTParser.parse_cameras_file(str(cfg_dir / "cameras.cfg"))
+                cam_parsed = parse_cameras_file(str(cfg_dir / "cameras.cfg"))
                 _assert_triple_close(self, cam_parsed.eyepoint_ft, (-1.0, 0.0, 1.0))
                 _assert_triple_close(self, cam_parsed.cameras[0].initial_xyz_m, (0.5, 0.2, 0.3), tol=1e-4)
                 _assert_triple_close(self, cam_parsed.cameras[0].initial_pbh_deg, (-5.0, 0.0, 12.0), tol=1e-2)
                 self.assertAlmostEqual(cam_parsed.cameras[0].initial_zoom, 2.0, delta=1e-2)
 
-                att_parsed = MSFSAttachmentsCST.parse_attachments_file(str(cfg_dir / "attached_objects.cfg"))
+                att_parsed = parse_attachments_file(str(cfg_dir / "attached_objects.cfg"))
                 _assert_triple_close(self, att_parsed.attachments[0].attach_offset_ft, (2.0, 1.0, 0.5))
                 _assert_triple_close(self, att_parsed.attachments[0].attach_pbh_deg, (0.0, 0.0, 90.0), tol=1e-2)
 
@@ -653,11 +655,9 @@ class TestMSFSExportContractsPipeline(unittest.TestCase):
                 _update_view_layer()
                 bare_cfg_dir = Path(tmp_dir, "bare_out")
                 bare_cfg_dir.mkdir()
-                with patch.object(MSFSCSTParser, "parse_file", wraps=MSFSCSTParser.parse_file) as spy_once:
-                    self.assertTrue(_export_flight_model_cfg(bpy.data, str(bare_cfg_dir), "Bare", 1.0, props))
+                with patch("exporters.msfs_cfg_export.parse_file", wraps=parse_file) as spy_once:
+                    self.assertTrue(_export_flight_model_cfg(str(bare_cfg_dir), "Bare", 1.0, props))
                 self.assertEqual(spy_once.call_count, 1)
-                bare_pt = MSFSCSTParser.parse_file(str(bare_cfg_dir / "flight_model.cfg")).get_point_by_id(
-                    "CONTACT_POINTS:point.0"
-                )
+                bare_pt = parse_file(str(bare_cfg_dir / "flight_model.cfg")).get_point_by_id("CONTACT_POINTS:point.0")
                 assert bare_pt is not None
                 _assert_triple_close(self, bare_pt.coords_msfs_rel_ft, (3.0, 0.0, -1.0))

@@ -11,11 +11,7 @@ from typing import Any
 
 from unittest.mock import MagicMock, patch
 
-from core.chunking import (
-    AdaptiveCellClusterer,
-    MeshChunkSlicer,
-    SpatialGridSpec,
-)
+from core.chunking import SpatialGridSpec, cluster_cells, slice_and_partition
 from core.compat import Matrix, Vector, recenter_pivot_stationary
 
 
@@ -168,7 +164,7 @@ def test_spatial_grid_spec_parent_cluster_index():
 
 def test_adaptive_clusterer_empty_buckets():
     spec = SpatialGridSpec()
-    assert AdaptiveCellClusterer.cluster_cells({}, spec) == {}
+    assert cluster_cells({}, spec) == {}
 
 
 def test_adaptive_clusterer_groups_under_budget():
@@ -181,7 +177,7 @@ def test_adaptive_clusterer_groups_under_budget():
         (1, 1, 0): list(range(30, 40)),
     }
 
-    clustered = AdaptiveCellClusterer.cluster_cells(buckets, spec, target_polys_per_cluster=100)
+    clustered = cluster_cells(buckets, spec, target_polys_per_cluster=100)
 
     # All 4 cells should be grouped into a single cluster
     assert len(clustered) == 1
@@ -199,7 +195,7 @@ def test_adaptive_clusterer_splits_when_over_budget():
         (1, 1, 0): list(range(150, 200)),
     }
 
-    clustered = AdaptiveCellClusterer.cluster_cells(buckets, spec, target_polys_per_cluster=80)
+    clustered = cluster_cells(buckets, spec, target_polys_per_cluster=80)
 
     # Cells should remain individual chunks because the combined block exceeds budget
     assert len(clustered) == 4
@@ -217,7 +213,7 @@ def test_adaptive_clusterer_with_z_split():
         (0, 0, 1): [5, 6],
     }
 
-    clustered = AdaptiveCellClusterer.cluster_cells(buckets, spec, target_polys_per_cluster=100)
+    clustered = cluster_cells(buckets, spec, target_polys_per_cluster=100)
 
     # Z=0 has 2 cells grouped into cluster
     assert "Cluster_X0-1_Y0-0_Z0" in clustered
@@ -231,28 +227,27 @@ def test_adaptive_clusterer_with_z_split():
 
 
 def test_mesh_chunk_slicer_null_guards():
-    bdata = MockBlendData()
     spec = SpatialGridSpec()
 
     # None object
-    res_none = MeshChunkSlicer.slice_and_partition(
+    res_none = slice_and_partition(
         None,
         spec,
         "Chunk",
         None,
-        blend_data=bdata,  # type: ignore[arg-type]
+        # type: ignore[arg-type]
     )
     assert res_none == []
 
     # Non-mesh object
     arm_obj = MockBoundBoxObject()
     arm_obj.type = "ARMATURE"
-    res_arm = MeshChunkSlicer.slice_and_partition(
+    res_arm = slice_and_partition(
         arm_obj,  # type: ignore[arg-type]
         spec,
         "Chunk",
         None,
-        blend_data=bdata,  # type: ignore[arg-type]
+        # type: ignore[arg-type]
     )
     assert res_arm == []
 
@@ -262,7 +257,7 @@ def test_mesh_chunk_slicer_empty_mesh_guards():
     spec = SpatialGridSpec()
     obj = MockBoundBoxObject()
 
-    mock_bpy = MagicMock()
+    mock_bpy = MagicMock(data=bdata)
     mock_bmesh = MagicMock()
 
     class MockVec:
@@ -282,14 +277,14 @@ def test_mesh_chunk_slicer_empty_mesh_guards():
         patch("core.chunking.bpy", mock_bpy),
         patch("core.chunking.Vector", MockVec),
         patch("core.chunking.bmesh", mock_bmesh),
-        patch("core.chunking.ModifierManager.get_evaluated_mesh", return_value=(None, None)),
+        patch("core.chunking.get_evaluated_mesh", return_value=(None, None)),
     ):
-        res = MeshChunkSlicer.slice_and_partition(
+        res = slice_and_partition(
             obj,  # type: ignore[arg-type]
             spec,
             "Chunk",
             None,
-            blend_data=bdata,  # type: ignore[arg-type]
+            # type: ignore[arg-type]
         )
         assert res == []
 
@@ -361,7 +356,7 @@ def test_mesh_chunk_slicer_execution_flow():
     mock_bm.verts.__getitem__.return_value = []
     mock_bmesh.new.return_value = mock_bm
 
-    mock_bpy = MagicMock()
+    mock_bpy = MagicMock(data=bdata)
 
     class MockVec:
         def __init__(self, co):
@@ -386,18 +381,16 @@ def test_mesh_chunk_slicer_execution_flow():
         patch("core.chunking.bpy", mock_bpy),
         patch("core.chunking.Vector", MockVec),
         patch("core.chunking.bmesh", mock_bmesh),
-        patch("core.chunking.ModifierManager.get_evaluated_mesh", return_value=(mock_eval_mesh, mock_eval_obj)),
-        patch.object(
-            MeshChunkSlicer, "_extract_single_chunk", return_value=MagicMock(name="ExtractedChunk")
-        ) as mock_extract,
+        patch("core.chunking.get_evaluated_mesh", return_value=(mock_eval_mesh, mock_eval_obj)),
+        patch("core.chunking._extract_single_chunk", return_value=MagicMock(name="ExtractedChunk")) as mock_extract,
     ):
-        res = MeshChunkSlicer.slice_and_partition(
+        res = slice_and_partition(
             source_obj=source_obj,  # type: ignore[arg-type]
             grid_spec=spec,
             base_name="Terrain",
             target_collection=None,
             partitioning_mode="ADAPTIVE_CLUSTERING",
-            blend_data=bdata,  # type: ignore[arg-type]
+            # type: ignore[arg-type]
         )
 
         assert len(res) >= 1

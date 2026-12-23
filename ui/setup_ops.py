@@ -23,7 +23,7 @@ try:
     )
     from .properties import project_preset_tiers
     from .rna_helpers import assign_enum_property, mock_prop, register_classes, unregister_classes
-    from .utils import invalidate_asset_cache, resolve_blend_data, safe_report
+    from .utils import invalidate_asset_cache, safe_report
 except (ImportError, ValueError):
     from core.exceptions import OmniMeshError
     from core.scene_setup import (
@@ -34,7 +34,7 @@ except (ImportError, ValueError):
         setup_asset_collections,
     )
     from ui.rna_helpers import assign_enum_property, mock_prop, register_classes, unregister_classes
-    from ui.utils import invalidate_asset_cache, resolve_blend_data, safe_report
+    from ui.utils import invalidate_asset_cache, safe_report
 
     try:
         from ui.properties import project_preset_tiers
@@ -199,7 +199,7 @@ class OMNIMESH_OT_initialize_asset(Operator):
         layout.prop(self, "asset_name", text="Asset Name")
 
         clean_name = sanitize_asset_name(self.asset_name)
-        bdata = resolve_blend_data(context)
+        bdata = bpy.data if bpy is not None else None
         existing_col = (
             bdata.collections.get(clean_name) if (bdata is not None and bdata.collections is not None) else None
         )
@@ -249,7 +249,7 @@ class OMNIMESH_OT_initialize_asset(Operator):
             safe_report(self, {"ERROR"}, "Asset name cannot be empty or invalid.")
             return {"CANCELLED"}
 
-        bdata = resolve_blend_data(context)
+        bdata = bpy.data if bpy is not None else None
         if bdata is None:
             safe_report(self, {"ERROR"}, "BlendData is not available for asset initialization.")
             return {"CANCELLED"}
@@ -269,7 +269,6 @@ class OMNIMESH_OT_initialize_asset(Operator):
                     create_config=self.create_config,
                     apply_color_tags=self.apply_color_tags,
                 ),
-                blend_data=bdata,
             )
             if not colls or "root" not in colls:
                 safe_report(self, {"ERROR"}, f"Could not create collection hierarchy for '{clean_name}'.")

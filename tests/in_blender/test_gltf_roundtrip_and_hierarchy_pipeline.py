@@ -26,19 +26,15 @@ else:
 
 try:
     from core.engine_import_presets import EngineImportPresetManager
-    from core.gltf_assembly import (
-        GLTFAssemblyEngine,
-        bind_manifest_to_omnimesh,
-    )
-    from core.hierarchy import MeshMergeEngine, safe_remove_collection_objects
+    from core.gltf_assembly import bind_manifest_to_omnimesh, import_gltf_into_collection
+    from core.hierarchy import safe_remove_collection_objects
+    from core.mesh_merge import consolidate_and_merge_meshes
     from core.msfs.project_scanner import MSFSLODInfo, MSFSModelTargetInfo, MSFSProjectManifest
 except (ImportError, ValueError):
     from core.engine_import_presets import EngineImportPresetManager
-    from core.gltf_assembly import (
-        GLTFAssemblyEngine,
-        bind_manifest_to_omnimesh,
-    )
-    from core.hierarchy import MeshMergeEngine, safe_remove_collection_objects
+    from core.gltf_assembly import bind_manifest_to_omnimesh, import_gltf_into_collection
+    from core.hierarchy import safe_remove_collection_objects
+    from core.mesh_merge import consolidate_and_merge_meshes
     from core.msfs.project_scanner import MSFSLODInfo, MSFSModelTargetInfo, MSFSProjectManifest
 
 
@@ -80,13 +76,12 @@ class TestGLTFRoundtripAndHierarchyPipeline(unittest.TestCase):
                 target_col = bpy.data.collections.new("Col_Ingested_GLTF")
                 scene.collection.children.link(target_col)
 
-                imported_objs = GLTFAssemblyEngine.import_gltf_into_collection(
+                imported_objs = import_gltf_into_collection(
                     bpy.context,
                     gltf_path=export_glb,
                     target_collection=target_col,
                     asset_name="TestAirframe",
                     is_interior=False,
-                    blend_data=bpy.data,
                 )
 
                 self.assertTrue(len(imported_objs) > 0)
@@ -131,11 +126,10 @@ class TestGLTFRoundtripAndHierarchyPipeline(unittest.TestCase):
             pivot_empty.location = (0.0, 1.0, 0.0)
             scene.collection.objects.link(pivot_empty)
 
-            merged_obj = MeshMergeEngine.consolidate_and_merge_meshes(
+            merged_obj = consolidate_and_merge_meshes(
                 [cube1, cube2],
                 output_obj_name="Wings_Merged",
                 pivot_obj=pivot_empty,
-                blend_data=bpy.data,
             )
 
             self.assertIsNotNone(merged_obj)
@@ -240,11 +234,10 @@ class TestGLTFRoundtripAndHierarchyPipeline(unittest.TestCase):
                 return
 
             # Negative: non-existent file import returns empty list
-            res_missing = GLTFAssemblyEngine.import_gltf_into_collection(
+            res_missing = import_gltf_into_collection(
                 bpy.context,
                 gltf_path="/non/existent/mesh.glb",
                 target_collection=scene.collection,
-                blend_data=bpy.data,
             )
             self.assertEqual(res_missing, [])
 
@@ -254,7 +247,7 @@ class TestGLTFRoundtripAndHierarchyPipeline(unittest.TestCase):
             obj = bpy.data.objects.new("PurgeMe", bpy.data.meshes.new("PurgeMesh"))
             temp_col.objects.link(obj)
 
-            safe_remove_collection_objects(temp_col, blend_data=bpy.data)
+            safe_remove_collection_objects(temp_col)
             self.assertEqual(len(temp_col.objects), 0)
 
     def test_prepare_mesh_merges_static_lod0_and_excludes_rigged(self) -> None:

@@ -8,7 +8,13 @@ import pytest
 
 from core.compat import Vector
 from core.exceptions import TopologyError
-from core.normals import NormalManager
+from core.normals import (
+    _kdtree_normal_transfer_fallback,
+    _sanitize_transferred_normals,
+    ensure_sharp_edge_attribute,
+    reproject_custom_split_normals,
+    transfer_boundary_loop_normals_kdtree,
+)
 
 
 class _FakeSeq:
@@ -55,7 +61,7 @@ def _make_mesh_obj(
 
 
 def test_ensure_sharp_edge_attribute(monkeypatch):
-    assert NormalManager.ensure_sharp_edge_attribute(None) is None
+    assert ensure_sharp_edge_attribute(None) is None
 
     mock_mesh = MagicMock()
     mock_mesh.name = "Cube"
@@ -64,36 +70,36 @@ def test_ensure_sharp_edge_attribute(monkeypatch):
     mock_mesh.attributes.new.return_value = mock_attr
 
     # Standalone without bpy returns None safely
-    assert NormalManager.ensure_sharp_edge_attribute(mock_mesh) is None
+    assert ensure_sharp_edge_attribute(mock_mesh) is None
 
     # With mocked bpy, creates BOOLEAN EDGE attribute when missing
     monkeypatch.setattr("core.normals.bpy", MagicMock())
-    created = NormalManager.ensure_sharp_edge_attribute(mock_mesh)
+    created = ensure_sharp_edge_attribute(mock_mesh)
     assert created == mock_attr
     mock_mesh.attributes.new.assert_called_once_with(name="sharp_edge", type="BOOLEAN", domain="EDGE")
 
     # Pre-existing attribute must be returned directly without calling new()
     mock_mesh.attributes.new.reset_mock()
     mock_mesh.attributes.get.return_value = mock_attr
-    assert NormalManager.ensure_sharp_edge_attribute(mock_mesh) is mock_attr
+    assert ensure_sharp_edge_attribute(mock_mesh) is mock_attr
     mock_mesh.attributes.new.assert_not_called()
 
     # attributes is None -> returns None cleanly
     mock_mesh.attributes = None
-    assert NormalManager.ensure_sharp_edge_attribute(mock_mesh) is None
+    assert ensure_sharp_edge_attribute(mock_mesh) is None
 
 
 def test_reproject_custom_split_normals_null_or_identical(monkeypatch):
-    assert NormalManager.reproject_custom_split_normals(None, None) is False
+    assert reproject_custom_split_normals(None, None) is False
 
     dummy_obj: Any = object()
-    assert NormalManager.reproject_custom_split_normals(dummy_obj, dummy_obj) is False
+    assert reproject_custom_split_normals(dummy_obj, dummy_obj) is False
 
     monkeypatch.setattr("core.normals.bpy", MagicMock())
     empty_obj = MagicMock(type="EMPTY")
     mesh_obj = _make_mesh_obj("Mesh")
-    assert NormalManager.reproject_custom_split_normals(empty_obj, mesh_obj) is False
-    assert NormalManager.reproject_custom_split_normals(mesh_obj, empty_obj) is False
+    assert reproject_custom_split_normals(empty_obj, mesh_obj) is False
+    assert reproject_custom_split_normals(mesh_obj, empty_obj) is False
 
 
 def test_reproject_custom_split_normals_armature_pose_lock(monkeypatch):
@@ -109,14 +115,14 @@ def test_reproject_custom_split_normals_armature_pose_lock(monkeypatch):
     ctx = MagicMock()
 
     # Verify pose_position is locked to REST (updating view layer) and restored to POSE in finally even on exception
-    NormalManager.reproject_custom_split_normals(mock_tgt, mock_src, armature_obj=mock_arm, context=ctx)
+    reproject_custom_split_normals(mock_tgt, mock_src, armature_obj=mock_arm, context=ctx)
     assert mock_arm.data.pose_position == "POSE"
     ctx.view_layer.update.assert_called_once()
 
     # Non-ARMATURE armature_obj must be safely ignored without mutating pose_position
     non_arm = MagicMock(type="EMPTY")
     non_arm.data = None
-    NormalManager.reproject_custom_split_normals(mock_tgt, mock_src, armature_obj=non_arm)
+    reproject_custom_split_normals(mock_tgt, mock_src, armature_obj=non_arm)
 
 
 def test_reproject_custom_split_normals_configures_zero_ray_radius(monkeypatch):
@@ -133,7 +139,7 @@ def test_reproject_custom_split_normals_configures_zero_ray_radius(monkeypatch):
     mock_tgt.modifiers.new.return_value = dt_mod
 
     ctx = MagicMock()
-    ok = NormalManager.reproject_custom_split_normals(mock_tgt, mock_src, delta_world=0.25, context=ctx)
+    ok = reproject_custom_split_normals(mock_tgt, mock_src, delta_world=0.25, context=ctx)
     assert ok is True
     assert dt_mod.loop_mapping == "POLYINTERP_LNORPROJ"
     assert dt_mod.use_max_distance is True
@@ -142,9 +148,9 @@ def test_reproject_custom_split_normals_configures_zero_ray_radius(monkeypatch):
     mock_bpy.ops.object.modifier_apply.assert_called_once_with(modifier="__LOD_NORMAL_TRANSFER__")
 
     # High-poly source switches to fast POLYINTERP_NEAREST while keeping use_max_distance=True
-    monkeypatch.setattr(NormalManager, "_HIGH_POLY_NORMAL_THRESHOLD", 2)
+    monkeypatch.setattr("core.normals._HIGH_POLY_NORMAL_THRESHOLD", 2)
     mock_src = _make_mesh_obj("SrcHigh", n_polys=3)
-    assert NormalManager.reproject_custom_split_normals(mock_tgt, mock_src, delta_world=0.25, context=ctx) is True
+    assert reproject_custom_split_normals(mock_tgt, mock_src, delta_world=0.25, context=ctx) is True
     assert dt_mod.loop_mapping == "POLYINTERP_NEAREST"
     assert dt_mod.use_max_distance is True
 
@@ -176,13 +182,13 @@ def test_apply_normal_transfer_modifier_setup_error_cleans_up_modifier(monkeypat
     mock_tgt.modifiers.new.return_value = created_mod
     mock_tgt.modifiers.get.side_effect = [None, created_mod]
 
-    ok = NormalManager.reproject_custom_split_normals(mock_tgt, mock_src, context=MagicMock())
+    ok = reproject_custom_split_normals(mock_tgt, mock_src, context=MagicMock())
     assert ok is False
     mock_tgt.modifiers.remove.assert_called_once_with(created_mod)
 
 
 def test_kdtree_normal_transfer_fallback_guards_and_singular_matrix(monkeypatch):
-    assert NormalManager._kdtree_normal_transfer_fallback(None, None) is False
+    assert _kdtree_normal_transfer_fallback(None, None) is False
 
     class FakeKDTree:
         def __init__(self, size: int):
@@ -205,7 +211,7 @@ def test_kdtree_normal_transfer_fallback_guards_and_singular_matrix(monkeypatch)
     # Boundary 1: Empty vertices or loops returns False safely
     mock_src.data.vertices = []
     mock_tgt.data.loops = []
-    assert NormalManager._kdtree_normal_transfer_fallback(mock_tgt, mock_src) is False
+    assert _kdtree_normal_transfer_fallback(mock_tgt, mock_src) is False
 
     # Boundary 2: Singular 3x3 rotation matrix (determinant == 0.0) attached to matrix_world skips inversion cleanly
     mock_src.data.vertices = [MagicMock(co=Vector((0.0, 0.0, 0.0)), normal=Vector((0.0, 0.0, 1.0)))]
@@ -220,14 +226,14 @@ def test_kdtree_normal_transfer_fallback_guards_and_singular_matrix(monkeypatch)
     mock_src.matrix_world = mock_src_mat
     mock_tgt.matrix_world = None
 
-    ok = NormalManager.transfer_boundary_loop_normals_kdtree(mock_tgt, mock_src)
+    ok = transfer_boundary_loop_normals_kdtree(mock_tgt, mock_src)
     assert ok is True
     mock_tgt.data.normals_split_custom_set.assert_called_once_with([(0.0, 0.0, 1.0)])
 
     # Boundary 3: Zero source normal falls back to (0, 0, 1); src_idx=None falls back to (0, 0, 1)
     mock_src.data.vertices = [MagicMock(co=Vector((0.0, 0.0, 0.0)), normal=Vector((0.0, 0.0, 0.0)))]
     mock_tgt.data.normals_split_custom_set.reset_mock()
-    assert NormalManager.transfer_boundary_loop_normals_kdtree(mock_tgt, mock_src) is True
+    assert transfer_boundary_loop_normals_kdtree(mock_tgt, mock_src) is True
     mock_tgt.data.normals_split_custom_set.assert_called_with([(0.0, 0.0, 1.0)])
 
 
@@ -240,14 +246,14 @@ def test_reproject_custom_split_normals_context_decoupled(monkeypatch):
     mock_tgt.modifiers.get.return_value = None
 
     mock_context = MagicMock()
-    assert NormalManager.reproject_custom_split_normals(mock_tgt, mock_src, context=mock_context) is True
+    assert reproject_custom_split_normals(mock_tgt, mock_src, context=mock_context) is True
     mock_context.temp_override.assert_called_once_with(
         active_object=mock_tgt, object=mock_tgt, selected_objects=[mock_tgt]
     )
 
-    assert NormalManager.reproject_custom_split_normals(mock_tgt, mock_src, context=None) is True
-    assert NormalManager._kdtree_normal_transfer_fallback(cast(Any, object()), None) is False
-    assert NormalManager._kdtree_normal_transfer_fallback(None, cast(Any, object())) is False
+    assert reproject_custom_split_normals(mock_tgt, mock_src, context=None) is True
+    assert _kdtree_normal_transfer_fallback(cast(Any, object()), None) is False
+    assert _kdtree_normal_transfer_fallback(None, cast(Any, object())) is False
 
 
 def test_normal_manager_raises_topology_error_on_failures(monkeypatch):
@@ -257,7 +263,7 @@ def test_normal_manager_raises_topology_error_on_failures(monkeypatch):
     bad_mesh.attributes.new.side_effect = RuntimeError("attr error")
     monkeypatch.setattr("core.normals.bpy", MagicMock())
     with pytest.raises(TopologyError, match="BrokenMesh"):
-        NormalManager.ensure_sharp_edge_attribute(bad_mesh)
+        ensure_sharp_edge_attribute(bad_mesh)
 
     mock_src = _make_mesh_obj("Src", n_loops=1)
     mock_tgt = _make_mesh_obj("Tgt", n_loops=1)
@@ -266,7 +272,7 @@ def test_normal_manager_raises_topology_error_on_failures(monkeypatch):
     mock_kd.find.return_value = ((0.0, 0.0, 0.0), 0, 0.0)
     monkeypatch.setattr("core.normals.KDTree", lambda _n: mock_kd)
     with pytest.raises(TopologyError):
-        NormalManager._kdtree_normal_transfer_fallback(mock_tgt, mock_src)
+        _kdtree_normal_transfer_fallback(mock_tgt, mock_src)
 
 
 def test_pure_flat_source_skips_transfer_and_sanitizer_fixes_flat_nan_and_inverted(monkeypatch):
@@ -275,11 +281,11 @@ def test_pure_flat_source_skips_transfer_and_sanitizer_fixes_flat_nan_and_invert
     mock_src = _make_mesh_obj("SrcFlat", has_custom_normals=False, smooth=False)
     mock_tgt = _make_mesh_obj("TgtFlat", has_custom_normals=False, smooth=False)
 
-    ok_flat = NormalManager.reproject_custom_split_normals(mock_tgt, mock_src, context=MagicMock())
+    ok_flat = reproject_custom_split_normals(mock_tgt, mock_src, context=MagicMock())
     assert ok_flat is False
     mock_tgt.modifiers.new.assert_not_called()
 
-    NormalManager._sanitize_transferred_normals(None)
+    _sanitize_transferred_normals(None)
 
     poly_normals = np.array([[0.0, 0.0, 1.0], [0.0, 1.0, 0.0]], dtype=np.float32)
     loop_normals = np.array(
@@ -303,7 +309,7 @@ def test_pure_flat_source_skips_transfer_and_sanitizer_fixes_flat_nan_and_invert
     fake_mesh.loops = _FakeSeq({}, length=4)
     fake_mesh.corner_normals = _FakeSeq({"vector": loop_normals}, length=4)
 
-    NormalManager._sanitize_transferred_normals(fake_mesh)
+    _sanitize_transferred_normals(fake_mesh)
     fake_mesh.normals_split_custom_set.assert_called_once()
     fixed = fake_mesh.normals_split_custom_set.call_args.args[0]
     assert np.allclose(fixed[0], [0.0, 0.0, 1.0], atol=1e-5)
@@ -323,7 +329,7 @@ def test_pure_flat_source_skips_transfer_and_sanitizer_fixes_flat_nan_and_invert
     )
     valid_mesh.loops = _FakeSeq({}, length=1)
     valid_mesh.corner_normals = _FakeSeq({"vector": np.array([[0.0, 0.0, 1.0]], dtype=np.float32)}, length=1)
-    NormalManager._sanitize_transferred_normals(valid_mesh)
+    _sanitize_transferred_normals(valid_mesh)
     valid_mesh.normals_split_custom_set.assert_not_called()
 
 
@@ -341,5 +347,5 @@ def test_reproject_normals_restores_pose_on_modifier_none_and_new_error(monkeypa
 
         mock_arm = MagicMock(type="ARMATURE")
         mock_arm.data.pose_position = "POSE"
-        NormalManager.reproject_custom_split_normals(mock_tgt, mock_src, armature_obj=mock_arm)
+        reproject_custom_split_normals(mock_tgt, mock_src, armature_obj=mock_arm)
         assert mock_arm.data.pose_position == "POSE"

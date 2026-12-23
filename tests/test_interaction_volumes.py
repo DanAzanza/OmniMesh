@@ -92,7 +92,7 @@ def test_create_interaction_volume_box(monkeypatch):
     mock_bdata = MagicMock()
     mock_bdata.meshes.new.return_value = mock_mesh
     mock_bdata.objects.new.side_effect = lambda name, data: MockObject(name, data)
-    monkeypatch.setattr(iv, "bpy", MagicMock())
+    monkeypatch.setattr(iv, "bpy", MagicMock(data=mock_bdata))
 
     target_coll = MockCollection("Cessna_Interactions")
     monkeypatch.setattr(
@@ -106,7 +106,7 @@ def test_create_interaction_volume_box(monkeypatch):
         lambda **kwargs: MagicMock(name="InvisMat"),
     )
 
-    ctx = MagicMock(blend_data=mock_bdata)
+    ctx = MagicMock()
     vol = create_interaction_volume(
         context=ctx,
         asset_name="Cessna",
@@ -114,7 +114,6 @@ def test_create_interaction_volume_box(monkeypatch):
         shape="BOX",
         role="LEVER",
         size=(0.05, 0.12, 0.05),
-        blend_data=mock_bdata,
     )
 
     assert vol is not None
@@ -143,7 +142,7 @@ def test_create_interaction_volume_parenting(monkeypatch):
     mock_bdata = MagicMock()
     mock_bdata.meshes.new.return_value = mock_mesh
     mock_bdata.objects.new.side_effect = lambda name, data: MockObject(name, data)
-    monkeypatch.setattr(iv, "bpy", MagicMock())
+    monkeypatch.setattr(iv, "bpy", MagicMock(data=mock_bdata))
 
     monkeypatch.setattr(
         iv,
@@ -160,7 +159,7 @@ def test_create_interaction_volume_parenting(monkeypatch):
     parent_mesh.type = "MESH"
     parent_mesh.location = (0.2, 1.5, 0.8)
 
-    ctx = MagicMock(blend_data=mock_bdata)
+    ctx = MagicMock()
     vol = create_interaction_volume(
         context=ctx,
         asset_name="Airbus",
@@ -168,28 +167,11 @@ def test_create_interaction_volume_parenting(monkeypatch):
         shape="CYLINDER",
         role="LEVER",
         parent_obj=parent_mesh,
-        blend_data=mock_bdata,
     )
 
     assert vol is not None
     assert vol.parent == parent_mesh
     assert vol.location == (0.2, 1.5, 0.8)
-
-
-def test_create_interaction_volume_without_blend_data_fails_closed(monkeypatch):
-    from typing import cast
-    import pytest
-    from core.exceptions import DependencyInjectionError
-
-    monkeypatch.setattr(iv, "bpy", MagicMock())
-
-    with pytest.raises(DependencyInjectionError, match="blend_data"):
-        create_interaction_volume(
-            context=None,
-            asset_name="FailAsset",
-            name="Click",
-            blend_data=cast(Any, None),
-        )
 
 
 def test_create_interaction_volume_size_shape_and_rollback(monkeypatch) -> None:
@@ -201,12 +183,12 @@ def test_create_interaction_volume_size_shape_and_rollback(monkeypatch) -> None:
     mock_bdata.meshes.new.return_value = mock_mesh
     created_obj = MockObject("Plane_BUTTON_Test", mock_mesh)
     mock_bdata.objects.new.return_value = created_obj
-    monkeypatch.setattr(iv, "bpy", MagicMock())
+    monkeypatch.setattr(iv, "bpy", MagicMock(data=mock_bdata))
     monkeypatch.setattr(iv, "create_or_update_material_preset", lambda **kwargs: None)
 
     for bad_size in ((0.0, 0.1, 0.1), (-0.1, 0.1, 0.1), (float("nan"), 0.1, 0.1), (0.1, 0.1)):
         with pytest.raises(ValueError, match="size"):
-            create_interaction_volume(None, "Plane", size=bad_size, blend_data=mock_bdata)
+            create_interaction_volume(None, "Plane", size=bad_size)
 
     monkeypatch.setattr(
         iv, "get_or_create_engine_import_collection", lambda *a, **kw: MockCollection("Plane_Interactions")
@@ -217,7 +199,6 @@ def test_create_interaction_volume_size_shape_and_rollback(monkeypatch) -> None:
         name="Knob",
         shape="OCTAHEDRON",
         role="KNOB",
-        blend_data=mock_bdata,
     )
     assert vol is not None and vol["_omnimesh_interaction_shape"] == "BOX"
 
@@ -225,6 +206,6 @@ def test_create_interaction_volume_size_shape_and_rollback(monkeypatch) -> None:
     failing_coll.objects.link.side_effect = RuntimeError("link denied")
     monkeypatch.setattr(iv, "get_or_create_engine_import_collection", lambda *a, **kw: failing_coll)
     with pytest.raises(RuntimeError, match="link denied"):
-        create_interaction_volume(None, "Plane", name="Broken", blend_data=mock_bdata)
+        create_interaction_volume(None, "Plane", name="Broken")
     mock_bdata.objects.remove.assert_called_once_with(created_obj, do_unlink=True)
     mock_bdata.meshes.remove.assert_called_once_with(mock_mesh)

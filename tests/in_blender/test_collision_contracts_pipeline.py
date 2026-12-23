@@ -25,10 +25,10 @@ else:
         in_blender_sandbox = None  # type: ignore[assignment]
 
 try:
-    from core.collision import CollisionManager
+    from core.collision import generate_colliders_for_objects, remove_colliders_for_objects
     from ui.utils import get_lod0_mesh_objects, resolve_asset_base_name
 except (ImportError, ValueError):
-    from ...core.collision import CollisionManager
+    from ...core.collision import generate_colliders_for_objects, remove_colliders_for_objects
     from ...ui.utils import get_lod0_mesh_objects, resolve_asset_base_name
 
 
@@ -138,28 +138,26 @@ class TestCollisionContractsPipeline(unittest.TestCase):
 
             # Invalid mode fails fast
             with self.assertRaisesRegex(ValueError, "Unsupported collision mode"):
-                CollisionManager.generate_colliders_for_objects([part_a], "SM_Assem", mode="VOXEL", blend_data=bpy.data)
+                generate_colliders_for_objects([part_a], "SM_Assem", mode="VOXEL")
 
             # CONSOLIDATED evaluates modifiers and skips EMPTY/None-data objects
-            cons = CollisionManager.generate_colliders_for_objects(
+            cons = generate_colliders_for_objects(
                 [part_a, empty_obj, part_b],
                 "SM_Assem",
                 mode="CONSOLIDATED",
                 hull_count=2,
                 context=bpy.context,
-                blend_data=bpy.data,
             )
             self.assertGreaterEqual(len(cons), 1)
 
             # PER_OBJECT tags _om_asset_base and supports custom target collection
             car_part = _create_cube("Wheel_FL_LOD0", scene.collection, size=0.8)
-            custom_cols = CollisionManager.generate_colliders_for_objects(
+            custom_cols = generate_colliders_for_objects(
                 [car_part],
                 "SM_Car",
                 mode="PER_OBJECT",
                 hull_count=1,
                 target_collection_name="Custom_Collision_Pool",
-                blend_data=bpy.data,
             )
             self.assertEqual(len(custom_cols), 1)
             self.assertEqual(custom_cols[0].get("_om_asset_base"), "SM_Car")
@@ -173,11 +171,10 @@ class TestCollisionContractsPipeline(unittest.TestCase):
             other_tbl["_is_collider"] = True
             other_tbl["_om_asset_base"] = "SM_Table"
 
-            removed = CollisionManager.remove_colliders_for_objects(
+            removed = remove_colliders_for_objects(
                 [car_part],
                 "SM_Car",
                 target_collection_name="Custom_Collision_Pool",
-                blend_data=bpy.data,
             )
             self.assertEqual(removed, 1)
             self.assertIsNotNone(bpy.data.objects.get("UCX_SM_Car_99"))

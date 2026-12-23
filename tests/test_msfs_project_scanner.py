@@ -9,13 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 import pytest
 
-from core.msfs.project_scanner import (
-    MSFSProjectScanner,
-    parse_model_cfg,
-    parse_model_xml,
-    resolve_path_ci,
-    sanitize_asset_name,
-)
+from core.msfs.project_scanner import parse_model_cfg, parse_model_xml, resolve_path_ci, sanitize_asset_name, scan
 
 SAMPLE_MODEL_CFG = """
 ; Sample model.cfg
@@ -104,7 +98,7 @@ def test_scanner_on_synthetic_package(tmp_path: Path):
     (config_dir / "cameras.cfg").write_text("[VIEWS]\n", encoding="utf-8")
 
     # 1. Scan root
-    manifest = MSFSProjectScanner.scan(pkg)
+    manifest = scan(pkg)
     assert manifest.asset_name == "FastJet"
     assert manifest.has_geometry is True
     assert manifest.model_cfg_path is not None
@@ -115,7 +109,7 @@ def test_scanner_on_synthetic_package(tmp_path: Path):
     assert len(manifest.models["normal"].lods) == 3
 
     # 2. Scan from child subfolder (e.g. user selected common/config)
-    manifest_from_child = MSFSProjectScanner.scan(config_dir)
+    manifest_from_child = scan(config_dir)
     assert manifest_from_child.package_root.samefile(pkg)
     assert manifest_from_child.asset_name == "FastJet"
     assert manifest_from_child.has_geometry is True
@@ -129,7 +123,7 @@ def test_scanner_on_real_simpleaircraft_sdk():
     if not sdk_sample.is_dir():
         pytest.skip("MSFS 2024 SDK SimpleAircraft sample not found on local drive")
 
-    manifest = MSFSProjectScanner.scan(sdk_sample)
+    manifest = scan(sdk_sample)
     assert manifest.asset_name == "Simple_Aircraft"
     assert manifest.has_geometry is True
     assert manifest.model_cfg_path is not None
@@ -203,7 +197,7 @@ def test_scanner_with_interior_and_variants(tmp_path: Path):
         "[models]\nnormal=Twin_Floats.xml\ninterior=..\\model\\Twin_Interior.xml\n", encoding="utf-8"
     )
 
-    manifest = MSFSProjectScanner.scan(pkg)
+    manifest = scan(pkg)
     assert manifest.asset_name == "TwinEngine"
     assert manifest.has_geometry is True
     assert manifest.exterior_model is not None
@@ -236,7 +230,7 @@ def test_scanner_blocks_path_traversal_and_dtd_xml(tmp_path: Path):
         "</LODS></ModelInfo>",
         encoding="utf-8",
     )
-    manifest = MSFSProjectScanner.scan(pkg)
+    manifest = scan(pkg)
     assert manifest.exterior_model is not None
     assert manifest.exterior_model.lods == []
 

@@ -9,9 +9,9 @@ from __future__ import annotations
 from typing import Any
 from unittest.mock import MagicMock, patch
 
-from core.chunk_merger import HLODClusterMerger
+from core.chunk_merger import merge_chunks_for_hlod
 from core.compat import Matrix, Vector, recenter_pivot_stationary
-from core.exceptions import DependencyInjectionError, TopologyError
+from core.exceptions import TopologyError
 
 
 class MockMesh:
@@ -128,31 +128,29 @@ class MockBlendMeshes:
 
 
 def test_merge_chunks_empty_list():
-    bdata = MockBlendData()
     assert (
-        HLODClusterMerger.merge_chunks_for_hlod(
+        merge_chunks_for_hlod(
             [],
             "HLOD_Merged",
             None,
-            blend_data=bdata,  # type: ignore[arg-type]
+            # type: ignore[arg-type]
         )
         is None
     )
 
 
 def test_merge_chunks_no_valid_meshes():
-    bdata = MockBlendData()
     arm_obj = MockChunkObject("Armature")
     arm_obj.type = "ARMATURE"
     none_data_obj = MockChunkObject("NoneData")
     none_data_obj.data = None  # type: ignore[assignment]
 
     assert (
-        HLODClusterMerger.merge_chunks_for_hlod(
+        merge_chunks_for_hlod(
             [arm_obj, none_data_obj],  # type: ignore[list-item]
             "HLOD_Merged",
             None,
-            blend_data=bdata,  # type: ignore[arg-type]
+            # type: ignore[arg-type]
         )
         is None
     )
@@ -230,18 +228,18 @@ def test_merge_chunks_success_with_materials_and_vgroups():
     mock_temp_bm.verts = MagicMock()
     mock_temp_bm.verts.__iter__.return_value = []
 
-    mock_bpy = MagicMock()
+    mock_bpy = MagicMock(data=bdata)
     with (
         patch("core.chunk_merger.bpy", mock_bpy),
         patch("core.chunk_merger.bmesh", mock_bmesh),
         patch("core.chunk_merger.recenter_pivot_stationary") as mock_recenter,
     ):
-        res_obj = HLODClusterMerger.merge_chunks_for_hlod(
+        res_obj = merge_chunks_for_hlod(
             [chunk1, chunk2],  # type: ignore[list-item]
             "Merged_HLOD",
             target_col,  # type: ignore[arg-type]
             weld_dist=0.002,
-            blend_data=bdata,  # type: ignore[arg-type]
+            # type: ignore[arg-type]
         )
 
         assert res_obj is not None
@@ -256,21 +254,17 @@ def test_merge_chunks_success_with_materials_and_vgroups():
 
 
 def test_chunk_merger_negative_boundaries_and_seam_prune():
-    """Verify blend_data DI failure, singular ref_mat_world TopologyError, reverse_faces on flip, and seam pruning."""
+    """Verify singular ref_mat_world TopologyError, reverse_faces on flip, and seam pruning."""
     import pytest
     import core.chunk_merger as cm_mod
 
-    bdata = MockBlendData()
     chunk = MockChunkObject("Chunk_0")
-
-    with pytest.raises(DependencyInjectionError, match="blend_data"):
-        HLODClusterMerger.merge_chunks_for_hlod([chunk], "H", None, blend_data=None)  # type: ignore[arg-type]
 
     bad_ref = _MockMat4(det=0.0)
     chunk.matrix_world = bad_ref
     with patch.object(cm_mod, "bpy", MagicMock()), patch.object(cm_mod, "bmesh", MagicMock()):
         with pytest.raises(TopologyError, match="Singular world matrix"):
-            HLODClusterMerger.merge_chunks_for_hlod([chunk], "H", None, blend_data=bdata)  # type: ignore[arg-type]
+            merge_chunks_for_hlod([chunk], "H", None)  # type: ignore[arg-type]
 
     # Negative determinant flips winding and _prune_interior_seam_weights removes interior seam entries
     chunk.vertex_groups.new("OMNIMESH_SEAM_LOCKED")
@@ -304,9 +298,9 @@ def test_chunk_merger_negative_boundaries_and_seam_prune():
         patch.object(cm_mod, "bpy", MagicMock()),
         patch.object(cm_mod, "bmesh", fake_bmesh),
         patch.object(cm_mod, "recenter_pivot_stationary"),
-        patch.object(HLODClusterMerger, "_finalize_hlod_object", return_value=MagicMock()),
+        patch("core.chunk_merger._finalize_hlod_object", return_value=MagicMock()),
     ):
-        HLODClusterMerger.merge_chunks_for_hlod([chunk], "H_Neg", None, blend_data=bdata)  # type: ignore[arg-type]
+        merge_chunks_for_hlod([chunk], "H_Neg", None)  # type: ignore[arg-type]
         fake_bmesh.ops.reverse_faces.assert_called_once()
         assert 0 not in dvert_map
         assert dvert_map[1] == 0.5

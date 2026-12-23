@@ -422,175 +422,169 @@ def parse_model_xml(xml_path: Path, *, boundary_root: Path | None = None) -> lis
     ]
 
 
-class MSFSProjectScanner:
-    """High-level scanner that resolves an MSFS aircraft package and yields a typed project manifest."""
+def _discover_model_cfg(root: Path) -> Path | None:
+    """Finds the primary model.cfg within ``root``."""
+    cfg = (
+        resolve_path_ci(root, "common", "model", "model.cfg", boundary_root=root)
+        or resolve_path_ci(root, "model", "model.cfg", boundary_root=root)
+        or resolve_path_ci(root, "model.cfg", boundary_root=root)
+    )
+    if cfg is not None:
+        return cfg
+    for candidate in _safe_glob(root, "model.cfg", recursive=True):
+        if candidate.is_file() and _is_within_boundary(candidate, root):
+            return candidate
+    return None
 
-    @classmethod
-    def _discover_model_cfg(cls, root: Path) -> Path | None:
-        """Finds the primary model.cfg within ``root``."""
-        cfg = (
-            resolve_path_ci(root, "common", "model", "model.cfg", boundary_root=root)
-            or resolve_path_ci(root, "model", "model.cfg", boundary_root=root)
-            or resolve_path_ci(root, "model.cfg", boundary_root=root)
-        )
-        if cfg is not None:
-            return cfg
-        for candidate in _safe_glob(root, "model.cfg", recursive=True):
-            if candidate.is_file() and _is_within_boundary(candidate, root):
-                return candidate
-        return None
 
-    @classmethod
-    def _scan_base_models(
-        cls,
-        root: Path,
-        model_cfg_path: Path | None,
-    ) -> tuple[dict[str, MSFSModelTargetInfo], MSFSModelOptions]:
-        """Loads primary model targets and [model.options] from ``model.cfg`` or fallback XMLs."""
-        models_dict: dict[str, MSFSModelTargetInfo] = {}
-        model_options = MSFSModelOptions(has_explicit_section=False)
+def _scan_base_models(
+    root: Path,
+    model_cfg_path: Path | None,
+) -> tuple[dict[str, MSFSModelTargetInfo], MSFSModelOptions]:
+    """Loads primary model targets and [model.options] from ``model.cfg`` or fallback XMLs."""
+    models_dict: dict[str, MSFSModelTargetInfo] = {}
+    model_options = MSFSModelOptions(has_explicit_section=False)
 
-        if model_cfg_path and model_cfg_path.is_file():
-            model_dir = model_cfg_path.parent
-            model_options = parse_model_options(model_cfg_path)
-            for target_type, xml_rel in parse_model_cfg(model_cfg_path).items():
-                xml_path = _resolve_bounded_child(model_dir, xml_rel, root)
-                if xml_path is None:
-                    continue
-                lods = parse_model_xml(xml_path, boundary_root=root) if xml_path.is_file() else []
-                models_dict[target_type] = MSFSModelTargetInfo(
-                    target_type=target_type,
-                    xml_path=xml_path if xml_path.is_file() else None,
-                    lods=lods,
-                )
-            return models_dict, model_options
-
-        for sdir in (root / "common" / "model", root / "model", root):
-            if not sdir.is_dir():
+    if model_cfg_path and model_cfg_path.is_file():
+        model_dir = model_cfg_path.parent
+        model_options = parse_model_options(model_cfg_path)
+        for target_type, xml_rel in parse_model_cfg(model_cfg_path).items():
+            xml_path = _resolve_bounded_child(model_dir, xml_rel, root)
+            if xml_path is None:
                 continue
-            for xf in _safe_glob(sdir, "*.xml"):
-                if not _is_within_boundary(xf, root):
-                    continue
-                lods = parse_model_xml(xf, boundary_root=root)
-                if lods:
-                    models_dict["normal"] = MSFSModelTargetInfo(target_type="normal", xml_path=xf, lods=lods)
-                    return models_dict, model_options
+            lods = parse_model_xml(xml_path, boundary_root=root) if xml_path.is_file() else []
+            models_dict[target_type] = MSFSModelTargetInfo(
+                target_type=target_type,
+                xml_path=xml_path if xml_path.is_file() else None,
+                lods=lods,
+            )
         return models_dict, model_options
 
-    @classmethod
-    def _collect_variant_dirs(cls, root: Path, model_cfg_path: Path | None) -> list[Path]:
-        """Discovers distinct `model.<variant>` subdirectories within ``root``."""
-        search_roots = [root]
-        common_dir = resolve_path_ci(root, "common", boundary_root=root)
-        if common_dir and common_dir.is_dir():
-            search_roots.append(common_dir)
-        if model_cfg_path and model_cfg_path.is_file():
-            for p_dir in (model_cfg_path.parent, model_cfg_path.parent.parent):
-                if p_dir.is_dir() and _is_within_boundary(p_dir, root) and p_dir not in search_roots:
-                    search_roots.append(p_dir)
-
-        variant_dirs: list[Path] = []
-        for sroot in search_roots:
-            for entry in _safe_glob(sroot, "*"):
-                if not (entry.is_dir() and entry.name.lower().startswith("model.")):
-                    continue
-                if not _is_within_boundary(entry, root):
-                    continue
-                if entry.name.split(".", 1)[1].strip() and entry not in variant_dirs:
-                    variant_dirs.append(entry)
-        return variant_dirs
-
-    @classmethod
-    def _scan_variant_models(
-        cls,
-        root: Path,
-        model_cfg_path: Path | None,
-        models_dict: dict[str, MSFSModelTargetInfo],
-    ) -> dict[str, MSFSModelTargetInfo]:
-        """Discovers sibling ``model.<variant>`` directories and classifies base vs variant targets."""
-        variants_dict: dict[str, MSFSModelTargetInfo] = {}
-        for vdir in cls._collect_variant_dirs(root, model_cfg_path):
-            variant_key = vdir.name.split(".", 1)[1].strip().lower()
-            v_cfg = resolve_path_ci(vdir, "model.cfg", boundary_root=root)
-            if v_cfg is None or not v_cfg.is_file():
+    for sdir in (root / "common" / "model", root / "model", root):
+        if not sdir.is_dir():
+            continue
+        for xf in _safe_glob(sdir, "*.xml"):
+            if not _is_within_boundary(xf, root):
                 continue
-            v_targets = parse_model_cfg(v_cfg)
-            v_xml_rel = v_targets.get("normal") or v_targets.get("exterior") or v_targets.get("interior")
-            v_xml_path = _resolve_bounded_child(vdir, v_xml_rel, root) if v_xml_rel else None
-            if v_xml_path is None:
-                continue
-            v_lods = parse_model_xml(v_xml_path, boundary_root=root) if v_xml_path.is_file() else []
-            xml_if_exists = v_xml_path if v_xml_path.is_file() else None
-            if variant_key in ("interior", "cockpit") or (
-                "interior" in v_targets and "normal" not in v_targets and "exterior" not in v_targets
-            ):
-                models_dict["interior"] = MSFSModelTargetInfo("interior", xml_if_exists, v_lods)
-            elif variant_key in ("exterior", "normal", "base") and "normal" not in models_dict:
-                models_dict["normal"] = MSFSModelTargetInfo("normal", xml_if_exists, v_lods)
-            else:
-                variants_dict[variant_key] = MSFSModelTargetInfo("variant", xml_if_exists, v_lods)
-        return variants_dict
+            lods = parse_model_xml(xf, boundary_root=root)
+            if lods:
+                models_dict["normal"] = MSFSModelTargetInfo(target_type="normal", xml_path=xf, lods=lods)
+                return models_dict, model_options
+    return models_dict, model_options
 
-    @classmethod
-    def _discover_attached_objects_cfg(cls, root: Path) -> Path | None:
-        """Finds MSFS 2024 ``attached_objects.cfg`` or ``attachment.cfg`` within ``root``."""
-        direct = (
-            resolve_path_ci(root, "common", "config", "attached_objects.cfg", boundary_root=root)
-            or resolve_path_ci(root, "config", "attached_objects.cfg", boundary_root=root)
-            or resolve_path_ci(root, "attached_objects.cfg", boundary_root=root)
-        )
-        if direct is not None:
-            return direct
-        att_root = resolve_path_ci(root, "attachments", boundary_root=root)
-        if not (att_root and att_root.is_dir()):
-            return None
-        for cand in _safe_glob(att_root, "*.cfg", recursive=True):
-            if (
-                cand.name.lower() in ("attached_objects.cfg", "attachment.cfg")
-                and cand.is_file()
-                and _is_within_boundary(cand, root)
-            ):
-                return cand
+
+def _collect_variant_dirs(root: Path, model_cfg_path: Path | None) -> list[Path]:
+    """Discovers distinct `model.<variant>` subdirectories within ``root``."""
+    search_roots = [root]
+    common_dir = resolve_path_ci(root, "common", boundary_root=root)
+    if common_dir and common_dir.is_dir():
+        search_roots.append(common_dir)
+    if model_cfg_path and model_cfg_path.is_file():
+        for p_dir in (model_cfg_path.parent, model_cfg_path.parent.parent):
+            if p_dir.is_dir() and _is_within_boundary(p_dir, root) and p_dir not in search_roots:
+                search_roots.append(p_dir)
+
+    variant_dirs: list[Path] = []
+    for sroot in search_roots:
+        for entry in _safe_glob(sroot, "*"):
+            if not (entry.is_dir() and entry.name.lower().startswith("model.")):
+                continue
+            if not _is_within_boundary(entry, root):
+                continue
+            if entry.name.split(".", 1)[1].strip() and entry not in variant_dirs:
+                variant_dirs.append(entry)
+    return variant_dirs
+
+
+def _scan_variant_models(
+    root: Path,
+    model_cfg_path: Path | None,
+    models_dict: dict[str, MSFSModelTargetInfo],
+) -> dict[str, MSFSModelTargetInfo]:
+    """Discovers sibling ``model.<variant>`` directories and classifies base vs variant targets."""
+    variants_dict: dict[str, MSFSModelTargetInfo] = {}
+    for vdir in _collect_variant_dirs(root, model_cfg_path):
+        variant_key = vdir.name.split(".", 1)[1].strip().lower()
+        v_cfg = resolve_path_ci(vdir, "model.cfg", boundary_root=root)
+        if v_cfg is None or not v_cfg.is_file():
+            continue
+        v_targets = parse_model_cfg(v_cfg)
+        v_xml_rel = v_targets.get("normal") or v_targets.get("exterior") or v_targets.get("interior")
+        v_xml_path = _resolve_bounded_child(vdir, v_xml_rel, root) if v_xml_rel else None
+        if v_xml_path is None:
+            continue
+        v_lods = parse_model_xml(v_xml_path, boundary_root=root) if v_xml_path.is_file() else []
+        xml_if_exists = v_xml_path if v_xml_path.is_file() else None
+        if variant_key in ("interior", "cockpit") or (
+            "interior" in v_targets and "normal" not in v_targets and "exterior" not in v_targets
+        ):
+            models_dict["interior"] = MSFSModelTargetInfo("interior", xml_if_exists, v_lods)
+        elif variant_key in ("exterior", "normal", "base") and "normal" not in models_dict:
+            models_dict["normal"] = MSFSModelTargetInfo("normal", xml_if_exists, v_lods)
+        else:
+            variants_dict[variant_key] = MSFSModelTargetInfo("variant", xml_if_exists, v_lods)
+    return variants_dict
+
+
+def _discover_attached_objects_cfg(root: Path) -> Path | None:
+    """Finds MSFS 2024 ``attached_objects.cfg`` or ``attachment.cfg`` within ``root``."""
+    direct = (
+        resolve_path_ci(root, "common", "config", "attached_objects.cfg", boundary_root=root)
+        or resolve_path_ci(root, "config", "attached_objects.cfg", boundary_root=root)
+        or resolve_path_ci(root, "attached_objects.cfg", boundary_root=root)
+    )
+    if direct is not None:
+        return direct
+    att_root = resolve_path_ci(root, "attachments", boundary_root=root)
+    if not (att_root and att_root.is_dir()):
         return None
+    for cand in _safe_glob(att_root, "*.cfg", recursive=True):
+        if (
+            cand.name.lower() in ("attached_objects.cfg", "attachment.cfg")
+            and cand.is_file()
+            and _is_within_boundary(cand, root)
+        ):
+            return cand
+    return None
 
-    @classmethod
-    def scan(cls, folder_path: Path | str) -> MSFSProjectManifest:
-        """Scans the given folder or auto-discovered package root and builds an MSFSProjectManifest."""
-        root = find_package_root(folder_path) or Path(folder_path).resolve()
-        asset_name = sanitize_asset_name(root.name)
 
-        model_cfg_path = cls._discover_model_cfg(root)
-        models_dict, model_options = cls._scan_base_models(root, model_cfg_path)
-        variants_dict = cls._scan_variant_models(root, model_cfg_path, models_dict)
+def scan(folder_path: Path | str) -> MSFSProjectManifest:
+    """Scans the given folder or auto-discovered package root and builds an MSFSProjectManifest."""
+    root = find_package_root(folder_path) or Path(folder_path).resolve()
+    asset_name = sanitize_asset_name(root.name)
 
-        flight_model_cfg = (
-            resolve_path_ci(root, "common", "config", "flight_model.cfg", boundary_root=root)
-            or resolve_path_ci(root, "config", "flight_model.cfg", boundary_root=root)
-            or resolve_path_ci(root, "flight_model.cfg", boundary_root=root)
-        )
-        systems_cfg = (
-            resolve_path_ci(root, "common", "config", "systems.cfg", boundary_root=root)
-            or resolve_path_ci(root, "config", "systems.cfg", boundary_root=root)
-            or resolve_path_ci(root, "systems.cfg", boundary_root=root)
-            or resolve_path_ci(root, "common", "config", "light.cfg", boundary_root=root)
-            or resolve_path_ci(root, "config", "light.cfg", boundary_root=root)
-            or resolve_path_ci(root, "light.cfg", boundary_root=root)
-        )
-        cameras_cfg = (
-            resolve_path_ci(root, "common", "config", "cameras.cfg", boundary_root=root)
-            or resolve_path_ci(root, "config", "cameras.cfg", boundary_root=root)
-            or resolve_path_ci(root, "cameras.cfg", boundary_root=root)
-        )
+    model_cfg_path = _discover_model_cfg(root)
+    models_dict, model_options = _scan_base_models(root, model_cfg_path)
+    variants_dict = _scan_variant_models(root, model_cfg_path, models_dict)
 
-        return MSFSProjectManifest(
-            package_root=root,
-            asset_name=asset_name,
-            model_cfg_path=model_cfg_path,
-            models=models_dict,
-            flight_model_cfg_path=flight_model_cfg,
-            systems_cfg_path=systems_cfg,
-            cameras_cfg_path=cameras_cfg,
-            variants=variants_dict,
-            model_options=model_options,
-            attached_objects_cfg_path=cls._discover_attached_objects_cfg(root),
-        )
+    flight_model_cfg = (
+        resolve_path_ci(root, "common", "config", "flight_model.cfg", boundary_root=root)
+        or resolve_path_ci(root, "config", "flight_model.cfg", boundary_root=root)
+        or resolve_path_ci(root, "flight_model.cfg", boundary_root=root)
+    )
+    systems_cfg = (
+        resolve_path_ci(root, "common", "config", "systems.cfg", boundary_root=root)
+        or resolve_path_ci(root, "config", "systems.cfg", boundary_root=root)
+        or resolve_path_ci(root, "systems.cfg", boundary_root=root)
+        or resolve_path_ci(root, "common", "config", "light.cfg", boundary_root=root)
+        or resolve_path_ci(root, "config", "light.cfg", boundary_root=root)
+        or resolve_path_ci(root, "light.cfg", boundary_root=root)
+    )
+    cameras_cfg = (
+        resolve_path_ci(root, "common", "config", "cameras.cfg", boundary_root=root)
+        or resolve_path_ci(root, "config", "cameras.cfg", boundary_root=root)
+        or resolve_path_ci(root, "cameras.cfg", boundary_root=root)
+    )
+
+    return MSFSProjectManifest(
+        package_root=root,
+        asset_name=asset_name,
+        model_cfg_path=model_cfg_path,
+        models=models_dict,
+        flight_model_cfg_path=flight_model_cfg,
+        systems_cfg_path=systems_cfg,
+        cameras_cfg_path=cameras_cfg,
+        variants=variants_dict,
+        model_options=model_options,
+        attached_objects_cfg_path=_discover_attached_objects_cfg(root),
+    )

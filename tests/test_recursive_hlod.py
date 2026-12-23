@@ -9,7 +9,13 @@ from __future__ import annotations
 from unittest.mock import MagicMock
 
 from core.chunking import SpatialGridSpec
-from core.recursive_hlod import RecursiveHLODManager
+from core.recursive_hlod import (
+    _clone_single_chunk_for_hlod,
+    apply_voxel_proxy_shell,
+    build_hierarchical_tier,
+    extract_cell_coordinates,
+    group_chunks_quadtree,
+)
 
 
 def test_quadtree_spatial_coordinate_extraction():
@@ -19,7 +25,7 @@ def test_quadtree_spatial_coordinate_extraction():
     mock_obj.get.side_effect = lambda k, d=None: 3 if k == "_chunk_ix" else (2 if k == "_chunk_iy" else d)
     mock_obj.__contains__ = lambda self, k: k in ("_chunk_ix", "_chunk_iy")
 
-    coords = RecursiveHLODManager.extract_cell_coordinates(mock_obj)
+    coords = extract_cell_coordinates(mock_obj)
     assert coords == (3, 2, 0)
 
     # 2. Regex extraction from standard name Chunk_X1_Y3
@@ -27,7 +33,7 @@ def test_quadtree_spatial_coordinate_extraction():
     mock_named.name = "SM_Building_Chunk_X1_Y3"
     mock_named.get.side_effect = lambda k, d=None: d
     mock_named.__contains__ = lambda self, k: False
-    coords2 = RecursiveHLODManager.extract_cell_coordinates(mock_named)
+    coords2 = extract_cell_coordinates(mock_named)
     assert coords2 == (1, 3, 0)
 
     # 3. Regex extraction with Z axis
@@ -35,7 +41,7 @@ def test_quadtree_spatial_coordinate_extraction():
     mock_z.name = "SM_Building_Chunk_X2_Y0_Z4"
     mock_z.get.side_effect = lambda k, d=None: d
     mock_z.__contains__ = lambda self, k: False
-    coords3 = RecursiveHLODManager.extract_cell_coordinates(mock_z)
+    coords3 = extract_cell_coordinates(mock_z)
     assert coords3 == (2, 0, 4)
 
 
@@ -80,7 +86,7 @@ def test_group_chunks_quadtree_odd_3x3_grid():
 
     assert len(chunks) == 9
 
-    clusters = RecursiveHLODManager.group_chunks_quadtree(chunks, grid_spec=grid, stride=2)
+    clusters = group_chunks_quadtree(chunks, grid_spec=grid, stride=2)
 
     assert (0, 0, 0) in clusters
     assert len(clusters[(0, 0, 0)]) == 4  # (0,0), (0,1), (1,0), (1,1)
@@ -100,24 +106,18 @@ def test_group_chunks_quadtree_odd_3x3_grid():
 
 
 def test_build_hierarchical_tier_guards():
-    from tests.conftest import MockBlendData
-
-    bdata = MockBlendData()
     # Null or empty cluster dictionary returns empty list safely
-    assert RecursiveHLODManager.build_hierarchical_tier({}, "SM_Test", 2, None, blend_data=bdata) == []
-    assert RecursiveHLODManager.build_hierarchical_tier({(0, 0, 0): []}, "SM_Test", 2, None, blend_data=bdata) == []
+    assert build_hierarchical_tier({}, "SM_Test", 2, None) == []
+    assert build_hierarchical_tier({(0, 0, 0): []}, "SM_Test", 2, None) == []
 
 
 def test_apply_voxel_proxy_shell_guards():
-    from tests.conftest import MockBlendData
-
-    bdata = MockBlendData()
     # Null or invalid object
-    assert RecursiveHLODManager.apply_voxel_proxy_shell(None, blend_data=bdata) is False
+    assert apply_voxel_proxy_shell(None) is False
 
     mock_empty = MagicMock()
     mock_empty.type = "EMPTY"
-    assert RecursiveHLODManager.apply_voxel_proxy_shell(mock_empty, blend_data=bdata) is False
+    assert apply_voxel_proxy_shell(mock_empty) is False
 
 
 def test_multitier_recursive_quadtree_reduction():
@@ -144,7 +144,7 @@ def test_multitier_recursive_quadtree_reduction():
     assert len(current_tier_objs) == 64
 
     # Step 1: LOD1 (8x8) -> LOD2 (4x4 = 16 clusters) with normalized stride 2
-    clusters_lod2 = RecursiveHLODManager.group_chunks_quadtree(current_tier_objs, grid_spec=grid, stride=2)
+    clusters_lod2 = group_chunks_quadtree(current_tier_objs, grid_spec=grid, stride=2)
     assert len(clusters_lod2) == 16
     for (cx, cy, _), members in clusters_lod2.items():
         assert len(members) == 4
@@ -166,7 +166,7 @@ def test_multitier_recursive_quadtree_reduction():
     assert len(lod2_objs) == 16
 
     # Step 2: LOD2 (4x4) -> LOD3 (2x2 = 4 clusters) with normalized stride 2
-    clusters_lod3 = RecursiveHLODManager.group_chunks_quadtree(lod2_objs, grid_spec=grid, stride=2)
+    clusters_lod3 = group_chunks_quadtree(lod2_objs, grid_spec=grid, stride=2)
     assert len(clusters_lod3) == 4
     for (cx, cy, _), members in clusters_lod3.items():
         assert len(members) == 4
@@ -188,7 +188,7 @@ def test_multitier_recursive_quadtree_reduction():
     assert len(lod3_objs) == 4
 
     # Step 3: LOD3 (2x2) -> LOD4 (1x1 = 1 cluster) with normalized stride 2
-    clusters_lod4 = RecursiveHLODManager.group_chunks_quadtree(lod3_objs, grid_spec=grid, stride=2)
+    clusters_lod4 = group_chunks_quadtree(lod3_objs, grid_spec=grid, stride=2)
     assert len(clusters_lod4) == 1
     assert (0, 0, 0) in clusters_lod4
     assert len(clusters_lod4[(0, 0, 0)]) == 4
@@ -201,21 +201,21 @@ def test_extract_cell_coordinates_prefix_last_match_and_bool_guard():
     obj_bool.name = "Mesh_Chunk_X4_Y5_Z2"
     obj_bool.__contains__ = lambda self, k: k in ("_chunk_ix", "_chunk_iy", "_chunk_iz")
     obj_bool.get.side_effect = lambda k, d=None: True if k == "_chunk_ix" else d
-    assert RecursiveHLODManager.extract_cell_coordinates(obj_bool) == (4, 5, 2)
+    assert extract_cell_coordinates(obj_bool) == (4, 5, 2)
 
     # Multiple X/Y tokens + Cluster_ range: last token wins when Cluster_ present or multiple coords exist
     obj_cluster = MagicMock()
     obj_cluster.name = "Asset_X9_Y9_Cluster_X2-3_Y4-5_Z1"
     obj_cluster.__contains__ = lambda self, k: False
     obj_cluster.get.side_effect = lambda k, d=None: d
-    assert RecursiveHLODManager.extract_cell_coordinates(obj_cluster) == (2, 4, 1)
+    assert extract_cell_coordinates(obj_cluster) == (2, 4, 1)
 
     # Multi-Chunk token without Cluster_: last X_Y token wins
     obj_multi = MagicMock()
     obj_multi.name = "Sector_X9_Y8_Chunk_X1_Y7_Z3"
     obj_multi.__contains__ = lambda self, k: False
     obj_multi.get.side_effect = lambda k, d=None: d
-    assert RecursiveHLODManager.extract_cell_coordinates(obj_multi) == (1, 7, 3)
+    assert extract_cell_coordinates(obj_multi) == (1, 7, 3)
 
     # Fallback to grid_spec centroid when name has no X/Y token
     obj_bbox = MagicMock()
@@ -237,10 +237,10 @@ def test_extract_cell_coordinates_prefix_last_match_and_bool_guard():
         num_cells_z=2,
         split_z=True,
     )
-    assert RecursiveHLODManager.extract_cell_coordinates(obj_bbox, grid_spec=grid_fb) == (0, 0, 0)
+    assert extract_cell_coordinates(obj_bbox, grid_spec=grid_fb) == (0, 0, 0)
 
     # None / unrecognized falls back to (0, 0, 0)
-    assert RecursiveHLODManager.extract_cell_coordinates(None) == (0, 0, 0)
+    assert extract_cell_coordinates(None) == (0, 0, 0)
 
 
 def test_group_chunks_quadtree_stride_clamp_and_z_preservation():
@@ -257,7 +257,7 @@ def test_group_chunks_quadtree_stride_clamp_and_z_preservation():
     c_b.__contains__ = lambda self, k: False
     c_b.get.side_effect = lambda k, d=None: d
 
-    grouped = RecursiveHLODManager.group_chunks_quadtree([c_a, c_b], grid_spec=None, stride=0)
+    grouped = group_chunks_quadtree([c_a, c_b], grid_spec=None, stride=0)
     assert (0, 0, 2) in grouped
     assert (0, 0, 5) in grouped
     assert len(grouped[(0, 0, 2)]) == 1
@@ -265,18 +265,14 @@ def test_group_chunks_quadtree_stride_clamp_and_z_preservation():
 
 
 def test_build_hierarchical_tier_single_clone_multi_merge_and_di(monkeypatch):
-    """Verify DependencyInjectionError, single-chunk cloning with VGs, and terminal/non-terminal merges."""
+    """Verify single-chunk cloning with VGs and terminal/non-terminal merges."""
     import pytest
     import core.recursive_hlod as rh_mod
     from core.chunking import SEAM_GROUP_NAME
-    from core.exceptions import DependencyInjectionError
     from tests.conftest import MockBlendData, MockCollection, MockMeshObject
 
     bdata = MockBlendData()
-    with pytest.raises(DependencyInjectionError, match="blend_data"):
-        RecursiveHLODManager.build_hierarchical_tier({(0, 0, 0): []}, "Asset", 2, None, blend_data=None)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(rh_mod, "bpy", MagicMock())
+    monkeypatch.setattr(rh_mod, "bpy", MagicMock(data=bdata))
 
     # 1. Single-chunk passthrough preserves vertex groups & falls back to scene.collection when target_collection=None
     from types import SimpleNamespace
@@ -292,12 +288,12 @@ def test_build_hierarchical_tier_single_clone_multi_merge_and_di(monkeypatch):
     fake_scene.collection = MockCollection("SceneRoot")
     bdata.scenes["Scene"] = fake_scene  # type: ignore[index,assignment]
 
-    single_res = RecursiveHLODManager.build_hierarchical_tier(
+    single_res = build_hierarchical_tier(
         {(1, 2, 0): [solo]},  # type: ignore[dict-item]
         "Asset",
         2,
         None,
-        blend_data=bdata,  # type: ignore[arg-type]
+        # type: ignore[arg-type]
     )
     assert len(single_res) == 1
     cloned = single_res[0]
@@ -307,10 +303,10 @@ def test_build_hierarchical_tier_single_clone_multi_merge_and_di(monkeypatch):
     assert len(cloned.vertex_groups) == 1
     # Verify non-MESH objects skipped cleanly by group_chunks_quadtree & missing chunk.data returns None on clone
     non_mesh = MagicMock(type="EMPTY")
-    assert RecursiveHLODManager.group_chunks_quadtree([non_mesh], grid_spec=None, stride=2) == {}
+    assert group_chunks_quadtree([non_mesh], grid_spec=None, stride=2) == {}
     no_data_chunk = SimpleNamespace(data=None)
     assert (
-        RecursiveHLODManager._clone_single_chunk_for_hlod(no_data_chunk, "H", None, bdata) is None  # type: ignore[arg-type]
+        _clone_single_chunk_for_hlod(no_data_chunk, "H", None) is None  # type: ignore[arg-type]
     )
 
     # 2. Multi-chunk merge verifies non-terminal seam preservation vs terminal seam cleanup
@@ -318,7 +314,7 @@ def test_build_hierarchical_tier_single_clone_multi_merge_and_di(monkeypatch):
     c2 = MockMeshObject(name="Asset_Chunk_X1_Y0", poly_count=20)
     decim_calls: list[dict[str, object]] = []
 
-    def _fake_merge(chunk_objs, hlod_name, target_collection, weld_dist=0.002, *, blend_data):
+    def _fake_merge(chunk_objs, hlod_name, target_collection, weld_dist=0.002):
         m = MockMeshObject(name=hlod_name, poly_count=40)
         bdata.objects[hlod_name] = m  # type: ignore[assignment]
         return m
@@ -327,18 +323,18 @@ def test_build_hierarchical_tier_single_clone_multi_merge_and_di(monkeypatch):
         decim_calls.append({"obj": obj, "target_ratio": target_ratio, **kwargs})
         return True
 
-    monkeypatch.setattr(rh_mod.HLODClusterMerger, "merge_chunks_for_hlod", _fake_merge)
-    monkeypatch.setattr(rh_mod.MeshDecimator, "execute_decimate_qem", _fake_decimate)
+    monkeypatch.setattr(rh_mod, "merge_chunks_for_hlod", _fake_merge)
+    monkeypatch.setattr(rh_mod, "execute_decimate_qem", _fake_decimate)
 
     target_col = MockCollection("HLOD_L2")
-    non_term = RecursiveHLODManager.build_hierarchical_tier(
+    non_term = build_hierarchical_tier(
         {(0, 0, 0): [c1, c2]},  # type: ignore[dict-item]
         "Asset",
         2,
         target_col,  # type: ignore[arg-type]
         target_ratio=0.5,
         is_terminal_tier=False,
-        blend_data=bdata,  # type: ignore[arg-type]
+        # type: ignore[arg-type]
     )
     assert len(non_term) == 1
     assert decim_calls[-1]["use_curvature_weight"] is True
@@ -346,7 +342,7 @@ def test_build_hierarchical_tier_single_clone_multi_merge_and_di(monkeypatch):
     assert decim_calls[-1]["vertex_group_factor"] == pytest.approx(1.0)
     assert decim_calls[-1]["cleanup_group"] is False
 
-    term = RecursiveHLODManager.build_hierarchical_tier(
+    term = build_hierarchical_tier(
         {(0, 0, 0): [c1, c2]},  # type: ignore[dict-item]
         "Asset",
         3,
@@ -355,21 +351,21 @@ def test_build_hierarchical_tier_single_clone_multi_merge_and_di(monkeypatch):
         is_terminal_tier=True,
         use_voxel_shell=True,
         voxel_size=0.4,
-        blend_data=bdata,  # type: ignore[arg-type]
+        # type: ignore[arg-type]
     )
     assert len(term) == 1
     assert decim_calls[-1]["use_curvature_weight"] is False
     assert decim_calls[-1]["cleanup_group"] is True
 
     # When HLOD merge returns None, cluster returns empty without failing
-    monkeypatch.setattr(rh_mod.HLODClusterMerger, "merge_chunks_for_hlod", lambda *a, **k: None)
+    monkeypatch.setattr(rh_mod, "merge_chunks_for_hlod", lambda *a, **k: None)
     assert (
-        RecursiveHLODManager.build_hierarchical_tier(
+        build_hierarchical_tier(
             {(0, 0, 0): [c1, c2]},  # type: ignore[dict-item]
             "Asset",
             2,
             target_col,  # type: ignore[arg-type]
-            blend_data=bdata,  # type: ignore[arg-type]
+            # type: ignore[arg-type]
         )
         == []
     )
@@ -380,7 +376,7 @@ def test_apply_voxel_proxy_shell_contracts(monkeypatch):
     from types import SimpleNamespace
     import pytest
     import core.recursive_hlod as rh_mod
-    from core.exceptions import DependencyInjectionError, TopologyError
+    from core.exceptions import TopologyError
     from tests.conftest import MockBlendData, MockMeshObject
 
     bdata = MockBlendData()
@@ -389,10 +385,7 @@ def test_apply_voxel_proxy_shell_contracts(monkeypatch):
         SimpleNamespace(co=(0.0, 0.0, 0.0)),
         SimpleNamespace(co=(100.0, 100.0, 10.0)),
     ]
-    with pytest.raises(DependencyInjectionError, match="blend_data"):
-        RecursiveHLODManager.apply_voxel_proxy_shell(obj, blend_data=None)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(rh_mod, "bpy", MagicMock())
+    monkeypatch.setattr(rh_mod, "bpy", MagicMock(data=bdata))
 
     mod_store: dict[str, MagicMock] = {}
 
@@ -418,11 +411,11 @@ def test_apply_voxel_proxy_shell_contracts(monkeypatch):
     # 1. new_from_object error -> TopologyError and modifier is cleaned up
     bdata_meshes.new_from_object.side_effect = RuntimeError("remesh crash")
     with pytest.raises(TopologyError, match="Voxel proxy remesh evaluation failed"):
-        RecursiveHLODManager.apply_voxel_proxy_shell(
+        apply_voxel_proxy_shell(
             obj,
             voxel_size_m=0.5,
             context=mock_ctx,
-            blend_data=bdata,  # type: ignore[arg-type]
+            # type: ignore[arg-type]
         )
     assert "OMNIMESH_HLOD_REMESH" not in mod_store
 
@@ -440,11 +433,11 @@ def test_apply_voxel_proxy_shell_contracts(monkeypatch):
         ),
     )
     assert (
-        RecursiveHLODManager.apply_voxel_proxy_shell(
+        apply_voxel_proxy_shell(
             obj,
             voxel_size_m=0.5,
             context=mock_ctx,
-            blend_data=bdata,  # type: ignore[arg-type]
+            # type: ignore[arg-type]
         )
         is False
     )
@@ -456,11 +449,11 @@ def test_apply_voxel_proxy_shell_contracts(monkeypatch):
     old_mesh = obj.data
     bdata_meshes.new_from_object.return_value = good_mesh
     assert (
-        RecursiveHLODManager.apply_voxel_proxy_shell(
+        apply_voxel_proxy_shell(
             obj,
             voxel_size_m=0.5,
             context=mock_ctx,
-            blend_data=bdata,  # type: ignore[arg-type]
+            # type: ignore[arg-type]
         )
         is True
     )

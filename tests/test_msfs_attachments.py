@@ -12,7 +12,7 @@ import math
 import os
 import tempfile
 
-from core.msfs.attachments_cst import MSFSAttachmentsCST
+from core.msfs.attachments_cst import build_new_config, parse_attachments_file, serialize_and_save_attachments
 from core.msfs.models import SimAttachmentPoint
 from core.msfs.transforms import (
     blender_empty_rotation_to_msfs_pbh,
@@ -60,7 +60,7 @@ def test_parse_attached_objects_cfg():
         temp_path = f.name
 
     try:
-        cfg = MSFSAttachmentsCST.parse_attachments_file(temp_path)
+        cfg = parse_attachments_file(temp_path)
         assert cfg.version_major == 1
         assert cfg.version_minor == 0
         assert len(cfg.merge_models) == 2
@@ -125,7 +125,7 @@ def test_build_new_config_synthesis():
         "model": "SimAttachments/Garmin/G1000_PFD.xml",
     }
 
-    config = MSFSAttachmentsCST.build_new_config(
+    config = build_new_config(
         attachments=[att0],
         merge_models=[merge0],
         version_major=1,
@@ -134,7 +134,7 @@ def test_build_new_config_synthesis():
 
     with tempfile.TemporaryDirectory() as tmpdir:
         dest_path = os.path.join(tmpdir, "config", "attached_objects.cfg")
-        MSFSAttachmentsCST.serialize_and_save(config=config, target_path=dest_path)
+        serialize_and_save_attachments(config=config, target_path=dest_path)
 
         assert os.path.isfile(dest_path)
         with open(dest_path, "r", encoding="utf-8") as f:
@@ -156,7 +156,7 @@ def test_atomic_serialize_and_update_with_backup():
         temp_path = f.name
 
     try:
-        config = MSFSAttachmentsCST.parse_attachments_file(temp_path)
+        config = parse_attachments_file(temp_path)
         updated_pts = {
             "ATTACHMENTS:sim_attachment.0": (1.23, -4.56, 7.89),
         }
@@ -164,7 +164,7 @@ def test_atomic_serialize_and_update_with_backup():
             "ATTACHMENTS:sim_attachment.0": (12.0, -3.0, 180.0),
         }
 
-        backup_file = MSFSAttachmentsCST.serialize_and_save(
+        backup_file = serialize_and_save_attachments(
             config=config,
             updated_points=updated_pts,
             updated_rotations=updated_rots,
@@ -205,11 +205,11 @@ attach_to_node = "ATTACH_POINT_EFB"
         temp_path = f.name
 
     try:
-        cfg = MSFSAttachmentsCST.parse_attachments_file(temp_path)
+        cfg = parse_attachments_file(temp_path)
         updated_pts = {"sim_attachment.0": (0.65, 1.64, 0.33)}
         updated_rots = {"sim_attachment.0": (5.0, 0.0, 45.0)}
 
-        MSFSAttachmentsCST.serialize_and_save(
+        serialize_and_save_attachments(
             config=cfg,
             updated_points=updated_pts,
             updated_rotations=updated_rots,
@@ -224,7 +224,7 @@ attach_to_node = "ATTACH_POINT_EFB"
         assert "; Notice attach_offset is omitted in this original block" in content
 
         # Re-parse to verify structure
-        reparsed = MSFSAttachmentsCST.parse_attachments_file(temp_path)
+        reparsed = parse_attachments_file(temp_path)
         assert len(reparsed.attachments) == 1
         assert reparsed.attachments[0].attach_offset_ft == (0.65, 1.64, 0.33)
         assert reparsed.attachments[0].attach_pbh_deg == (5.0, 0.0, 45.0)
@@ -249,7 +249,7 @@ attach_offset = 0.0, 0.0, 0.0
         temp_path = f.name
 
     try:
-        cfg = MSFSAttachmentsCST.parse_attachments_file(temp_path)
+        cfg = parse_attachments_file(temp_path)
         new_att = SimAttachmentPoint(
             point_id="ATTACHMENTS:sim_attachment.1",
             section="sim_attachment.1",
@@ -263,7 +263,7 @@ attach_offset = 0.0, 0.0, 0.0
             attach_pbh_deg=(0.0, 0.0, 0.0),
         )
 
-        MSFSAttachmentsCST.serialize_and_save(
+        serialize_and_save_attachments(
             config=cfg,
             new_attachments=[new_att],
             target_path=temp_path,
@@ -277,7 +277,7 @@ attach_offset = 0.0, 0.0, 0.0
         assert 'alias = "CupHolder"' in content
         assert "attach_offset = 1.5, -2, 3.5" in content
 
-        reparsed = MSFSAttachmentsCST.parse_attachments_file(temp_path)
+        reparsed = parse_attachments_file(temp_path)
         assert len(reparsed.attachments) == 2
         assert reparsed.attachments[1].alias == "CupHolder"
         assert reparsed.attachments[1].attach_offset_ft == (1.5, -2.0, 3.5)
@@ -298,7 +298,7 @@ def test_attachments_inline_header_comments_empty_merge_and_monotonic_index(tmp_
     cfg_path = tmp_path / "attached_objects.cfg"
     cfg_path.write_bytes(b"\xff\xfe" + raw.encode("utf-16-le"))
 
-    parsed = MSFSAttachmentsCST.parse_attachments_file(str(cfg_path))
+    parsed = parse_attachments_file(str(cfg_path))
     assert len(parsed.merge_models) == 1
     assert parsed.merge_models[0] == {}
 
@@ -311,7 +311,7 @@ def test_attachments_inline_header_comments_empty_merge_and_monotonic_index(tmp_
         attachment_path="Sub/Panel.xml",
         attach_offset_ft=(0.5, 0.25, -0.1),
     )
-    MSFSAttachmentsCST.serialize_and_save(parsed, new_attachments=[new_att], target_path=str(cfg_path))
+    serialize_and_save_attachments(parsed, new_attachments=[new_att], target_path=str(cfg_path))
 
     raw_bytes = cfg_path.read_bytes()
     assert raw_bytes.startswith(b"\xff\xfe")

@@ -10,7 +10,7 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 
-from core.impostor_harness import ImpostorShaderHarness
+from core.impostor_harness import _duplicate_link_to_target, create_unlit_override_material
 
 
 class MockSocket:
@@ -145,26 +145,18 @@ class MockMaterialCollection:
 
 
 def test_harness_create_override_none_blend_data():
-    import pytest
-    from core.exceptions import DependencyInjectionError
-
-    mock_bpy = MagicMock()
-    with patch("core.impostor_harness.bpy", mock_bpy), pytest.raises(DependencyInjectionError, match="blend_data"):
-        ImpostorShaderHarness.create_unlit_override_material(
-            source_mat=None,
-            channel_layer="BASE_COLOR",
-            blend_data=None,  # type: ignore[arg-type]
-        )
+    with patch("core.impostor_harness.bpy", None):
+        assert create_unlit_override_material(source_mat=None, channel_layer="BASE_COLOR") is None
 
 
 def test_harness_create_override_base_color_fallback():
-    mock_bpy = MagicMock()
     bdata = MockBlendData()
+    mock_bpy = MagicMock(data=bdata)
     with patch("core.impostor_harness.bpy", mock_bpy):
-        mat = ImpostorShaderHarness.create_unlit_override_material(
+        mat = create_unlit_override_material(
             source_mat=None,
             channel_layer="BASE_COLOR",
-            blend_data=bdata,  # type: ignore[arg-type]
+            # type: ignore[arg-type]
         )
         assert mat is not None
         assert "OM_Bake_BASE_COLOR" in mat.name
@@ -173,94 +165,94 @@ def test_harness_create_override_base_color_fallback():
 
 
 def test_harness_create_override_base_color_from_source_bsdf():
-    mock_bpy = MagicMock()
     bdata = MockBlendData()
+    mock_bpy = MagicMock(data=bdata)
 
     source_mat = MockMaterial("SourceTree")
     bsdf = source_mat.node_tree.nodes.new("BSDF_PRINCIPLED")
     bsdf.inputs["Base Color"].default_value = (0.2, 0.4, 0.6, 1.0)
 
     with patch("core.impostor_harness.bpy", mock_bpy):
-        mat = ImpostorShaderHarness.create_unlit_override_material(
+        mat = create_unlit_override_material(
             source_mat=source_mat,  # type: ignore[arg-type]
             channel_layer="BASE_COLOR",
-            blend_data=bdata,  # type: ignore[arg-type]
+            # type: ignore[arg-type]
         )
         assert mat is not None
 
 
 def test_harness_create_override_normal_pass_ue5():
-    mock_bpy = MagicMock()
     bdata = MockBlendData()
+    mock_bpy = MagicMock(data=bdata)
     with patch("core.impostor_harness.bpy", mock_bpy):
-        mat = ImpostorShaderHarness.create_unlit_override_material(
+        mat = create_unlit_override_material(
             source_mat=None,
             channel_layer="NORMAL",
             target_engine="UE5",
-            blend_data=bdata,  # type: ignore[arg-type]
+            # type: ignore[arg-type]
         )
         assert mat is not None
         assert "OM_Bake_NORMAL" in mat.name
 
 
 def test_harness_create_override_normal_pass_unity():
-    mock_bpy = MagicMock()
     bdata = MockBlendData()
+    mock_bpy = MagicMock(data=bdata)
     with patch("core.impostor_harness.bpy", mock_bpy):
-        mat = ImpostorShaderHarness.create_unlit_override_material(
+        mat = create_unlit_override_material(
             source_mat=None,
             channel_layer="NORMAL",
             target_engine="UNITY",
-            blend_data=bdata,  # type: ignore[arg-type]
+            # type: ignore[arg-type]
         )
         assert mat is not None
 
 
 def test_harness_create_override_depth_pass():
-    mock_bpy = MagicMock()
     bdata = MockBlendData()
+    mock_bpy = MagicMock(data=bdata)
     with patch("core.impostor_harness.bpy", mock_bpy):
-        mat = ImpostorShaderHarness.create_unlit_override_material(
+        mat = create_unlit_override_material(
             source_mat=None,
             channel_layer="DEPTH",
             radius=2.0,
             cam_distance=5.0,
-            blend_data=bdata,  # type: ignore[arg-type]
+            # type: ignore[arg-type]
         )
         assert mat is not None
         assert "OM_Bake_DEPTH" in mat.name
 
 
 def test_harness_create_override_orm_ue5():
-    mock_bpy = MagicMock()
     bdata = MockBlendData()
+    mock_bpy = MagicMock(data=bdata)
     with patch("core.impostor_harness.bpy", mock_bpy):
-        mat = ImpostorShaderHarness.create_unlit_override_material(
+        mat = create_unlit_override_material(
             source_mat=None,
             channel_layer="ORM",
             target_engine="UE5",
-            blend_data=bdata,  # type: ignore[arg-type]
+            # type: ignore[arg-type]
         )
         assert mat is not None
         assert "OM_Bake_ORM" in mat.name
 
 
 def test_harness_create_override_orm_unity():
-    mock_bpy = MagicMock()
     bdata = MockBlendData()
+    mock_bpy = MagicMock(data=bdata)
     with patch("core.impostor_harness.bpy", mock_bpy):
-        mat = ImpostorShaderHarness.create_unlit_override_material(
+        mat = create_unlit_override_material(
             source_mat=None,
             channel_layer="ORM",
             target_engine="UNITY",
-            blend_data=bdata,  # type: ignore[arg-type]
+            # type: ignore[arg-type]
         )
         assert mat is not None
 
 
 def test_harness_create_override_with_alpha_cutout():
-    mock_bpy = MagicMock()
     bdata = MockBlendData()
+    mock_bpy = MagicMock(data=bdata)
 
     source_mat = MockMaterial("FoliageLeaf")
     bsdf = source_mat.node_tree.nodes.new("BSDF_PRINCIPLED")
@@ -268,17 +260,17 @@ def test_harness_create_override_with_alpha_cutout():
     source_mat.node_tree.links.new(tex_img.outputs["Alpha"], bsdf.inputs["Alpha"])
 
     with patch("core.impostor_harness.bpy", mock_bpy):
-        mat = ImpostorShaderHarness.create_unlit_override_material(
+        mat = create_unlit_override_material(
             source_mat=source_mat,  # type: ignore[arg-type]
             channel_layer="BASE_COLOR",
-            blend_data=bdata,  # type: ignore[arg-type]
+            # type: ignore[arg-type]
         )
         assert mat is not None
 
 
 def test_harness_clones_math_alpha_chain_and_scalar_glass():
-    mock_bpy = MagicMock()
     bdata = MockBlendData()
+    mock_bpy = MagicMock(data=bdata)
 
     # Case 1: GLASS canopy where Alpha feeds through ShaderNodeMath -> Principled BSDF
     glass_mat = MockMaterial("CanopyGlass")
@@ -294,10 +286,10 @@ def test_harness_clones_math_alpha_chain_and_scalar_glass():
     bsdf_tint.inputs["Alpha"].default_value = 0.25
 
     with patch("core.impostor_harness.bpy", mock_bpy):
-        out_glass = ImpostorShaderHarness.create_unlit_override_material(
+        out_glass = create_unlit_override_material(
             source_mat=glass_mat,  # type: ignore[arg-type]
             channel_layer="BASE_COLOR",
-            blend_data=bdata,  # type: ignore[arg-type]
+            # type: ignore[arg-type]
         )
         assert out_glass is not None and out_glass.node_tree is not None
         node_types = {n.type for n in out_glass.node_tree.nodes}
@@ -306,18 +298,18 @@ def test_harness_clones_math_alpha_chain_and_scalar_glass():
         assert "ShaderNodeMath" in node_types
         assert out_glass.surface_render_method == "BLENDED"
 
-        out_tint = ImpostorShaderHarness.create_unlit_override_material(
+        out_tint = create_unlit_override_material(
             source_mat=tint_mat,  # type: ignore[arg-type]
             channel_layer="NORMAL",
-            blend_data=bdata,  # type: ignore[arg-type]
+            # type: ignore[arg-type]
         )
         assert out_tint is not None and out_tint.node_tree is not None
         assert "ShaderNodeBsdfTransparent" in {n.type for n in out_tint.node_tree.nodes}
 
 
 def test_harness_orm_clones_separate_color_and_stops_on_cycle():
-    mock_bpy = MagicMock()
     bdata = MockBlendData()
+    mock_bpy = MagicMock(data=bdata)
 
     pbr_mat = MockMaterial("AircraftMetal")
     bsdf = pbr_mat.node_tree.nodes.new("BSDF_PRINCIPLED")
@@ -328,11 +320,11 @@ def test_harness_orm_clones_separate_color_and_stops_on_cycle():
     pbr_mat.node_tree.links.new(sep.outputs["Blue"], bsdf.inputs["Metallic"])
 
     with patch("core.impostor_harness.bpy", mock_bpy):
-        orm_mat = ImpostorShaderHarness.create_unlit_override_material(
+        orm_mat = create_unlit_override_material(
             source_mat=pbr_mat,  # type: ignore[arg-type]
             channel_layer="ORM",
             target_engine="UE5",
-            blend_data=bdata,  # type: ignore[arg-type]
+            # type: ignore[arg-type]
         )
         assert orm_mat is not None and orm_mat.node_tree is not None
         node_types = [n.type for n in orm_mat.node_tree.nodes]
@@ -345,8 +337,8 @@ def test_harness_clone_depth_unknown_node_color_ramp_and_unity6_orm() -> None:
     """Verifies max recursion guard, unknown node skip, ValToRGB stop copy, and UNITY_6 Smoothness invert."""
     from core.impostor_harness import _MAX_CLONE_DEPTH
 
-    mock_bpy = MagicMock()
     bdata = MockBlendData()
+    mock_bpy = MagicMock(data=bdata)
     source_mat = MockMaterial("ComplexMat")
     bsdf = source_mat.node_tree.nodes.new("BSDF_PRINCIPLED")
 
@@ -367,18 +359,18 @@ def test_harness_clone_depth_unknown_node_color_ramp_and_unity6_orm() -> None:
     source_mat.node_tree.links.new(ramp.outputs["Color"], bsdf.inputs["Roughness"])
 
     with patch("core.impostor_harness.bpy", mock_bpy):
-        mat_base = ImpostorShaderHarness.create_unlit_override_material(
+        mat_base = create_unlit_override_material(
             source_mat=source_mat,  # type: ignore[arg-type]
             channel_layer="BASE_COLOR",
-            blend_data=bdata,  # type: ignore[arg-type]
+            # type: ignore[arg-type]
         )
         assert mat_base is not None
 
-        mat_orm = ImpostorShaderHarness.create_unlit_override_material(
+        mat_orm = create_unlit_override_material(
             source_mat=source_mat,  # type: ignore[arg-type]
             channel_layer="ORM",
             target_engine="UNITY_6",
-            blend_data=bdata,  # type: ignore[arg-type]
+            # type: ignore[arg-type]
         )
         assert mat_orm is not None
         assert mat_orm.node_tree is not None
@@ -388,7 +380,7 @@ def test_harness_clone_depth_unknown_node_color_ramp_and_unity6_orm() -> None:
 
         # 3. Max recursion cutoff returns cleanly without adding links
         before_count = len(mat_orm.node_tree.links.links)  # type: ignore[attr-defined]
-        ImpostorShaderHarness._duplicate_link_to_target(
+        _duplicate_link_to_target(
             bsdf.inputs["Roughness"].links[0],
             mat_orm.node_tree.nodes,
             mat_orm.node_tree.links,
@@ -402,8 +394,8 @@ def test_harness_reroute_valueless_socket_cycle_and_error_rollback():
     """Verify NodeReroute pass-through, valueless sockets, cycles, invalid layer rollback, and normal scales."""
     import pytest
 
-    mock_bpy = MagicMock()
     bdata = MockBlendData()
+    mock_bpy = MagicMock(data=bdata)
     source_mat = MockMaterial("RerouteCycle")
     bsdf = source_mat.node_tree.nodes.new("BSDF_PRINCIPLED")
 
@@ -433,34 +425,34 @@ def test_harness_reroute_valueless_socket_cycle_and_error_rollback():
 
     bdata.materials.remove = MagicMock()  # type: ignore[method-assign]
     with patch("core.impostor_harness.bpy", mock_bpy):
-        mat_bc = ImpostorShaderHarness.create_unlit_override_material(
+        mat_bc = create_unlit_override_material(
             source_mat=source_mat,  # type: ignore[arg-type]
             channel_layer="BASE_COLOR",
-            blend_data=bdata,  # type: ignore[arg-type]
+            # type: ignore[arg-type]
         )
         assert mat_bc is not None
         assert mat_bc.node_tree is not None
         assert any(n.type == "ShaderNodeTexImage" for n in mat_bc.node_tree.nodes)
 
-        mat_orm = ImpostorShaderHarness.create_unlit_override_material(
+        mat_orm = create_unlit_override_material(
             source_mat=source_mat,  # type: ignore[arg-type]
             channel_layer="ORM",
-            blend_data=bdata,  # type: ignore[arg-type]
+            # type: ignore[arg-type]
         )
         assert mat_orm is not None
 
         # NORMAL pass exact UE5 vs OpenGL scale vectors + DEPTH radius<=0 clamp
-        mat_ue5 = ImpostorShaderHarness.create_unlit_override_material(
+        mat_ue5 = create_unlit_override_material(
             source_mat=None,
             channel_layer="NORMAL",
             target_engine="UE5",
-            blend_data=bdata,  # type: ignore[arg-type]
+            # type: ignore[arg-type]
         )
-        mat_gl = ImpostorShaderHarness.create_unlit_override_material(
+        mat_gl = create_unlit_override_material(
             source_mat=None,
             channel_layer="NORMAL",
             target_engine="UNITY_6",
-            blend_data=bdata,  # type: ignore[arg-type]
+            # type: ignore[arg-type]
         )
         assert mat_ue5 is not None and mat_ue5.node_tree is not None
         assert mat_gl is not None and mat_gl.node_tree is not None
@@ -469,20 +461,20 @@ def test_harness_reroute_valueless_socket_cycle_and_error_rollback():
         assert tuple(vmath_ue5.inputs[1].default_value) == (0.5, -0.5, -0.5)  # type: ignore[attr-defined]
         assert tuple(vmath_gl.inputs[1].default_value) == (0.5, 0.5, -0.5)  # type: ignore[attr-defined]
 
-        mat_depth = ImpostorShaderHarness.create_unlit_override_material(
+        mat_depth = create_unlit_override_material(
             source_mat=None,
             channel_layer="DEPTH",
             radius=0.0,
             cam_distance=0.5,
-            blend_data=bdata,  # type: ignore[arg-type]
+            # type: ignore[arg-type]
         )
         assert mat_depth is not None and mat_depth.node_tree is not None
         mrange = next(n for n in mat_depth.node_tree.nodes if n.type == "ShaderNodeMapRange")
         assert mrange.inputs["From Max"].default_value > mrange.inputs["From Min"].default_value  # type: ignore[attr-defined]
 
         with pytest.raises(ValueError, match="Unsupported channel_layer"):
-            ImpostorShaderHarness.create_unlit_override_material(
+            create_unlit_override_material(
                 source_mat=None,
                 channel_layer="INVALID",
-                blend_data=bdata,  # type: ignore[arg-type]
+                # type: ignore[arg-type]
             )

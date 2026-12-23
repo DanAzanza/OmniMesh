@@ -18,7 +18,7 @@ from .compat import (
     set_node_prop,
     set_socket_default_value,
 )
-from .exceptions import DependencyInjectionError, ImportPipelineError, ImpostorBakeError
+from .exceptions import ImportPipelineError, ImpostorBakeError
 from .impostor_math import normalize_impostor_grid_size
 from .io_utils import resolve_blender_path
 
@@ -26,32 +26,26 @@ logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     import bpy
-    from bpy.types import BlendData
 else:
     try:
         import bpy
     except ImportError:
         bpy = None
-    BlendData = object  # runtime fallback for type annotations
 
 
 def safe_load_image(
     filepath: str,
-    *,
-    blend_data: BlendData,
 ) -> bpy.types.Image | None:
     """
     Loads an image from filepath while preventing duplicate datablocks in Blender.
     Re-uses existing image if already loaded with matching normalized absolute path.
     """
-    if blend_data is None:
-        raise DependencyInjectionError("safe_load_image requires an explicit blend_data instance.")
     if not bpy or not filepath or not os.path.exists(filepath):
         return None
 
     abs_target = os.path.normcase(os.path.abspath(filepath))
-    blend_fp = blend_data.filepath or ""
-    for img in blend_data.images:
+    blend_fp = bpy.data.filepath or ""
+    for img in bpy.data.images:
         img_fp = img.filepath
         if not img_fp:
             continue
@@ -74,7 +68,7 @@ def safe_load_image(
         return img
 
     try:
-        return blend_data.images.load(filepath)
+        return bpy.data.images.load(filepath)
     except (RuntimeError, ValueError, AttributeError, OSError) as exc:
         raise ImpostorBakeError(
             f"Failed loading impostor image '{filepath}': {exc}. Verify image file is readable."
@@ -337,12 +331,11 @@ def _wire_octahedral_textures(
     orm_path: str | None,
     target_engine: str,
     allow_unbound_tex_nodes: bool,
-    blend_data: BlendData,
 ) -> None:
     """Creates and links Tex_BaseColor, Tex_Normal, and Tex_ORM for octahedral evaluation."""
     engine_key = (target_engine or "UE5").upper()
 
-    base_img = safe_load_image(base_color_path, blend_data=blend_data) if base_color_path else None
+    base_img = safe_load_image(base_color_path) if base_color_path else None
     if base_img is not None or allow_unbound_tex_nodes:
         tex_base = _create_atlas_tex_node(
             nodes,
@@ -357,7 +350,7 @@ def _wire_octahedral_textures(
         links.new(tex_base.outputs["Color"], bsdf.inputs["Base Color"])
         links.new(tex_base.outputs["Alpha"], bsdf.inputs["Alpha"])
 
-    norm_img = safe_load_image(normal_path, blend_data=blend_data) if normal_path else None
+    norm_img = safe_load_image(normal_path) if normal_path else None
     if norm_img is not None or allow_unbound_tex_nodes:
         tex_norm = _create_atlas_tex_node(
             nodes,
@@ -371,7 +364,7 @@ def _wire_octahedral_textures(
         )
         _wire_normal_map(nodes, links, tex_norm, bsdf, engine_key)
 
-    orm_img = safe_load_image(orm_path, blend_data=blend_data) if orm_path else None
+    orm_img = safe_load_image(orm_path) if orm_path else None
     if orm_img is not None or allow_unbound_tex_nodes:
         tex_orm = _create_atlas_tex_node(
             nodes,
@@ -445,11 +438,10 @@ def _build_atlas_tile_uv(
 
 
 def _init_preview_material_surface(
-    blend_data: BlendData,
     mat_name: str,
     view_dir_mode: str,
 ) -> bpy.types.Material:
-    mat = blend_data.materials.get(mat_name) or blend_data.materials.new(mat_name)
+    mat = bpy.data.materials.get(mat_name) or bpy.data.materials.new(mat_name)
     mat.use_nodes = True
     mat.surface_render_method = "BLENDED"
     mat.use_transparent_shadow = True
@@ -469,20 +461,16 @@ def create_octahedral_preview_material(
     mode: str = "OCTAHEDRAL_HEMI",
     view_dir_mode: str = "CAMERA_TRANSFORM",
     allow_unbound_tex_nodes: bool = False,
-    *,
-    blend_data: BlendData,
 ) -> bpy.types.Material | None:
     """
     Constructs a native Blender Shader Node material that evaluates the hemi or full-sphere
     octahedral projection dynamically on the GPU in real-time.
     """
-    if blend_data is None:
-        raise DependencyInjectionError("create_octahedral_preview_material requires an explicit blend_data instance.")
     grid_size = normalize_impostor_grid_size(grid_size)
     if not bpy:
         return None
 
-    mat = _init_preview_material_surface(blend_data, mat_name, view_dir_mode)
+    mat = _init_preview_material_surface(mat_name, view_dir_mode)
     if not mat.node_tree:
         return mat
     nodes, links = mat.node_tree.nodes, mat.node_tree.links
@@ -510,7 +498,6 @@ def create_octahedral_preview_material(
         orm_path=orm_path,
         target_engine=target_engine,
         allow_unbound_tex_nodes=allow_unbound_tex_nodes,
-        blend_data=blend_data,
     )
     return mat
 

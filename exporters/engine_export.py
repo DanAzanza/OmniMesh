@@ -27,13 +27,11 @@ from .base import TECHNICAL_COLLECTION_SUFFIXES
 if TYPE_CHECKING:
     from collections.abc import Sequence
     import bpy
-    from bpy.types import BlendData
 else:
     try:
         import bpy
     except ImportError:
         bpy = None
-    BlendData = object
 
 logger = logging.getLogger(__name__)
 
@@ -171,7 +169,6 @@ class AssetMeshResolver:
     @staticmethod
     def _find_collection_by_aliases(
         root_col: bpy.types.Collection,
-        effective_bdata: BlendData | None,
         aliases: tuple[str, ...],
     ) -> bpy.types.Collection | None:
         if root_col.children is not None:
@@ -179,7 +176,7 @@ class AssetMeshResolver:
                 found = root_col.children.get(alias)
                 if found is not None:
                     return found
-        bdata_cols = effective_bdata.collections if effective_bdata is not None else None
+        bdata_cols = bpy.data.collections if bpy is not None else None
         if bdata_cols is not None:
             for alias in aliases:
                 found = bdata_cols.get(alias)
@@ -188,9 +185,9 @@ class AssetMeshResolver:
         return None
 
     @staticmethod
-    def _sibling_asset_stems(effective_bdata: BlendData | None, clean_name: str) -> set[str]:
+    def _sibling_asset_stems(clean_name: str) -> set[str]:
         """Collects distinct sibling variant/interior asset stems sharing prefix ``clean_name_``."""
-        bdata_cols = effective_bdata.collections if effective_bdata is not None else None
+        bdata_cols = bpy.data.collections if bpy is not None else None
         if bdata_cols is None:
             return set()
         prefix = f"{clean_name}_"
@@ -222,7 +219,6 @@ class AssetMeshResolver:
     def _collect_lod_tiers(
         cls,
         root_col: bpy.types.Collection,
-        effective_bdata: BlendData | None,
         clean_name: str,
         max_tiers: int,
         scene_objs: object | None,
@@ -230,7 +226,6 @@ class AssetMeshResolver:
         lod_tiers: dict[int, list[bpy.types.Object]] = {}
         lod0_col = cls._find_collection_by_aliases(
             root_col,
-            effective_bdata,
             (f"{clean_name}_LOD0", f"{clean_name}_Mesh", "x0", f"x0_{clean_name}"),
         )
         lod0_source = (
@@ -248,7 +243,7 @@ class AssetMeshResolver:
                 f"x{i}",
                 f"x{i}_{clean_name}",
             )
-            tier_col = cls._find_collection_by_aliases(root_col, effective_bdata, aliases)
+            tier_col = cls._find_collection_by_aliases(root_col, aliases)
             if tier_col is None:
                 continue
             tier_objs = [obj for obj in tier_col.objects if cls._is_valid_lod_mesh(obj, scene_objs)]
@@ -260,29 +255,28 @@ class AssetMeshResolver:
     def _discover_impostor_object(
         cls,
         root_col: bpy.types.Collection,
-        effective_bdata: BlendData | None,
         clean_name: str,
         scene_objs: object | None,
     ) -> tuple[bpy.types.Object | None, int | None]:
         """Discovers the impostor mesh and optional explicit LOD tier index."""
-        imp_col = cls._find_collection_by_aliases(root_col, effective_bdata, (f"{clean_name}_LOD_Impostor",))
+        imp_col = cls._find_collection_by_aliases(root_col, (f"{clean_name}_LOD_Impostor",))
         if imp_col is not None:
             for obj in imp_col.objects:
                 if obj.type == "MESH" and cls._is_in_active_scene(obj, scene_objs):
                     return obj, None
 
         for i in range(1, 11):
-            lod_col = cls._find_collection_by_aliases(root_col, effective_bdata, (f"{clean_name}_LOD{i}",))
+            lod_col = cls._find_collection_by_aliases(root_col, (f"{clean_name}_LOD{i}",))
             if lod_col is None:
                 continue
             for obj in lod_col.objects:
                 if obj.type == "MESH" and is_impostor_object(obj) and cls._is_in_active_scene(obj, scene_objs):
                     return obj, i
 
-        bdata_objs = effective_bdata.objects if effective_bdata is not None else None
+        bdata_objs = bpy.data.objects if bpy is not None else None
         if bdata_objs is None:
             return None, None
-        sibling_stems = cls._sibling_asset_stems(effective_bdata, clean_name)
+        sibling_stems = cls._sibling_asset_stems(clean_name)
         for obj in bdata_objs:
             if not is_impostor_object(obj) or not cls._is_in_active_scene(obj, scene_objs):
                 continue
@@ -306,21 +300,20 @@ class AssetMeshResolver:
     def _discover_collider_objects(
         cls,
         root_col: bpy.types.Collection,
-        effective_bdata: BlendData | None,
         clean_name: str,
         scene_objs: object | None,
     ) -> list[bpy.types.Object]:
-        coll_col = cls._find_collection_by_aliases(root_col, effective_bdata, (f"{clean_name}_Colliders",))
+        coll_col = cls._find_collection_by_aliases(root_col, (f"{clean_name}_Colliders",))
         if coll_col is not None:
             matched = [
                 obj for obj in coll_col.objects if obj.type == "MESH" and cls._is_in_active_scene(obj, scene_objs)
             ]
             return list(dict.fromkeys(matched))
 
-        bdata_objs = effective_bdata.objects if effective_bdata is not None else None
+        bdata_objs = bpy.data.objects if bpy is not None else None
         if bdata_objs is None:
             return []
-        sibling_stems = cls._sibling_asset_stems(effective_bdata, clean_name)
+        sibling_stems = cls._sibling_asset_stems(clean_name)
         collider_objects: list[bpy.types.Object] = []
         for obj in bdata_objs:
             if obj.type != "MESH" or not cls._is_in_active_scene(obj, scene_objs):
@@ -371,7 +364,6 @@ class AssetMeshResolver:
     @staticmethod
     def _resolve_asset_role_and_parent(
         root_col: bpy.types.Collection | None,
-        effective_bdata: BlendData | None,
         clean_name: str,
     ) -> tuple[str, str | None]:
         role = str(root_col.get("_omnimesh_role", "") or "") if root_col is not None else ""
@@ -382,7 +374,7 @@ class AssetMeshResolver:
             return role, parent_asset
         if clean_name.endswith("_Interior"):
             return "INTERIOR", clean_name[:-9]
-        bdata_cols = effective_bdata.collections if effective_bdata is not None else None
+        bdata_cols = bpy.data.collections if bpy is not None else None
         if "_" in clean_name and not clean_name.endswith(("_LOD0", "_Mesh")) and bdata_cols is not None:
             cand_parent = clean_name.rsplit("_", 1)[0]
             if bdata_cols.get(cand_parent) is not None or bdata_cols.get(f"{cand_parent}_LOD0") is not None:
@@ -393,13 +385,12 @@ class AssetMeshResolver:
     def _discover_attachment_nodes(
         cls,
         root_col: bpy.types.Collection,
-        effective_bdata: BlendData | None,
         clean_name: str,
         scene_objs: object | None,
     ) -> list[bpy.types.Object]:
         candidate_cols: list[bpy.types.Collection] = []
         for col_name in (f"{clean_name}_Helpers", f"{clean_name}_Attachments", f"{clean_name}_LOD0"):
-            found = cls._find_collection_by_aliases(root_col, effective_bdata, (col_name,))
+            found = cls._find_collection_by_aliases(root_col, (col_name,))
             if found is not None:
                 candidate_cols.append(found)
         candidate_cols.append(root_col)
@@ -422,11 +413,10 @@ class AssetMeshResolver:
     def _collect_props_lods_fallback(
         cls,
         props: EngineExportSettingsProtocol,
-        effective_bdata: BlendData | None,
         scene_objs: object | None,
     ) -> dict[int, list[bpy.types.Object]]:
         lod_tiers: dict[int, list[bpy.types.Object]] = {}
-        bdata_objects = effective_bdata.objects if effective_bdata is not None else None
+        bdata_objects = bpy.data.objects if bpy is not None else None
         for i, tier in enumerate(props.lods):
             obj = tier.generated_obj
             if obj is None or is_impostor_object(obj) or not cls._is_in_active_scene(obj, scene_objs):
@@ -444,15 +434,11 @@ class AssetMeshResolver:
         cls,
         context: bpy.types.Context | None,
         asset_name: str,
-        *,
-        blend_data: BlendData | None = None,
     ) -> AssetExportPayload:
         raw_name = asset_name.strip()
         clean_name = sanitize_filename(asset_name, fallback="SM_Asset")
         props = _get_lod_tool_props(context.scene if context is not None else None)
-        effective_bdata = (
-            blend_data if blend_data is not None else (context.blend_data if context is not None else None)
-        )
+        effective_bdata = bpy.data if bpy is not None else None
         bdata_cols = effective_bdata.collections if effective_bdata is not None else None
         raw_root = (
             (bdata_cols.get(raw_name) or bdata_cols.get(f"{raw_name}_LOD0"))
@@ -477,22 +463,20 @@ class AssetMeshResolver:
 
         if effective_bdata is not None and root_col is not None:
             max_tiers = len(props.lods) if (props is not None and len(props.lods) > 0) else 11
-            lod_tiers = cls._collect_lod_tiers(root_col, effective_bdata, lookup_name, max_tiers, scene_objs)
-            impostor_object, imp_tier = cls._discover_impostor_object(
-                root_col, effective_bdata, lookup_name, scene_objs
-            )
+            lod_tiers = cls._collect_lod_tiers(root_col, lookup_name, max_tiers, scene_objs)
+            impostor_object, imp_tier = cls._discover_impostor_object(root_col, lookup_name, scene_objs)
             if impostor_object is not None:
                 has_impostor_tier = True
                 target_idx = imp_tier if imp_tier is not None else (max(lod_tiers.keys()) + 1 if lod_tiers else 1)
                 lod_tiers[target_idx] = [impostor_object]
-            collider_objects = cls._discover_collider_objects(root_col, effective_bdata, lookup_name, scene_objs)
-            attachment_nodes = cls._discover_attachment_nodes(root_col, effective_bdata, lookup_name, scene_objs)
+            collider_objects = cls._discover_collider_objects(root_col, lookup_name, scene_objs)
+            attachment_nodes = cls._discover_attachment_nodes(root_col, lookup_name, scene_objs)
 
         if not lod_tiers and props is not None and len(props.lods) > 0:
-            lod_tiers = cls._collect_props_lods_fallback(props, effective_bdata, scene_objs)
+            lod_tiers = cls._collect_props_lods_fallback(props, scene_objs)
 
         armature_obj = cls._detect_armature(lod_tiers, scene_objs)
-        role, parent_asset = cls._resolve_asset_role_and_parent(root_col, effective_bdata, lookup_name)
+        role, parent_asset = cls._resolve_asset_role_and_parent(root_col, lookup_name)
 
         return AssetExportPayload(
             asset_name=clean_name,
@@ -520,9 +504,8 @@ def resolve_export_asset_name(context: bpy.types.Context | None, props: object =
         return active_raw
 
     raw_name = ""
-    bdata = context.blend_data if context is not None else None
-    if bdata is not None:
-        raw_name = resolve_effective_asset_name(context, props_obj, blend_data=bdata)
+    if bpy is not None:
+        raw_name = resolve_effective_asset_name(context, props_obj)
     if not raw_name or raw_name in ("AUTO", "NONE", "ALL", "Asset"):
         raw_name = str(props_obj.export_base_name).strip() if props_obj is not None else ""
     return raw_name or "SM_Asset"
@@ -596,7 +579,6 @@ class PreFlightValidator:
     def _check_name_and_dir(
         raw_name: str,
         props: EngineExportSettingsProtocol,
-        bdata: BlendData | None,
         errors: list[str],
     ) -> None:
         for label, candidate in (("asset", raw_name), ("base", props.export_base_name)):
@@ -612,8 +594,8 @@ class PreFlightValidator:
             return
         if os.path.isfile(export_dir_str):
             errors.append(f"Export directory '{export_dir_str}' points to an existing file.")
-        if export_dir_str.startswith("//") and bdata is not None:
-            raw_fp = bdata.filepath
+        if export_dir_str.startswith("//") and bpy is not None:
+            raw_fp = bpy.data.filepath
             if isinstance(raw_fp, str) and not raw_fp.strip():
                 errors.append(f"Export directory '{export_dir_str}' requires saving the .blend file first.")
 
@@ -621,8 +603,6 @@ class PreFlightValidator:
     def run_checks(
         cls,
         context: bpy.types.Context | None,
-        *,
-        blend_data: BlendData | None = None,
     ) -> list[str]:
         if context is None or context.scene is None:
             return ["Blender context not available."]
@@ -639,15 +619,14 @@ class PreFlightValidator:
             )
 
         raw_name = resolve_export_asset_name(context, props)
-        bdata = blend_data if blend_data is not None else context.blend_data
-        payload = AssetMeshResolver.resolve_payload(context, raw_name, blend_data=bdata)
+        payload = AssetMeshResolver.resolve_payload(context, raw_name)
         errors: list[str] = []
         num_tiers = len(props.lods)
 
         if cls._check_geometry(payload, num_tiers, errors):
             cls._check_pivots_and_scales(payload, num_tiers, errors)
             cls._check_materials(payload, num_tiers, errors)
-        cls._check_name_and_dir(raw_name, props, bdata, errors)
+        cls._check_name_and_dir(raw_name, props, errors)
         return errors
 
 

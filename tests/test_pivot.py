@@ -9,7 +9,12 @@ else:
 from typing import Any
 from unittest.mock import MagicMock, patch
 
-from core.pivot import PivotPreservationEngine
+from core.pivot import (
+    get_relative_matrix,
+    identify_pivots_and_sockets,
+    reparent_sockets_to_pivot,
+    transform_normal_to_pivot_space,
+)
 from exporters.msfs_export import MSFSExporter
 
 
@@ -44,7 +49,7 @@ def test_identify_pivots_and_sockets():
 
     coll = DummyCollection("Model", [pivot_obj, sock_light, sock_gear, mesh_hull, arm_rig, col_hull])
 
-    found_pivot, sockets, meshes, armatures = PivotPreservationEngine.identify_pivots_and_sockets(coll)
+    found_pivot, sockets, meshes, armatures = identify_pivots_and_sockets(coll)
 
     assert found_pivot == pivot_obj
     assert len(sockets) == 2
@@ -57,7 +62,7 @@ def test_identify_pivots_and_sockets():
 
 
 def test_identify_pivots_null_and_empty():
-    p, s, m, a = PivotPreservationEngine.identify_pivots_and_sockets(None)
+    p, s, m, a = identify_pivots_and_sockets(None)
     assert p is None
     assert s == []
     assert m == []
@@ -96,10 +101,10 @@ def test_msfs_model_info_xml_single_or_empty():
 
 
 def test_get_relative_matrix_null_safety():
-    assert PivotPreservationEngine.get_relative_matrix(None, None) is not None
+    assert get_relative_matrix(None, None) is not None
     dummy = DummyObject("Test", "MESH")
     dummy.matrix_world = None
-    assert PivotPreservationEngine.get_relative_matrix(dummy, None) is not None
+    assert get_relative_matrix(dummy, None) is not None
 
 
 def test_identify_pivots_rejects_external_and_partial_empties():
@@ -114,14 +119,14 @@ def test_identify_pivots_rejects_external_and_partial_empties():
 
     # 1. Mixed unparented + externally parented meshes -> no pivot
     coll_mixed = DummyCollection("Asset_LOD0", [fuselage, door_mesh])
-    pivot, _, _, _ = PivotPreservationEngine.identify_pivots_and_sockets(coll_mixed)
+    pivot, _, _, _ = identify_pivots_and_sockets(coll_mixed)
     assert pivot is None
 
     # 2. Partial in-collection empty parenting only one of two meshes -> no pivot
     wing_mesh = DummyObject("Wing_Left", "MESH")
     wing_mesh.parent = hinge_empty
     coll_partial = DummyCollection("Asset_Partial", [hinge_empty, fuselage, wing_mesh])
-    pivot2, _, _, _ = PivotPreservationEngine.identify_pivots_and_sockets(coll_partial)
+    pivot2, _, _, _ = identify_pivots_and_sockets(coll_partial)
     assert pivot2 is None
 
     # 3. Single in-collection root empty parenting all meshes -> detected via common-root fallback
@@ -130,30 +135,24 @@ def test_identify_pivots_rejects_external_and_partial_empties():
     fuselage.parent = hull_group
     wing_mesh.parent = hull_group
     coll_common = DummyCollection("Asset_Common", [hull_group, fuselage, wing_mesh])
-    pivot3, _, _, _ = PivotPreservationEngine.identify_pivots_and_sockets(coll_common)
+    pivot3, _, _, _ = identify_pivots_and_sockets(coll_common)
     assert pivot3 is hull_group
 
     # 4. Explicit _is_pivot custom property is recognized
     tagged_pivot = DummyObject("MasterEmpty", "EMPTY")
     tagged_pivot._custom_props["_is_pivot"] = True
     coll_tagged = DummyCollection("Asset_Tagged", [tagged_pivot, fuselage])
-    pivot4, _, _, _ = PivotPreservationEngine.identify_pivots_and_sockets(coll_tagged)
+    pivot4, _, _, _ = identify_pivots_and_sockets(coll_tagged)
     assert pivot4 is tagged_pivot
 
 
 def test_pivot_di_guard_socket_parent_type_reset_cycle_and_degenerate_normal(monkeypatch):
     """Verify clone_pivot_empty DI guard, socket parent_type reset, hierarchy cycle safety, and degenerate normal."""
     from types import SimpleNamespace
-    import pytest
     import core.pivot as pivot_mod
     from core.compat import Vector
-    from core.exceptions import DependencyInjectionError
 
-    # 1. clone_pivot_empty raises DependencyInjectionError on blend_data=None
-    with pytest.raises(DependencyInjectionError, match="blend_data must not be None"):
-        PivotPreservationEngine.clone_pivot_empty(None, MagicMock(), 1, "Hero", blend_data=None)  # type: ignore[arg-type]
-
-    # 2. Cyclic parenting terminates safely in _find_common_in_collection_pivot
+    # 1. Cyclic parenting terminates safely in _find_common_in_collection_pivot
     mesh_a = DummyObject("MeshA", "MESH")
     anc_1 = DummyObject("Container_1", "EMPTY")
     anc_2 = DummyObject("Container_2", "EMPTY")
@@ -161,7 +160,7 @@ def test_pivot_di_guard_socket_parent_type_reset_cycle_and_degenerate_normal(mon
     anc_1.parent = anc_2
     anc_2.parent = anc_1
     coll_cycle = DummyCollection("Asset_Cycle", [anc_1, anc_2, mesh_a])
-    pivot_c, _, _, _ = PivotPreservationEngine.identify_pivots_and_sockets(coll_cycle)  # type: ignore[arg-type]
+    pivot_c, _, _, _ = identify_pivots_and_sockets(coll_cycle)  # type: ignore[arg-type]
     assert pivot_c is None
 
     # 3. reparent_sockets_to_pivot resets parent_type='OBJECT' & parent_bone='' on non-bone targets
@@ -183,7 +182,7 @@ def test_pivot_di_guard_socket_parent_type_reset_cycle_and_degenerate_normal(mon
     )
     tgt_coll = SimpleNamespace(objects=MagicMock())
     monkeypatch.setattr(pivot_mod, "Matrix", MagicMock())
-    res_socks = PivotPreservationEngine.reparent_sockets_to_pivot([src_sock], None, tgt_coll)  # type: ignore[list-item,arg-type]
+    res_socks = reparent_sockets_to_pivot([src_sock], None, tgt_coll)  # type: ignore[list-item,arg-type]
     assert res_socks == [clone_obj]
     assert clone_obj.parent is None
     assert clone_obj.parent_type == "OBJECT"
@@ -197,5 +196,5 @@ def test_pivot_di_guard_socket_parent_type_reset_cycle_and_degenerate_normal(mon
     bad_mat.to_3x3.return_value.inverted.return_value.transposed.return_value.__matmul__.return_value = Vector(
         (0.0, 0.0, 0.0)
     )
-    with patch.object(PivotPreservationEngine, "get_relative_matrix", return_value=bad_mat):
-        assert PivotPreservationEngine.transform_normal_to_pivot_space(src_n, None, None) == src_n  # type: ignore[arg-type]
+    with patch("core.pivot.get_relative_matrix", return_value=bad_mat):
+        assert transform_normal_to_pivot_space(src_n, None, None) == src_n  # type: ignore[arg-type]

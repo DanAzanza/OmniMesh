@@ -25,13 +25,13 @@ try:
         PBRExportPresetManager,
         PBRImportPresetManager,
     )
-    from core.shader_tracer import ShaderTracer
+    from core.shader_tracer import bake_material_socket, get_material_normal_image, trace_upstream_channel
 except (ImportError, ValueError):
     from core.pbr_presets import (
         PBRExportPresetManager,
         PBRImportPresetManager,
     )
-    from core.shader_tracer import ShaderTracer
+    from core.shader_tracer import bake_material_socket, get_material_normal_image, trace_upstream_channel
 
 
 class TestShaderDeepBakingPipeline(unittest.TestCase):
@@ -91,14 +91,13 @@ class TestShaderDeepBakingPipeline(unittest.TestCase):
             images_before = {img.name for img in bpy.data.images}
             bpy.context.view_layer.objects.active = obj
 
-            bake_arr = ShaderTracer.bake_material_socket(
+            bake_arr = bake_material_socket(
                 mat,
                 socket_name="Roughness",
                 target_size=(8, 8),
                 context=bpy.context,
                 active_obj=obj,
                 scene=scene,
-                blend_data=bpy.data,
             )
             self.assertIsNotNone(bake_arr)
             assert bake_arr is not None
@@ -235,10 +234,10 @@ class TestShaderDeepBakingPipeline(unittest.TestCase):
             mat_empty.use_nodes = False
 
             # Trace without nodes returns empty
-            norm_img = ShaderTracer.get_material_normal_image(mat_empty)
+            norm_img = get_material_normal_image(mat_empty)
             self.assertIsNone(norm_img)
 
             # Upstream channel on empty node returns None
-            ups = ShaderTracer.trace_upstream_channel(mat_empty, "Base Color")
+            ups = trace_upstream_channel(mat_empty, "Base Color")
             self.assertIsNone(ups[0])
             self.assertIsNone(ups[3])

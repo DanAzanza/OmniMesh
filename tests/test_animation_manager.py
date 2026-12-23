@@ -15,15 +15,14 @@ else:
 from typing import Any
 from unittest.mock import MagicMock
 
-import pytest
 
-
+from core import animation_manager as am_mod
 from core.animation_manager import (
     build_msfs_animation_xml_block,
     scan_asset_animations,
     tag_action_category,
 )
-from core.exceptions import DependencyInjectionError
+from tests.conftest import mock_bpy_data
 
 
 # =============================================================================
@@ -51,7 +50,10 @@ class MockAction(_MockBase):
 
 
 def test_scan_asset_animations_active_action_and_nla():
-    """Verify scanning captures both active actions and NLA track strips via explicit blend_data."""
+    """Verify scanning captures both active actions and NLA track strips."""
+    from core import animation_manager as am_mod
+    from tests.conftest import mock_bpy_data
+
     gear_act = MockAction("Gear_Retract", (0.0, 200.0))
     rudder_act = MockAction("Rudder_Deflection", (0.0, 50.0))
 
@@ -71,7 +73,8 @@ def test_scan_asset_animations_active_action_and_nla():
     blend_data = MagicMock()
     blend_data.collections.get.return_value = root_coll
 
-    actions = scan_asset_animations(blend_data, "Aircraft")
+    with mock_bpy_data(blend_data, am_mod):
+        actions = scan_asset_animations("Aircraft")
 
     assert len(actions) == 2
     act_names = [a["name"] for a in actions]
@@ -86,31 +89,34 @@ def test_scan_asset_animations_active_action_and_nla():
 
 
 def test_tag_action_category():
-    """Verify tag_action_category updates semantic category and deterministic GUID via explicit blend_data."""
+    """Verify tag_action_category updates semantic category and deterministic GUID."""
+    from core import animation_manager as am_mod
+    from tests.conftest import mock_bpy_data
+
     mock_act = MockAction("Elevator_Trim")
     blend_data = MagicMock()
     blend_data.actions.get.side_effect = lambda name: mock_act if name == "Elevator_Trim" else None
 
-    success = tag_action_category("Elevator_Trim", "FLIGHT_CONTROL", blend_data)
-    assert success is True
-    assert mock_act["_omnimesh_category"] == "FLIGHT_CONTROL"
-    assert "_omnimesh_guid" in mock_act
-    guid1 = mock_act["_omnimesh_guid"]
+    with mock_bpy_data(blend_data, am_mod):
+        success = tag_action_category("Elevator_Trim", "FLIGHT_CONTROL")
+        assert success is True
+        assert mock_act["_omnimesh_category"] == "FLIGHT_CONTROL"
+        assert "_omnimesh_guid" in mock_act
+        guid1 = mock_act["_omnimesh_guid"]
 
-    # Assign custom GUID
-    success_custom = tag_action_category(
-        "Elevator_Trim",
-        "FLIGHT_CONTROL",
-        blend_data,
-        custom_guid="11111111-2222-3333-4444-555555555555",
-    )
-    assert success_custom is True
-    assert mock_act["_omnimesh_guid"] == "11111111-2222-3333-4444-555555555555"
-    assert mock_act["_omnimesh_guid"] != guid1
+        # Assign custom GUID
+        success_custom = tag_action_category(
+            "Elevator_Trim",
+            "FLIGHT_CONTROL",
+            custom_guid="11111111-2222-3333-4444-555555555555",
+        )
+        assert success_custom is True
+        assert mock_act["_omnimesh_guid"] == "11111111-2222-3333-4444-555555555555"
+        assert mock_act["_omnimesh_guid"] != guid1
 
 
-def test_blend_data_injection_without_global_bpy_data():
-    """Verify scan_asset_animations and tag_action_category require explicit blend_data and fail closed when None."""
+def test_scan_and_tag_with_patched_bpy_data():
+    """Verify scan_asset_animations and tag_action_category read from patched bpy.data."""
     flap_act = MockAction("Flap_Deploy", (0.0, 90.0))
     armature = MagicMock()
     armature.name = "Wing_Armature"
@@ -124,21 +130,19 @@ def test_blend_data_injection_without_global_bpy_data():
     injected_blend_data.collections.get.side_effect = lambda name: root_coll if name == "Aircraft" else None
     injected_blend_data.actions.get.side_effect = lambda name: flap_act if name == "Flap_Deploy" else None
 
-    # Negative boundary: missing blend_data fails fast without touching global state
-    with pytest.raises(DependencyInjectionError, match="blend_data must not be None"):
-        scan_asset_animations(None, "Aircraft")  # type: ignore[arg-type]
-    with pytest.raises(DependencyInjectionError, match="blend_data must not be None"):
-        tag_action_category("Flap_Deploy", "FLIGHT_CONTROL", None)  # type: ignore[arg-type]
+    from unittest.mock import patch
+    from core import animation_manager as am_mod
 
-    actions = scan_asset_animations(injected_blend_data, "Aircraft")
-    assert len(actions) == 1
-    assert actions[0]["name"] == "Flap_Deploy"
-    assert actions[0]["length"] == 90
+    with patch.object(am_mod, "bpy", MagicMock(data=injected_blend_data)):
+        actions = scan_asset_animations("Aircraft")
+        assert len(actions) == 1
+        assert actions[0]["name"] == "Flap_Deploy"
+        assert actions[0]["length"] == 90
 
-    tagged = tag_action_category("Flap_Deploy", "FLIGHT_CONTROL", injected_blend_data)
-    assert tagged is True
-    assert flap_act["_omnimesh_category"] == "FLIGHT_CONTROL"
-    assert tag_action_category("Missing_Action", "CUSTOM", injected_blend_data) is False
+        tagged = tag_action_category("Flap_Deploy", "FLIGHT_CONTROL")
+        assert tagged is True
+        assert flap_act["_omnimesh_category"] == "FLIGHT_CONTROL"
+        assert tag_action_category("Missing_Action", "CUSTOM") is False
 
 
 # =============================================================================
@@ -215,7 +219,8 @@ def test_animation_manager_nonfinite_range_and_deterministic_missing_guid():
     blend_data = MagicMock()
     blend_data.collections.get.return_value = root_coll
 
-    scanned = scan_asset_animations(blend_data, "Hero")
+    with mock_bpy_data(blend_data, am_mod):
+        scanned = scan_asset_animations("Hero")
     assert len(scanned) == 1
     assert scanned[0]["start_frame"] == 0
     assert scanned[0]["length"] == 1

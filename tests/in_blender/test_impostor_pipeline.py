@@ -15,12 +15,12 @@ import numpy as np
 
 if TYPE_CHECKING:
     import bpy
-    from core.impostor import ImpostorMath
+    from core.impostor_math import morphological_dilate_rgb
     from tests.in_blender.fixtures import create_hierarchy_fixture, in_blender_sandbox
 else:
     try:
         import bpy
-        from core.impostor import ImpostorMath
+        from core.impostor_math import morphological_dilate_rgb
         from tests.in_blender.fixtures import create_hierarchy_fixture, in_blender_sandbox
     except ImportError:
         bpy = None
@@ -143,14 +143,12 @@ class TestImpostorPipeline(unittest.TestCase):
     def test_impostor_material_engine_routing(self) -> None:
         """Verify direct engine shader routing (Unity 6 MaskMap invert) and canonical operator repacking."""
         import os
-        from core.impostor import ImpostorManager
+        from core.impostor import create_impostor_material
 
         with in_blender_sandbox() as scene:
             if scene is None or bpy is None:
                 return
-            direct_mat = ImpostorManager.create_impostor_material(
-                "DirectUnityMat", target_engine="UNITY_6", blend_data=bpy.data
-            )
+            direct_mat = create_impostor_material("DirectUnityMat", target_engine="UNITY_6")
             self.assertIsNotNone(direct_mat)
             if direct_mat and direct_mat.node_tree:
                 invert_nodes = [node for node in direct_mat.node_tree.nodes if getattr(node, "type", "") == "INVERT"]
@@ -204,18 +202,17 @@ class TestImpostorPipeline(unittest.TestCase):
 
     def test_impostor_shader_harness_unlit_override_passes(self) -> None:
         """Verify ImpostorShaderHarness builds emission shaders for BASE_COLOR, NORMAL, DEPTH, and ORM passes."""
-        from core.impostor_harness import ImpostorShaderHarness
+        from core.impostor_harness import create_unlit_override_material
 
         with in_blender_sandbox():
             src_mat = bpy.data.materials.new("M_SourceTest")
             src_mat.use_nodes = True
 
             for pass_name in ("BASE_COLOR", "NORMAL", "DEPTH", "ORM"):
-                unlit_mat = ImpostorShaderHarness.create_unlit_override_material(
+                unlit_mat = create_unlit_override_material(
                     source_mat=src_mat,
                     channel_layer=pass_name,
                     target_engine="UE5",
-                    blend_data=bpy.context.blend_data,
                 )
                 self.assertIsNotNone(unlit_mat, f"Unlit material for pass {pass_name} must not be None.")
                 if unlit_mat is None or unlit_mat.node_tree is None:
@@ -232,7 +229,7 @@ class TestImpostorPipeline(unittest.TestCase):
         img[1:3, 1:3, 0] = 1.0  # Red channel
         img[1:3, 1:3, 3] = 1.0  # Fully opaque alpha in 2x2 center
 
-        dilated = ImpostorMath.morphological_dilate_rgb(img, iterations=1)
+        dilated = morphological_dilate_rgb(img, iterations=1)
         self.assertEqual(dilated.shape, (4, 4, 4))
         # Center pixels must remain red and opaque
         self.assertEqual(dilated[1, 1, 0], 1.0)
@@ -246,7 +243,7 @@ class TestImpostorPipeline(unittest.TestCase):
         """Verify OCTAHEDRAL_SPHERE baking, companion HLSL shaders, and master backup preservation on repack."""
         import os
 
-        from core.impostor_repacker import CanonicalImpostorSources, ImpostorTextureRepacker
+        from core.impostor_repacker import CanonicalImpostorSources, repack_impostor_textures
         from core.png_writer import write_png_direct
 
         with in_blender_sandbox() as scene:
@@ -322,14 +319,16 @@ class TestImpostorPipeline(unittest.TestCase):
                 orm_path=orm_path,
             )
             with self.assertRaises(ValueError):
-                ImpostorTextureRepacker.repack_impostor_textures(bad_src, tex_dir, target_engine="UE5")
+                repack_impostor_textures(bad_src, tex_dir, target_engine="UE5")
 
     def test_impostor_selected_to_active_bake_and_restore_state(self) -> None:
         """Verify Cycles selected-to-active impostor bake writes PBR maps and restores scene render state."""
         import os
 
         import bmesh
-        from core.impostor_baker import ImpostorAtlasBaker
+        from core.impostor_baker import (
+            bake_impostor_textures,
+        )
 
         with in_blender_sandbox() as scene:
             if scene is None or bpy is None:
@@ -358,7 +357,7 @@ class TestImpostorPipeline(unittest.TestCase):
             scene.collection.objects.link(imp_obj)
 
             out_dir = self._get_isolated_export_dir()
-            baked = ImpostorAtlasBaker.bake_impostor_textures(
+            baked = bake_impostor_textures(
                 mesh_objs=mesh_objs,
                 base_name="SM_S2A",
                 output_dir=out_dir,
@@ -367,7 +366,6 @@ class TestImpostorPipeline(unittest.TestCase):
                 target_engine="UE5",
                 impostor_obj=imp_obj,
                 context=bpy.context,
-                blend_data=bpy.data,
             )
 
             self.assertIn("BaseColor", baked)
@@ -382,12 +380,11 @@ class TestImpostorPipeline(unittest.TestCase):
 
             # Empty mesh list negative boundary returns {}
             self.assertEqual(
-                ImpostorAtlasBaker.bake_impostor_textures(
+                bake_impostor_textures(
                     mesh_objs=[],
                     base_name="SM_Empty",
                     output_dir=out_dir,
                     context=bpy.context,
-                    blend_data=bpy.data,
                 ),
                 {},
             )
@@ -396,7 +393,9 @@ class TestImpostorPipeline(unittest.TestCase):
         """Verify setup_impostor_preview_rig creates isolated tracking/turntable and teardown cleans up."""
         import os
 
-        from core.impostor_baker import ImpostorAtlasBaker
+        from core.impostor_baker import (
+            bake_octahedral_animation_atlas,
+        )
         from core.impostor_preview import setup_impostor_preview_rig, teardown_impostor_preview_rig
 
         with in_blender_sandbox() as scene:
@@ -407,7 +406,7 @@ class TestImpostorPipeline(unittest.TestCase):
             orig_loc = mesh_objs[0].location.copy()
             out_dir = self._get_isolated_export_dir()
 
-            baked = ImpostorAtlasBaker.bake_octahedral_animation_atlas(
+            baked = bake_octahedral_animation_atlas(
                 mesh_objs=mesh_objs,
                 base_name="SM_PrevRig",
                 output_dir=out_dir,
@@ -416,7 +415,6 @@ class TestImpostorPipeline(unittest.TestCase):
                 target_engine="UE5",
                 grid_size=4,
                 context=bpy.context,
-                blend_data=bpy.data,
             )
             self.assertIn("BaseColor", baked)
             tex_dir = os.path.dirname(baked["BaseColor"])
@@ -432,7 +430,6 @@ class TestImpostorPipeline(unittest.TestCase):
                 create_turntable=True,
                 grid_size=4,
                 impostor_mode="OCTAHEDRAL_HEMI",
-                blend_data=bpy.data,
             )
             self.assertEqual(rig_info.get("collection"), "SM_PrevRig_Preview_Rig")
             self.assertIsNotNone(bpy.data.collections.get("SM_PrevRig_Preview_Rig"))
@@ -458,15 +455,17 @@ class TestImpostorPipeline(unittest.TestCase):
             )
 
             # Teardown removes collection, material, and restores active camera
-            self.assertTrue(teardown_impostor_preview_rig(bpy.context, "SM_PrevRig", blend_data=bpy.data))
+            self.assertTrue(teardown_impostor_preview_rig(bpy.context, "SM_PrevRig"))
             self.assertIsNone(bpy.data.collections.get("SM_PrevRig_Preview_Rig"))
             self.assertIsNone(bpy.data.materials.get("M_SM_PrevRig_Octahedral_Preview"))
-            self.assertFalse(teardown_impostor_preview_rig(bpy.context, "MissingRig", blend_data=bpy.data))
+            self.assertFalse(teardown_impostor_preview_rig(bpy.context, "MissingRig"))
 
     def test_live_camera_world_less_bake_hygiene_and_reroute_harness(self) -> None:
         """Verify camera/world-less octahedral bake leaves zero leaked datablocks and handles NodeReroute."""
-        from core.impostor_baker import ImpostorAtlasBaker
-        from core.impostor_harness import ImpostorShaderHarness
+        from core.impostor_baker import (
+            bake_octahedral_animation_atlas,
+        )
+        from core.impostor_harness import create_unlit_override_material
 
         with in_blender_sandbox():
             if bpy is None:
@@ -491,7 +490,7 @@ class TestImpostorPipeline(unittest.TestCase):
                 len(bpy.data.images),
             )
             out_dir = self._get_isolated_export_dir()
-            baked = ImpostorAtlasBaker.bake_octahedral_animation_atlas(
+            baked = bake_octahedral_animation_atlas(
                 mesh_objs=mesh_objs,
                 base_name="SM_HygieneCheck",
                 output_dir=out_dir,
@@ -500,7 +499,6 @@ class TestImpostorPipeline(unittest.TestCase):
                 target_engine="UE5",
                 grid_size=2,
                 context=bpy.context,
-                blend_data=bpy.data,
             )
             self.assertIn("BaseColor", baked)
             counts_after = (
@@ -527,9 +525,7 @@ class TestImpostorPipeline(unittest.TestCase):
             nt.links.new(reroute.outputs[0], bsdf.inputs["Base Color"])
             bsdf.inputs["Alpha"].default_value = 0.5  # type: ignore[union-attr]
 
-            ov_mat = ImpostorShaderHarness.create_unlit_override_material(
-                src_mat, channel_layer="BASE_COLOR", blend_data=bpy.data
-            )
+            ov_mat = create_unlit_override_material(src_mat, channel_layer="BASE_COLOR")
             self.assertIsNotNone(ov_mat)
             if ov_mat and ov_mat.node_tree:
                 self.assertTrue(any(n.type == "MIX" for n in ov_mat.node_tree.nodes))
@@ -539,7 +535,11 @@ class TestImpostorPipeline(unittest.TestCase):
         """Verify selected-to-active bake restores cycles.device, use_clear, hide_render, and reuses [None] slot 0."""
         import numpy as np
         from core.compat import get_scene_cycles
-        from core.impostor_baker import ImpostorAtlasBaker, _set_render_engine
+        from core.impostor_baker import (
+            _set_render_engine,
+            bake_octahedral_animation_atlas,
+            configure_cycles_compute_device,
+        )
         from core.impostor_selected_baker import bake_selected_to_active_impostor
 
         with in_blender_sandbox() as scene:
@@ -569,10 +569,9 @@ class TestImpostorPipeline(unittest.TestCase):
                 output_dir=out_dir,
                 atlas_resolution=32,
                 max_span=2.0,
-                configure_cycles_fn=ImpostorAtlasBaker.configure_cycles_compute_device,
+                configure_cycles_fn=configure_cycles_compute_device,
                 set_render_engine_fn=_set_render_engine,
                 context=bpy.context,
-                blend_data=bpy.data,
             )
             self.assertEqual(set(result.keys()), {"BaseColor", "Normal", "ORM"})
             self.assertEqual(len(imp_mesh.materials), 1)
@@ -583,7 +582,7 @@ class TestImpostorPipeline(unittest.TestCase):
                 self.assertEqual(cycles.device, "GPU")
 
             # Also verify octahedral normal border pixel is neutral (128, 128, 255)
-            oct_baked = ImpostorAtlasBaker.bake_octahedral_animation_atlas(
+            oct_baked = bake_octahedral_animation_atlas(
                 mesh_objs=[src_obj],
                 base_name="SM_NormBorder",
                 output_dir=out_dir,
@@ -591,7 +590,6 @@ class TestImpostorPipeline(unittest.TestCase):
                 grid_size=2,
                 dilation_iterations=0,
                 context=bpy.context,
-                blend_data=bpy.data,
             )
             norm_img = bpy.data.images.load(oct_baked["Normal"])
             try:
@@ -608,7 +606,9 @@ class TestImpostorPipeline(unittest.TestCase):
         """Verify slotted Action LINEAR interpolation, pre-existing camera restore, zero Action leak, and UNITY_6 sphere."""
         import os
         from core.compat import extract_action_fcurves
-        from core.impostor_baker import ImpostorAtlasBaker
+        from core.impostor_baker import (
+            bake_octahedral_animation_atlas,
+        )
         from core.impostor_preview import setup_impostor_preview_rig, teardown_impostor_preview_rig
         from core.impostor_preview_material import create_octahedral_preview_material
 
@@ -622,7 +622,7 @@ class TestImpostorPipeline(unittest.TestCase):
             mesh_objs = create_hierarchy_fixture("SM_PrevUnity")
             out_dir = self._get_isolated_export_dir()
 
-            baked = ImpostorAtlasBaker.bake_octahedral_animation_atlas(
+            baked = bake_octahedral_animation_atlas(
                 mesh_objs=mesh_objs,
                 base_name="SM_PrevUnity",
                 output_dir=out_dir,
@@ -631,7 +631,6 @@ class TestImpostorPipeline(unittest.TestCase):
                 target_engine="UNITY_6",
                 grid_size=2,
                 context=bpy.context,
-                blend_data=bpy.data,
             )
             tex_dir = os.path.dirname(baked["BaseColor"])
             actions_before = len(bpy.data.actions)
@@ -646,7 +645,6 @@ class TestImpostorPipeline(unittest.TestCase):
                 create_turntable=True,
                 grid_size=2,
                 impostor_mode="OCTAHEDRAL_SPHERE",
-                blend_data=bpy.data,
             )
             preview_cam = bpy.data.objects[rig["camera_object"]]
             action = preview_cam.animation_data.action if preview_cam.animation_data else None
@@ -655,7 +653,7 @@ class TestImpostorPipeline(unittest.TestCase):
             self.assertGreater(len(fcurves), 0)
             self.assertTrue(all(kp.interpolation == "LINEAR" for fc in fcurves for kp in fc.keyframe_points))
 
-            self.assertTrue(teardown_impostor_preview_rig(bpy.context, "SM_PrevUnity", blend_data=bpy.data))
+            self.assertTrue(teardown_impostor_preview_rig(bpy.context, "SM_PrevUnity"))
             self.assertEqual(scene.camera, orig_cam)
             self.assertEqual(len(bpy.data.actions), actions_before)
 
@@ -667,7 +665,6 @@ class TestImpostorPipeline(unittest.TestCase):
                 grid_size=2,
                 target_engine="UNITY_6",
                 mode="OCTAHEDRAL_SPHERE",
-                blend_data=bpy.data,
             )
             self.assertIsNotNone(sphere_mat)
             if sphere_mat and sphere_mat.node_tree:

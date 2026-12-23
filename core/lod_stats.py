@@ -22,7 +22,7 @@ else:
 
 from .compat import count_mesh_triangles
 from .lod_protocols import LODSettingsProtocol, LODTierProtocol
-from .modifiers import ModifierManager
+from .modifiers import get_evaluated_mesh, has_unapplied_modifiers
 
 
 @runtime_checkable
@@ -95,15 +95,13 @@ def _evaluate_object_triangles(
     context: bpy.types.Context | None,
 ) -> int:
     """Counts triangles for a single object using precomputed depsgraph when modifiers exist."""
-    if not ModifierManager.has_unapplied_modifiers(obj):
+    if not has_unapplied_modifiers(obj):
         return _count_triangles(obj.data)
     has_active_armature = any(m.type == "ARMATURE" and m.show_viewport for m in (obj.modifiers or ()))
     eff_depsgraph = None if has_active_armature else depsgraph
     eval_obj: bpy.types.Object | None = None
     try:
-        eval_mesh, eval_obj = ModifierManager.get_evaluated_mesh(
-            obj, depsgraph=eff_depsgraph, preserve_armature=True, context=context
-        )
+        eval_mesh, eval_obj = get_evaluated_mesh(obj, depsgraph=eff_depsgraph, preserve_armature=True, context=context)
         return _count_triangles(eval_mesh if eval_mesh is not None else obj.data)
     finally:
         if eval_obj is not None:
@@ -116,7 +114,7 @@ def _compute_lod0_tris_per_object(
 ) -> list[int]:
     """Returns evaluated triangle counts per LOD0 mesh object, sharing one depsgraph lookup."""
     depsgraph = None
-    if context is not None and any(ModifierManager.has_unapplied_modifiers(obj) for obj in mesh_objs):
+    if context is not None and any(has_unapplied_modifiers(obj) for obj in mesh_objs):
         if context.view_layer is not None:
             context.view_layer.update()
         depsgraph = context.evaluated_depsgraph_get()

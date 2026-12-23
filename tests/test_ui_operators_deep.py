@@ -284,19 +284,19 @@ def test_engine_import_project_and_preset_operators(tmp_path: Path) -> None:
 
     with (
         patch.object(eng_ops_mod, "bpy", fake_bpy),
-        patch.object(eng_ops_mod.MSFSProjectScanner, "scan", return_value=manifest),
+        patch.object(eng_ops_mod, "scan", return_value=manifest),
         patch.object(eng_ops_mod, "get_or_create_engine_import_collection", return_value=MagicMock()),
         patch.object(eng_ops_mod, "safe_remove_collection_objects"),
         patch.object(
-            eng_ops_mod.GLTFAssemblyEngine,
+            eng_ops_mod,
             "import_gltf_into_collection",
             return_value=[mesh_obj, arm_obj],
         ),
         patch.object(eng_ops_mod, "classify_imported_mesh_node", return_value="RENDER_MESH"),
-        patch.object(eng_ops_mod.GLTFAssemblyEngine, "retarget_armatures_to_master", return_value=1),
-        patch.object(eng_ops_mod.GLTFAssemblyEngine, "deduplicate_materials", return_value=2),
+        patch.object(eng_ops_mod, "retarget_armatures_to_master", return_value=1),
+        patch.object(eng_ops_mod, "deduplicate_materials", return_value=2),
         patch.object(eng_ops_mod, "bind_manifest_to_omnimesh"),
-        patch.object(eng_ops_mod.PBRTextureResolver, "extract_unique_materials_from_objects", return_value=[]),
+        patch.object(eng_ops_mod, "extract_unique_materials_from_objects", return_value=[]),
         patch.object(eng_ops_mod, "import_spatial_points", return_value=(4, MagicMock())),
         patch.object(eng_ops_mod, "import_lighting_points", return_value=3),
         patch.object(eng_ops_mod, "import_cameras", return_value=2),
@@ -401,7 +401,7 @@ def test_engine_import_replaces_existing_geometry_on_reimport(tmp_path: Path) ->
 
     events: list[tuple[str, str]] = []
 
-    def _record_remove(col: Any, *, blend_data: Any) -> int:
+    def _record_remove(col: Any) -> int:
         events.append(("remove", getattr(col, "name", "")))
         return 1
 
@@ -416,15 +416,15 @@ def test_engine_import_replaces_existing_geometry_on_reimport(tmp_path: Path) ->
 
     with (
         patch.object(eng_ops_mod, "bpy", fake_bpy),
-        patch.object(eng_ops_mod.MSFSProjectScanner, "scan", return_value=manifest),
+        patch.object(eng_ops_mod, "scan", return_value=manifest),
         patch.object(eng_ops_mod, "get_or_create_engine_import_collection", return_value=MagicMock()),
         patch.object(eng_ops_mod, "safe_remove_collection_objects", side_effect=_record_remove),
-        patch.object(eng_ops_mod.GLTFAssemblyEngine, "import_gltf_into_collection", side_effect=_record_import),
+        patch.object(eng_ops_mod, "import_gltf_into_collection", side_effect=_record_import),
         patch.object(eng_ops_mod, "classify_imported_mesh_node", return_value="RENDER_MESH"),
-        patch.object(eng_ops_mod.GLTFAssemblyEngine, "retarget_armatures_to_master", return_value=0),
-        patch.object(eng_ops_mod.GLTFAssemblyEngine, "deduplicate_materials", return_value=0),
+        patch.object(eng_ops_mod, "retarget_armatures_to_master", return_value=0),
+        patch.object(eng_ops_mod, "deduplicate_materials", return_value=0),
         patch.object(eng_ops_mod, "bind_manifest_to_omnimesh"),
-        patch.object(eng_ops_mod.PBRTextureResolver, "extract_unique_materials_from_objects", return_value=[]),
+        patch.object(eng_ops_mod, "extract_unique_materials_from_objects", return_value=[]),
     ):
         op_imp = OMNIMESH_OT_import_engine_project()
         op_imp.report = MagicMock()

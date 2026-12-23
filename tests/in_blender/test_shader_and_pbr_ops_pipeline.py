@@ -25,9 +25,19 @@ else:
         in_blender_sandbox = None  # type: ignore
 
 try:
-    from core.shader_tracer import ShaderTracer
+    from core.shader_tracer import (
+        get_material_normal_image,
+        is_procedural_socket,
+        resample_channel_bilinear_numpy,
+        trace_upstream_channel,
+    )
 except (ImportError, ValueError):
-    from ...core.shader_tracer import ShaderTracer
+    from ...core.shader_tracer import (
+        get_material_normal_image,
+        is_procedural_socket,
+        resample_channel_bilinear_numpy,
+        trace_upstream_channel,
+    )
 
 
 class TestShaderAndPBROpsPipeline(unittest.TestCase):
@@ -84,27 +94,27 @@ class TestShaderAndPBROpsPipeline(unittest.TestCase):
             mat.node_tree.links.new(noise_node.outputs["Fac"], bsdf_node.inputs["Metallic"])
 
             # Test Normal extraction
-            detected_norm = ShaderTracer.get_material_normal_image(mat)
+            detected_norm = get_material_normal_image(mat)
             self.assertEqual(detected_norm, img_norm)
 
             # Test Base Color trace
-            base_img, b_chan, b_inv, _ = ShaderTracer.trace_upstream_channel(mat, "Base Color")
+            base_img, b_chan, b_inv, _ = trace_upstream_channel(mat, "Base Color")
             self.assertEqual(base_img, img_base)
             self.assertEqual(b_chan, 0)
             self.assertFalse(b_inv)
 
             # Test Inverted Roughness trace
-            r_img, r_chan, r_inv, _ = ShaderTracer.trace_upstream_channel(mat, "Roughness")
+            r_img, r_chan, r_inv, _ = trace_upstream_channel(mat, "Roughness")
             self.assertEqual(r_img, img_rough)
             self.assertTrue(r_inv)
 
             # Test Procedural detection
-            self.assertFalse(ShaderTracer.is_procedural_socket(mat, "Base Color"))
-            self.assertTrue(ShaderTracer.is_procedural_socket(mat, "Metallic"))
+            self.assertFalse(is_procedural_socket(mat, "Base Color"))
+            self.assertTrue(is_procedural_socket(mat, "Metallic"))
 
             # Test Resampling utility
             test_src = np.full((8, 8), 128, dtype=np.uint8)
-            resampled = ShaderTracer.resample_channel_bilinear_numpy(test_src, target_w=16, target_h=16)
+            resampled = resample_channel_bilinear_numpy(test_src, target_w=16, target_h=16)
             self.assertEqual(resampled.shape, (16, 16))
             self.assertEqual(int(resampled[0, 0]), 128)
 
@@ -144,9 +154,9 @@ class TestShaderAndPBROpsPipeline(unittest.TestCase):
             links.new(sep.outputs["Blue"], math_inv.inputs[1])
             links.new(math_inv.outputs["Value"], bsdf.inputs["Roughness"])
 
-            self.assertEqual(ShaderTracer.trace_upstream_channel(mat, "Base Color")[0], img_base)
-            self.assertEqual(ShaderTracer.trace_upstream_channel(mat, "Ambient Occlusion")[0], img_orm)
-            r_img, r_ch, r_inv, _ = ShaderTracer.trace_upstream_channel(mat, "Roughness")
+            self.assertEqual(trace_upstream_channel(mat, "Base Color")[0], img_base)
+            self.assertEqual(trace_upstream_channel(mat, "Ambient Occlusion")[0], img_orm)
+            r_img, r_ch, r_inv, _ = trace_upstream_channel(mat, "Roughness")
             self.assertEqual(r_img, img_orm)
             self.assertEqual(r_ch, 2)
             self.assertTrue(r_inv)

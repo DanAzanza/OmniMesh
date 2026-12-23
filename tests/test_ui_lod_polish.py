@@ -355,9 +355,9 @@ def test_solo_lod_tier_toggles_collections_impostor_and_rejects_invalid(monkeypa
         active_object=SimpleNamespace(name="Jet_LOD0"), view_layer=SimpleNamespace(layer_collection=root_lc)
     )
 
-    monkeypatch.setattr(lod_ops_mod, "bpy", MagicMock())
+    mock_bpy = MagicMock(data=bdata)
+    monkeypatch.setattr(lod_ops_mod, "bpy", mock_bpy)
     monkeypatch.setattr(lod_ops_mod, "_resolve_props", lambda _ctx: props)
-    monkeypatch.setattr(lod_ops_mod, "resolve_blend_data", lambda _ctx: bdata)
     monkeypatch.setattr(lod_ops_mod, "resolve_effective_asset_name", lambda _ctx, _p: "Jet")
     monkeypatch.setattr(lod_ops_mod, "tag_view3d_redraw", MagicMock())
     monkeypatch.setattr(lod_ops_mod, "safe_report", MagicMock())
@@ -389,13 +389,13 @@ def test_solo_lod_tier_toggles_collections_impostor_and_rejects_invalid(monkeypa
     assert op.execute(ctx) == {"CANCELLED"}
 
     bdata_partial = SimpleNamespace(collections=[c0])
-    monkeypatch.setattr(lod_ops_mod, "resolve_blend_data", lambda _ctx: bdata_partial)
+    mock_bpy.data = bdata_partial
     t1.is_soloed = False
     op.tier_index = 1
     assert op.execute(ctx) == {"CANCELLED"}
 
     bdata_empty = SimpleNamespace(collections=[])
-    monkeypatch.setattr(lod_ops_mod, "resolve_blend_data", lambda _ctx: bdata_empty)
+    mock_bpy.data = bdata_empty
     op.tier_index = 0
     assert op.execute(ctx) == {"CANCELLED"}
 
@@ -420,9 +420,8 @@ def test_clear_lod_solo_state_on_generate_remove_and_reset(monkeypatch: Any) -> 
     )
     ctx = SimpleNamespace(active_object=SimpleNamespace(name="Car_LOD0"), view_layer=None)
 
-    monkeypatch.setattr(lod_ops_mod, "bpy", MagicMock())
+    monkeypatch.setattr(lod_ops_mod, "bpy", MagicMock(data=bdata))
     monkeypatch.setattr(lod_ops_mod, "_resolve_props", lambda _ctx: props)
-    monkeypatch.setattr(lod_ops_mod, "resolve_blend_data", lambda _ctx: bdata)
     monkeypatch.setattr(lod_ops_mod, "resolve_effective_asset_name", lambda _ctx, _p: "Car")
     monkeypatch.setattr(lod_ops_mod, "tag_view3d_redraw", MagicMock())
     monkeypatch.setattr(lod_ops_mod, "safe_report", MagicMock())

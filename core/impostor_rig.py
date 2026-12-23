@@ -14,7 +14,6 @@ logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     import bpy
-    from bpy.types import BlendData
     from mathutils import Matrix, Vector
 else:
     try:
@@ -24,7 +23,6 @@ else:
         bpy = None
         Matrix = None
         from .impostor_math import Vector
-    BlendData = object
 
 from .compat import (
     get_scene_cycles,
@@ -34,8 +32,8 @@ from .compat import (
     set_render_engine,
     set_socket_default_value,
 )
-from .exceptions import DependencyInjectionError, ImpostorBakeError
-from .impostor_math import ImpostorMath
+from .exceptions import ImpostorBakeError
+from .impostor_math import compute_camera_basis
 from .lod_protocols import CyclesSettingsProtocol
 from .metrics import compute_bounding_sphere
 
@@ -94,22 +92,17 @@ class EphemeralBakeSceneGuard:
         scene_name: str = "OMNIMESH_TEMP_BAKE",
         orig_scene: bpy.types.Scene | None = None,
         context: bpy.types.Context | None = None,
-        *,
-        blend_data: BlendData,
     ):
-        if blend_data is None:
-            raise DependencyInjectionError("blend_data must not be None.")
         self.temp_scene_name = scene_name
         self.context = context
         self.orig_scene = orig_scene
         self.bake_scene: bpy.types.Scene | None = None
-        self.blend_data = blend_data
 
     def _setup_black_world(self) -> None:
         """Creates and assigns an unlit pure-black world background on self.bake_scene."""
-        if self.bake_scene is None:
+        if self.bake_scene is None or bpy is None:
             return
-        bdata_worlds = self.blend_data.worlds
+        bdata_worlds = bpy.data.worlds
         if bdata_worlds is None:
             return
         world = bdata_worlds.new(f"{self.temp_scene_name}_World")
@@ -121,8 +114,10 @@ class EphemeralBakeSceneGuard:
         self.bake_scene.world = world
 
     def __enter__(self) -> bpy.types.Scene | None:
+        if bpy is None:
+            return None
         ctx = self.context
-        bdata = self.blend_data
+        bdata = bpy.data
         bdata_scenes = bdata.scenes
         if bdata_scenes is None:
             return None
@@ -137,7 +132,7 @@ class EphemeralBakeSceneGuard:
 
         setup_ok = False
         try:
-            is_bg = bool(bpy.app.background) if bpy else False
+            is_bg = bool(bpy.app.background)
             _configure_bake_render_engine(self.bake_scene, is_bg)
             self._setup_black_world()
             win = ctx.window if ctx else None
@@ -150,8 +145,10 @@ class EphemeralBakeSceneGuard:
                 self.__exit__(None, None, None)
 
     def __exit__(self, exc_type: type[BaseException] | None, exc_val: BaseException | None, exc_tb: object) -> None:
+        if bpy is None:
+            return
         ctx = self.context
-        bdata = self.blend_data
+        bdata = bpy.data
         bdata_objs = bdata.objects
         bdata_cams = bdata.cameras
         bdata_worlds = bdata.worlds
@@ -189,98 +186,85 @@ class EphemeralBakeSceneGuard:
             logger.debug("Ephemeral bake scene cleanup notices: %s", "; ".join(cleanup_warnings))
 
 
-class ImpostorCameraRig:
-    """
-    Manages an orthographic camera orbiting an asset bounding sphere center.
-    Calculates exact frustum bounds to prevent clipping at any rotation angle.
-    """
+def compute_rig_parameters(coords: Sequence[Sequence[float] | Vector]) -> tuple[Vector, float, float]:
+    center, radius = compute_bounding_sphere(coords)
+    radius = max(0.25, float(radius))
+    # 4% margin ensures grazing silhouette edges are not clipped by orthographic frustum
+    ortho_scale = 2.0 * radius * 1.04
+    return Vector((center[0], center[1], center[2])), radius, ortho_scale
 
-    @staticmethod
-    def compute_rig_parameters(coords: Sequence[Sequence[float] | Vector]) -> tuple[Vector, float, float]:
-        center, radius = compute_bounding_sphere(coords)
-        radius = max(0.25, float(radius))
-        # 4% margin ensures grazing silhouette edges are not clipped by orthographic frustum
-        ortho_scale = 2.0 * radius * 1.04
-        return Vector((center[0], center[1], center[2])), radius, ortho_scale
 
-    @staticmethod
-    def _ensure_scene_camera(
-        scene: bpy.types.Scene,
-        blend_data: BlendData,
-    ) -> tuple[bpy.types.Object, bpy.types.Camera] | tuple[None, None]:
-        """Returns or creates the orthographic bake camera and its datablock with rollback on failure."""
-        bdata_cams = blend_data.cameras
-        bdata_objs = blend_data.objects
-        if scene.camera is not None and scene.camera.data is not None:
-            return scene.camera, cast("bpy.types.Camera", scene.camera.data)
-        if bdata_cams is None or bdata_objs is None:
-            return None, None
+def _ensure_scene_camera(
+    scene: bpy.types.Scene,
+) -> tuple[bpy.types.Object, bpy.types.Camera] | tuple[None, None]:
+    """Returns or creates the orthographic bake camera and its datablock with rollback on failure."""
+    bdata_cams = bpy.data.cameras
+    bdata_objs = bpy.data.objects
+    if scene.camera is not None and scene.camera.data is not None:
+        return scene.camera, cast("bpy.types.Camera", scene.camera.data)
+    if bdata_cams is None or bdata_objs is None:
+        return None, None
 
-        cam_data = cast("bpy.types.Camera", bdata_cams.new("OMNIMESH_Bake_Cam"))
-        cam_linked = False
-        try:
-            cam_obj = bdata_objs.new("OMNIMESH_Bake_Cam_Obj", cam_data)
-            if scene.collection and scene.collection.objects is not None:
-                scene.collection.objects.link(cam_obj)
-            scene.camera = cam_obj
-            cam_linked = True
-            return cam_obj, cam_data
-        finally:
-            if not cam_linked:
-                remove_datablock_safe(bdata_cams, cam_data, do_unlink=True, label="bake camera data rollback")
+    cam_data = cast("bpy.types.Camera", bdata_cams.new("OMNIMESH_Bake_Cam"))
+    cam_linked = False
+    try:
+        cam_obj = bdata_objs.new("OMNIMESH_Bake_Cam_Obj", cam_data)
+        if scene.collection and scene.collection.objects is not None:
+            scene.collection.objects.link(cam_obj)
+        scene.camera = cam_obj
+        cam_linked = True
+        return cam_obj, cam_data
+    finally:
+        if not cam_linked:
+            remove_datablock_safe(bdata_cams, cam_data, do_unlink=True, label="bake camera data rollback")
 
-    @classmethod
-    def setup_camera(
-        cls,
-        scene: bpy.types.Scene | None,
-        center: Sequence[float] | Vector,
-        radius: float,
-        ortho_scale: float,
-        angle_rad: float = 0.0,
-        pitch_rad: float = 0.0,
-        *,
-        blend_data: BlendData,
-    ) -> bpy.types.Object | None:
-        if blend_data is None:
-            raise DependencyInjectionError("blend_data must not be None.")
-        if scene is None:
-            return None
 
-        cam_obj, cam_data = cls._ensure_scene_camera(scene, blend_data)
-        if cam_obj is None or cam_data is None:
-            return None
+def setup_camera(
+    scene: bpy.types.Scene | None,
+    center: Sequence[float] | Vector,
+    radius: float,
+    ortho_scale: float,
+    angle_rad: float = 0.0,
+    pitch_rad: float = 0.0,
+) -> bpy.types.Object | None:
+    if scene is None:
+        return None
 
-        cam_data.type = "ORTHO"
-        cam_data.ortho_scale = ortho_scale
-        dist = radius * 2.5
-        cam_data.clip_start = max(0.001, dist - radius * 1.5)
-        cam_data.clip_end = dist + radius * 1.5
+    cam_obj, cam_data = _ensure_scene_camera(scene)
+    if cam_obj is None or cam_data is None:
+        return None
 
-        cp = math.cos(pitch_rad)
-        center_v = Vector((center[0], center[1], center[2]))
-        offset = Vector((dist * cp * math.sin(angle_rad), -dist * cp * math.cos(angle_rad), dist * math.sin(pitch_rad)))
-        cam_obj.location = center_v + offset
-        if offset.length_squared >= 1e-12:
-            right, up, forward = ImpostorMath.compute_camera_basis(offset)
-            if Matrix is not None:
-                basis_rows = (
-                    (right.x, right.y, right.z),
-                    (up.x, up.y, up.z),
-                    (-forward.x, -forward.y, -forward.z),
-                )
-                cam_obj.rotation_euler = Matrix(basis_rows).transposed().to_euler()
+    cam_data.type = "ORTHO"
+    cam_data.ortho_scale = ortho_scale
+    dist = radius * 2.5
+    cam_data.clip_start = max(0.001, dist - radius * 1.5)
+    cam_data.clip_end = dist + radius * 1.5
+
+    cp = math.cos(pitch_rad)
+    center_v = Vector((center[0], center[1], center[2]))
+    offset = Vector((dist * cp * math.sin(angle_rad), -dist * cp * math.cos(angle_rad), dist * math.sin(pitch_rad)))
+    cam_obj.location = center_v + offset
+    if offset.length_squared >= 1e-12:
+        right, up, forward = compute_camera_basis(offset)
+        if Matrix is not None:
+            basis_rows = (
+                (right.x, right.y, right.z),
+                (up.x, up.y, up.z),
+                (-forward.x, -forward.y, -forward.z),
+            )
+            cam_obj.rotation_euler = Matrix(basis_rows).transposed().to_euler()
+        else:
+            sy = max(-1.0, min(1.0, -float(right[2])))
+            ry = math.asin(sy)
+            if abs(abs(sy) - 1.0) > 1e-6:
+                rx = math.atan2(float(up[2]), -float(forward[2]))
+                rz = math.atan2(float(right[1]), float(right[0]))
             else:
-                sy = max(-1.0, min(1.0, -float(right[2])))
-                ry = math.asin(sy)
-                if abs(abs(sy) - 1.0) > 1e-6:
-                    rx = math.atan2(float(up[2]), -float(forward[2]))
-                    rz = math.atan2(float(right[1]), float(right[0]))
-                else:
-                    rx = math.atan2(float(forward[1]), float(up[1]))
-                    rz = 0.0
-                cam_obj.rotation_euler = (rx, ry, rz)
+                rx = math.atan2(float(forward[1]), float(up[1]))
+                rz = 0.0
+            cam_obj.rotation_euler = (rx, ry, rz)
 
-        return cam_obj
+    return cam_obj
 
 
 def _restore_impostor_bake_state(
@@ -334,4 +318,4 @@ def _restore_impostor_bake_state(
         logger.warning("Impostor bake cleanup warnings (%d): %s", len(warnings), "; ".join(warnings))
 
 
-__all__ = ["EphemeralBakeSceneGuard", "ImpostorCameraRig", "_restore_impostor_bake_state"]
+__all__ = ["EphemeralBakeSceneGuard", "_restore_impostor_bake_state"]

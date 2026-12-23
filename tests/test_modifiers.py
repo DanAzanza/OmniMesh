@@ -18,7 +18,12 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from core.exceptions import TopologyError
-from core.modifiers import ModifierManager
+from core.modifiers import (
+    apply_all_modifiers_in_place,
+    get_evaluated_mesh,
+    has_unapplied_modifiers,
+    sync_viewport_to_render_settings,
+)
 
 
 class MockModifier(_MockBase):
@@ -55,13 +60,13 @@ class MockObject(_MockBase):
 
 
 def test_has_unapplied_modifiers_null_or_empty():
-    assert not ModifierManager.has_unapplied_modifiers(None)
+    assert not has_unapplied_modifiers(None)
     obj_null_mods = MockObject()
     obj_null_mods.modifiers = None  # type: ignore[assignment]
-    assert not ModifierManager.has_unapplied_modifiers(obj_null_mods)
+    assert not has_unapplied_modifiers(obj_null_mods)
 
     obj = MockObject()
-    assert not ModifierManager.has_unapplied_modifiers(obj)
+    assert not has_unapplied_modifiers(obj)
 
 
 def test_has_unapplied_modifiers_armature_only():
@@ -69,27 +74,27 @@ def test_has_unapplied_modifiers_armature_only():
     obj.modifiers.append(MockModifier("Armature", "ARMATURE"))
 
     # When ignore_armature=True (default), armature does not count
-    assert not ModifierManager.has_unapplied_modifiers(obj, ignore_armature=True)
+    assert not has_unapplied_modifiers(obj, ignore_armature=True)
     # When ignore_armature=False, armature counts
-    assert ModifierManager.has_unapplied_modifiers(obj, ignore_armature=False)
+    assert has_unapplied_modifiers(obj, ignore_armature=False)
 
 
 def test_has_unapplied_modifiers_procedural():
     obj = MockObject()
     obj.modifiers.append(MockModifier("Subdivision", "SUBSURF"))
-    assert ModifierManager.has_unapplied_modifiers(obj)
+    assert has_unapplied_modifiers(obj)
 
     obj.modifiers.append(MockModifier("Displace", "DISPLACE"))
-    assert ModifierManager.has_unapplied_modifiers(obj)
+    assert has_unapplied_modifiers(obj)
 
 
 def test_get_evaluated_mesh_null_or_non_mesh():
-    mesh, eval_obj = ModifierManager.get_evaluated_mesh(None)
+    mesh, eval_obj = get_evaluated_mesh(None)
     assert mesh is None
     assert eval_obj is None
 
     empty_obj = MockObject("Empty", obj_type="EMPTY")
-    mesh, eval_obj = ModifierManager.get_evaluated_mesh(empty_obj)
+    mesh, eval_obj = get_evaluated_mesh(empty_obj)
     assert mesh == empty_obj.data
     assert eval_obj is None
 
@@ -114,9 +119,7 @@ def test_get_evaluated_mesh_with_mocked_depsgraph():
     mock_bpy.context.evaluated_depsgraph_get.return_value = mock_depsgraph
 
     with patch("core.modifiers.bpy", mock_bpy):
-        eval_mesh, returned_eval_obj = ModifierManager.get_evaluated_mesh(
-            obj, preserve_armature=True, context=mock_bpy.context
-        )
+        eval_mesh, returned_eval_obj = get_evaluated_mesh(obj, preserve_armature=True, context=mock_bpy.context)
 
         assert eval_mesh == eval_mesh_mock
         assert returned_eval_obj == eval_obj_mock
@@ -137,7 +140,7 @@ def test_apply_all_modifiers_in_place_multi_user_unlinking():
     mock_bpy = MagicMock()
 
     with patch("core.modifiers.bpy", mock_bpy):
-        res = ModifierManager.apply_all_modifiers_in_place(obj, preserve_armature=True)
+        res = apply_all_modifiers_in_place(obj, preserve_armature=True)
         assert res is True
         # Verify multi-user mesh was unlinked via copy
         assert obj.data != orig_data
@@ -150,18 +153,18 @@ def test_apply_all_modifiers_in_place_no_modifiers():
     obj = MockObject()
     obj.modifiers = []
     # When bpy is None, returns False safely
-    assert ModifierManager.apply_all_modifiers_in_place(obj) is False
+    assert apply_all_modifiers_in_place(obj) is False
 
     # When bpy is present, returns True because there are no modifiers to apply
     with patch("core.modifiers.bpy", MagicMock()):
-        assert ModifierManager.apply_all_modifiers_in_place(obj) is True
+        assert apply_all_modifiers_in_place(obj) is True
 
 
 def test_sync_viewport_to_render_settings():
-    assert ModifierManager.sync_viewport_to_render_settings(None) == 0
+    assert sync_viewport_to_render_settings(None) == 0
     obj_null_mods = MockObject()
     obj_null_mods.modifiers = None  # type: ignore[assignment]
-    assert ModifierManager.sync_viewport_to_render_settings(obj_null_mods) == 0
+    assert sync_viewport_to_render_settings(obj_null_mods) == 0
 
     obj = MockObject()
 
@@ -193,7 +196,7 @@ def test_sync_viewport_to_render_settings():
 
     obj.modifiers = [sub_mod, screw_mod, ocean_mod, hidden_mod]
 
-    synced = ModifierManager.sync_viewport_to_render_settings(obj)
+    synced = sync_viewport_to_render_settings(obj)
     assert synced == 4
 
     assert sub_mod.render_levels == 2
@@ -214,7 +217,7 @@ def test_apply_all_modifiers_in_place_removes_hidden():
 
     mock_bpy = MagicMock()
     with patch("core.modifiers.bpy", mock_bpy):
-        res = ModifierManager.apply_all_modifiers_in_place(obj)
+        res = apply_all_modifiers_in_place(obj)
         assert res is True
         # Hidden mod was removed from modifiers
         assert hidden_mod not in obj.modifiers
@@ -234,7 +237,7 @@ def test_apply_all_modifiers_in_place_multi_user_unlink_failure_aborts():
     mock_bpy = MagicMock()
     with patch("core.modifiers.bpy", mock_bpy):
         with pytest.raises(TopologyError):
-            ModifierManager.apply_all_modifiers_in_place(obj)
+            apply_all_modifiers_in_place(obj)
         # modifiers must NOT have been applied
         assert not mock_bpy.ops.object.modifier_apply.called
 
@@ -258,7 +261,7 @@ def test_modifier_apply_returns_false_on_failure_and_honors_sync_flag():
 
     mock_bpy = MagicMock()
     with patch("core.modifiers.bpy", mock_bpy):
-        ok = ModifierManager.apply_all_modifiers_in_place(
+        ok = apply_all_modifiers_in_place(
             obj,  # type: ignore[arg-type]
             context=_FakeCtx(),  # type: ignore[arg-type]
             sync_viewport_settings=False,
@@ -269,5 +272,5 @@ def test_modifier_apply_returns_false_on_failure_and_honors_sync_flag():
         assert override_calls[0]["active_object"] is obj
 
         mock_bpy.ops.object.modifier_apply.side_effect = RuntimeError("apply failed")
-        res_fail = ModifierManager.apply_all_modifiers_in_place(obj)  # type: ignore[arg-type]
+        res_fail = apply_all_modifiers_in_place(obj)  # type: ignore[arg-type]
         assert res_fail is False

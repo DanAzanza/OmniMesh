@@ -13,9 +13,16 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from core.animations import AnimationRigSanitizer
+from core.animations import (
+    bake_deform_animation,
+    enforce_quaternion_continuity,
+    functional_rdp_reduce,
+    setup_clean_nla_export,
+    snap_action_to_integer_frames,
+    validate_action_bounds,
+)
 from core.compat import Matrix
-from core.exceptions import AnimationError, DependencyInjectionError
+from core.exceptions import AnimationError
 
 try:
     from mathutils import Quaternion
@@ -213,14 +220,14 @@ class MockArmatureObject:
 def test_functional_rdp_short_and_degenerate():
     # Length <= 2 points
     pts = [(1.0, 10.0), (2.0, 20.0)]
-    assert AnimationRigSanitizer.functional_rdp_reduce(pts, 0.1) == pts
+    assert functional_rdp_reduce(pts, 0.1) == pts
 
     # Epsilon <= 1e-7
-    assert AnimationRigSanitizer.functional_rdp_reduce(pts, 1e-8) == pts
+    assert functional_rdp_reduce(pts, 1e-8) == pts
 
     # Delta time dt < 1e-6
     degenerate_pts = [(1.0, 5.0), (1.00000001, 10.0), (1.00000002, 15.0)]
-    res = AnimationRigSanitizer.functional_rdp_reduce(degenerate_pts, 0.1)
+    res = functional_rdp_reduce(degenerate_pts, 0.1)
     assert len(res) == 2
     assert res[0] == degenerate_pts[0]
     assert res[-1] == degenerate_pts[-1]
@@ -229,20 +236,20 @@ def test_functional_rdp_short_and_degenerate():
 def test_functional_rdp_significant_reduction():
     # Linear curve with middle points on the line
     linear_pts = [(float(i), float(i * 2)) for i in range(10)]
-    reduced = AnimationRigSanitizer.functional_rdp_reduce(linear_pts, epsilon=0.01)
+    reduced = functional_rdp_reduce(linear_pts, epsilon=0.01)
     assert len(reduced) == 2
     assert reduced[0] == (0.0, 0.0)
     assert reduced[-1] == (9.0, 18.0)
 
     # Length > 2000 curve (5000 points) runs iteratively without hitting recursion depth limit
     long_pts = [(float(i), math.sin(i * 0.02)) for i in range(5000)]
-    reduced_long = AnimationRigSanitizer.functional_rdp_reduce(long_pts, epsilon=0.05)
+    reduced_long = functional_rdp_reduce(long_pts, epsilon=0.05)
     assert 10 < len(reduced_long) < 5000
     assert reduced_long[0] == long_pts[0]
     assert reduced_long[-1] == long_pts[-1]
 
     # NaN epsilon safely returns point copy
-    assert AnimationRigSanitizer.functional_rdp_reduce(linear_pts, epsilon=float("nan")) == linear_pts
+    assert functional_rdp_reduce(linear_pts, epsilon=float("nan")) == linear_pts
 
 
 # ==============================================================================
@@ -251,18 +258,18 @@ def test_functional_rdp_significant_reduction():
 
 
 def test_enforce_quaternion_continuity_none_and_tuples():
-    assert AnimationRigSanitizer.enforce_quaternion_continuity(None, (1.0, 0.0, 0.0, 0.0)) is None
-    assert AnimationRigSanitizer.enforce_quaternion_continuity((1.0, 0.0, 0.0, 0.0), None) == (1.0, 0.0, 0.0, 0.0)
+    assert enforce_quaternion_continuity(None, (1.0, 0.0, 0.0, 0.0)) is None
+    assert enforce_quaternion_continuity((1.0, 0.0, 0.0, 0.0), None) == (1.0, 0.0, 0.0, 0.0)
 
     # Shortest arc: opposite sign should be flipped
     q_prev = (1.0, 0.0, 0.0, 0.0)
     q_flipped = (-1.0, 0.0, 0.0, 0.0)
-    res = AnimationRigSanitizer.enforce_quaternion_continuity(q_flipped, q_prev)
+    res = enforce_quaternion_continuity(q_flipped, q_prev)
     assert res == (1.0, -0.0, -0.0, -0.0)
 
     # Same sign: no flip
     q_same = (0.9, 0.1, 0.0, 0.0)
-    res_same = AnimationRigSanitizer.enforce_quaternion_continuity(q_same, q_prev)
+    res_same = enforce_quaternion_continuity(q_same, q_prev)
     assert res_same == q_same
 
 
@@ -271,7 +278,7 @@ def test_enforce_quaternion_continuity_mathutils_objects():
         return
     q1 = Quaternion((1.0, 0.0, 0.0, 0.0))
     q2 = Quaternion((-1.0, 0.0, 0.0, 0.0))
-    res = AnimationRigSanitizer.enforce_quaternion_continuity(q2, q1)
+    res = enforce_quaternion_continuity(q2, q1)
     assert isinstance(res, Quaternion)
     assert res.w == 1.0
 
@@ -287,19 +294,19 @@ def test_validate_action_bounds_fcurve_exceptions():
     mock_fc.keyframe_points = [MagicMock()]
     mock_fc.range.side_effect = RuntimeError("Curve corrupted")
 
-    with patch.object(AnimationRigSanitizer, "get_action_fcurves", return_value=[mock_fc]):
+    with patch("core.animations.get_action_fcurves", return_value=[mock_fc]):
         with pytest.raises(AnimationError):
-            AnimationRigSanitizer.validate_action_bounds(mock_action)  # type: ignore[arg-type]
+            validate_action_bounds(mock_action)  # type: ignore[arg-type]
 
 
 def test_snap_action_to_integer_frames_safeties():
-    assert AnimationRigSanitizer.snap_action_to_integer_frames(None) == 0
+    assert snap_action_to_integer_frames(None) == 0
 
     fc = MockFCurve("location", 0, [(1.000001, 10.0), (2.3, 20.0), (float("nan"), 30.0)])
     act = MockAction("TestAction", [fc])
 
     # With safe threshold 0.5, 2.3 should snap to 2.0 (dx = -0.3, abs <= 0.5)
-    snapped = AnimationRigSanitizer.snap_action_to_integer_frames(act, drift_threshold=0.5)  # type: ignore[arg-type]
+    snapped = snap_action_to_integer_frames(act, drift_threshold=0.5)  # type: ignore[arg-type]
     assert snapped == 1
     assert fc.keyframe_points[1].co.x == 2.0
 
@@ -322,9 +329,9 @@ def test_setup_clean_nla_export_success():
 
     act.frame_range = _VecRange()  # type: ignore[assignment]
 
-    mock_bpy = MagicMock()
+    mock_bpy = MagicMock(data=MockBlendData())
     with patch("core.animations.bpy", mock_bpy):
-        ok = AnimationRigSanitizer.setup_clean_nla_export(arm, act)  # type: ignore[arg-type]
+        ok = setup_clean_nla_export(arm, act)  # type: ignore[arg-type]
         assert ok is True
         assert len(arm.animation_data.nla_tracks._tracks) == 1
         track = arm.animation_data.nla_tracks._tracks[0]
@@ -335,15 +342,15 @@ def test_setup_clean_nla_export_success():
 
 
 def test_setup_clean_nla_export_null_guards():
-    mock_bpy = MagicMock()
+    mock_bpy = MagicMock(data=MockBlendData())
     with patch("core.animations.bpy", mock_bpy):
-        assert AnimationRigSanitizer.setup_clean_nla_export(None, MockAction()) is False  # type: ignore[arg-type]
-        assert AnimationRigSanitizer.setup_clean_nla_export(MockArmatureObject(), None) is False  # type: ignore[arg-type]
+        assert setup_clean_nla_export(None, MockAction()) is False  # type: ignore[arg-type]
+        assert setup_clean_nla_export(MockArmatureObject(), None) is False  # type: ignore[arg-type]
 
         bad_arm = MockArmatureObject("BrokenRig")
         bad_arm.animation_data.nla_tracks.new = MagicMock(side_effect=RuntimeError("nla error"))
         with pytest.raises(AnimationError):
-            AnimationRigSanitizer.setup_clean_nla_export(bad_arm, MockAction())  # type: ignore[arg-type]
+            setup_clean_nla_export(bad_arm, MockAction())  # type: ignore[arg-type]
 
 
 # ==============================================================================
@@ -354,36 +361,36 @@ def test_setup_clean_nla_export_null_guards():
 def test_bake_deform_animation_guards():
     bdata = MockBlendData()
     mock_ctx = MagicMock()
-    mock_bpy = MagicMock()
+    mock_bpy = MagicMock(data=bdata)
 
     with patch("core.animations.bpy", mock_bpy):
         # Armature is None
-        res = AnimationRigSanitizer.bake_deform_animation(
+        res = bake_deform_animation(
             mock_ctx,
             None,
             MockAction(),  # type: ignore[arg-type]
-            blend_data=bdata,  # type: ignore[arg-type]
+            # type: ignore[arg-type]
         )
         assert res is None
 
         # Non-armature object
         mesh_obj = MockArmatureObject()
         mesh_obj.type = "MESH"
-        res = AnimationRigSanitizer.bake_deform_animation(
+        res = bake_deform_animation(
             mock_ctx,
             mesh_obj,  # type: ignore[arg-type]
             MockAction(),  # type: ignore[arg-type]
-            blend_data=bdata,  # type: ignore[arg-type]
+            # type: ignore[arg-type]
         )
         assert res is None
 
         # Armature with no deform bones
         no_deform_arm = MockArmatureObject(bone_names=[])
-        res = AnimationRigSanitizer.bake_deform_animation(
+        res = bake_deform_animation(
             mock_ctx,
             no_deform_arm,  # type: ignore[arg-type]
             MockAction(),  # type: ignore[arg-type]
-            blend_data=bdata,  # type: ignore[arg-type]
+            # type: ignore[arg-type]
         )
         assert res is None
 
@@ -404,7 +411,7 @@ def test_bake_deform_animation_success_flow():
     mock_context = MagicMock()
     mock_context.scene = mock_scene
 
-    mock_bpy = MagicMock()
+    mock_bpy = MagicMock(data=bdata)
 
     mock_mat = MagicMock()
     mock_mat.determinant.return_value = 1.0
@@ -430,15 +437,15 @@ def test_bake_deform_animation_success_flow():
 
     with (
         patch("core.animations.bpy", mock_bpy),
-        patch.object(AnimationRigSanitizer, "create_action_fcurve", side_effect=mock_create_fcurve),
+        patch("core.animations.create_action_fcurve", side_effect=mock_create_fcurve),
     ):
-        baked_act = AnimationRigSanitizer.bake_deform_animation(
+        baked_act = bake_deform_animation(
             context=mock_context,
             source_armature=arm,  # type: ignore[arg-type]
             action=act,  # type: ignore[arg-type]
             bake_step=1.0,
             keyframe_reduction_tolerance=0.01,
-            blend_data=bdata,  # type: ignore[arg-type]
+            # type: ignore[arg-type]
         )
 
         assert baked_act is not None
@@ -451,10 +458,7 @@ def test_bake_deform_animation_success_flow():
 
 
 def test_bake_deform_animation_di_negative_frames_and_bone_escaping():
-    """Verify bake_deform_animation raises DependencyInjectionError on blend_data=None, handles negative frames, and escapes quotes."""
-    with pytest.raises(DependencyInjectionError, match="blend_data must be provided"):
-        AnimationRigSanitizer.bake_deform_animation(None, None, None, blend_data=None)  # type: ignore[arg-type]
-
+    """Verify bake_deform_animation handles negative frames and escapes quotes."""
     bdata = MockBlendData()
     arm = MockArmatureObject("EscapedRig", bone_names=['Arm"L'])
     fc = MockFCurve("location", 0, [(-2.5, 0.0), (0.5, 1.0)])
@@ -492,15 +496,15 @@ def test_bake_deform_animation_di_negative_frames_and_bone_escaping():
         return created_fcurves[key]
 
     with (
-        patch("core.animations.bpy", MagicMock()),
-        patch.object(AnimationRigSanitizer, "create_action_fcurve", side_effect=mock_create_fcurve),
+        patch("core.animations.bpy", MagicMock(data=bdata)),
+        patch("core.animations.create_action_fcurve", side_effect=mock_create_fcurve),
     ):
-        baked = AnimationRigSanitizer.bake_deform_animation(
+        baked = bake_deform_animation(
             context=mock_context,
             source_armature=arm,  # type: ignore[arg-type]
             action=act,  # type: ignore[arg-type]
             bake_step=0.5,
-            blend_data=bdata,  # type: ignore[arg-type]
+            # type: ignore[arg-type]
         )
         assert baked is not None
         assert (-2, 0.5) in frame_calls
