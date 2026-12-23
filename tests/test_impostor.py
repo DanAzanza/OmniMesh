@@ -5,8 +5,10 @@ Unit tests for OmniMesh Billboard & Octahedral Impostor Subsystem.
 from __future__ import annotations
 
 import math
+from pathlib import Path
 import numpy as np
 
+from core import impostor as imp_mod
 from core.impostor import (
     Vector,
     resolve_impostor_export_dir,
@@ -24,7 +26,7 @@ from core.impostor_math import (
     vector_to_full_octahedral,
     vector_to_hemi_octahedral,
 )
-from tests.conftest import MockBlendData, MockMaterial
+from tests.conftest import MockBlendData, MockMaterial, mock_bpy_data
 
 
 def test_hemi_octahedral_mapping_forward_inverse():
@@ -167,19 +169,20 @@ def test_hemi_octahedral_nadir_and_equator():
     assert (u_z, v_z) == (0.5, 0.0)
 
 
-def test_resolve_impostor_export_dir_di():
-    """Verify resolve_impostor_export_dir correctly uses injected BlendData."""
+def test_resolve_impostor_export_dir_with_patched_bpy_data(tmp_path: Path):
+    """Verify resolve_impostor_export_dir reads bpy.data.filepath and falls back to tempdir when unsaved."""
     bdata = MockBlendData()
-    bdata.filepath = "C:/Projects/Game/Assets/Model.blend"
+    bdata.filepath = str(tmp_path / "Projects" / "Game" / "Assets" / "Model.blend")
 
-    res = resolve_impostor_export_dir("//Textures")
-    assert "C:" in res or "Projects" in res
-    assert res.endswith("Textures")
+    with mock_bpy_data(bdata, imp_mod):
+        res = resolve_impostor_export_dir("//Textures")
+    assert Path(res) == tmp_path / "Projects" / "Game" / "Assets" / "Textures"
 
     # Empty filepath -> tempdir fallback
     bdata_unsaved = MockBlendData()
     bdata_unsaved.filepath = ""
-    res_unsaved = resolve_impostor_export_dir("//Textures")
+    with mock_bpy_data(bdata_unsaved, imp_mod):
+        res_unsaved = resolve_impostor_export_dir("//Textures")
     assert "OmniMesh" in res_unsaved
     assert res_unsaved.endswith("Textures")
 
