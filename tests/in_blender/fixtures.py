@@ -302,3 +302,79 @@ def create_hierarchy_fixture(base_name: str = "SM_CompoundProp") -> list[bpy.typ
     lid_mesh.materials.append(mat)
 
     return [body_obj, lid_obj]
+
+
+def build_qa_hardsurface_fixture() -> tuple[str, list[bpy.types.Object], int]:
+    """Build the deterministic hard-surface Visual QA fixture with occluded inner shell and thin antenna."""
+    try:
+        from core.material_presets import create_or_update_material_preset
+    except (ImportError, ValueError):
+        from ...core.material_presets import create_or_update_material_preset
+
+    asset_name = "QA_HardSurface"
+    scene = bpy.context.scene
+    assert scene is not None
+    for obj in list(bpy.data.objects):
+        bpy.data.objects.remove(obj, do_unlink=True)
+    coll = bpy.data.collections.new(f"{asset_name}_LOD0")
+    scene.collection.children.link(coll)
+    dom_mat = create_or_update_material_preset("QA_Dominant_Hull", "PBR_STANDARD", base_color=(0.35, 0.42, 0.50, 1.0))
+    accent_mats = [
+        create_or_update_material_preset(f"QA_Accent_{i + 1}", "PBR_STANDARD", base_color=col)
+        for i, col in enumerate(((0.90, 0.20, 0.15, 1.0), (0.95, 0.75, 0.10, 1.0), (0.15, 0.80, 0.35, 1.0)))
+    ]
+    mesh = bpy.data.meshes.new(f"{asset_name}_Mesh")
+    bm = bmesh.new()
+    try:
+        bmesh.ops.create_cube(bm, size=2.0)
+        bmesh.ops.subdivide_edges(bm, edges=list(bm.edges), cuts=4, use_grid_fill=True)
+        for face in bm.faces:
+            face.material_index = 0
+        inner = bmesh.ops.create_cube(bm, size=0.6)
+        for face in {f for v in inner["verts"] for f in v.link_faces}:
+            face.material_index = 0
+        ant = bmesh.ops.create_cone(
+            bm,
+            cap_ends=True,
+            cap_tris=False,
+            segments=8,
+            radius1=0.04,
+            radius2=0.025,
+            depth=1.1,
+            matrix=mathutils.Matrix.Translation((0.0, 0.0, 1.55)),
+        )
+        for face in {f for v in ant["verts"] for f in v.link_faces}:
+            face.material_index = 0
+        for idx in range(3):
+            ox = -0.10 + float(idx) * 0.08
+            verts = [
+                bm.verts.new((ox, 1.005, 0.0)),
+                bm.verts.new((ox + 0.02, 1.005, 0.0)),
+                bm.verts.new((ox + 0.02, 1.005, 0.02)),
+                bm.verts.new((ox, 1.005, 0.02)),
+            ]
+            bm.faces.new(verts).material_index = idx + 1
+        bm.to_mesh(mesh)
+    finally:
+        bm.free()
+    uv_layer = mesh.uv_layers.new(name="UVMap")
+    assert uv_layer is not None
+    for poly in mesh.polygons:
+        for li in poly.loop_indices:
+            co = mesh.vertices[mesh.loops[li].vertex_index].co
+            uv_layer.data[li].uv = (float(co.x), float(co.y))
+    mesh.update()
+    assert dom_mat is not None
+    mesh.materials.append(dom_mat)
+    for mat in accent_mats:
+        assert mat is not None
+        mesh.materials.append(mat)
+    obj = bpy.data.objects.new(f"{asset_name}_Body", mesh)
+    coll.objects.link(obj)
+    if bpy.context.view_layer is not None:
+        for existing in bpy.data.objects:
+            existing.select_set(False)
+        obj.select_set(True)
+        bpy.context.view_layer.objects.active = obj
+        bpy.context.view_layer.update()
+    return asset_name, [obj], 3

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
@@ -17,6 +18,26 @@ else:
 
 _LEFTOVER_MODIFIER_TYPES: frozenset[str] = frozenset({"DECIMATE", "DATA_TRANSFER", "REMESH"})
 _MIN_TOTAL_AREA = 1e-8
+_DERIVATIVE_LOD_RE = re.compile(r"_LOD[1-9]\d*$", re.IGNORECASE)
+
+
+def iter_collection_meshes(coll: bpy.types.Collection) -> list[bpy.types.Object]:
+    """Return sorted, unique MESH objects under coll, skipping descendant *_LOD1+ collections."""
+    by_name: dict[str, bpy.types.Object] = {}
+    visited_colls: set[str] = set()
+    stack: list[bpy.types.Collection] = [coll]
+    while stack:
+        curr = stack.pop()
+        if curr.name in visited_colls:
+            continue
+        visited_colls.add(curr.name)
+        for obj in curr.objects:
+            if obj.type == "MESH":
+                by_name.setdefault(obj.name, obj)
+        for child in curr.children:
+            if not _DERIVATIVE_LOD_RE.search(child.name):
+                stack.append(child)
+    return [by_name[name] for name in sorted(by_name)]
 
 
 def snapshot_lod0_state(
@@ -26,8 +47,7 @@ def snapshot_lod0_state(
     if bpy is None:
         raise RuntimeError("snapshot_lod0_state requires Blender runtime (bpy).")
     snapshot: dict[str, tuple[int, int, int, tuple[float, ...]]] = {}
-    mesh_objs = sorted((obj for obj in coll.objects if obj.type == "MESH"), key=lambda obj: obj.name)
-    for obj in mesh_objs:
+    for obj in iter_collection_meshes(coll):
         mesh_data = obj.data
         if not isinstance(mesh_data, bpy.types.Mesh):
             continue
@@ -134,8 +154,7 @@ def inspect_collection_mesh_health(
     total_verts = 0
     total_polys = 0
 
-    mesh_objs = sorted((obj for obj in coll.objects if obj.type == "MESH"), key=lambda obj: obj.name)
-    for obj in mesh_objs:
+    for obj in iter_collection_meshes(coll):
         mesh_data = obj.data
         if not isinstance(mesh_data, bpy.types.Mesh):
             continue

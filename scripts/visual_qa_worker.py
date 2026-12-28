@@ -7,7 +7,7 @@ Pure-Python evaluation helpers live in `scripts/visual_qa_metrics.py`.
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 import contextlib
 import json
 import logging
@@ -48,15 +48,9 @@ _UI_CAPTURES: tuple[tuple[str, str, str | None], ...] = (
     ("03_ui_modify.png", "MODIFY", None),
     ("04_ui_export.png", "EXPORT", None),
 )
-_BASELINE_FILES: tuple[str, ...] = (
-    "lod_contact_sheet.png",
-    "01_ui_lods_simple.png",
-    "02_ui_lods_advanced.png",
-    "03_ui_modify.png",
-    "04_ui_export.png",
-)
+_BASELINE_FILES: tuple[str, ...] = ("lod_contact_sheet.png", *(entry[0] for entry in _UI_CAPTURES))
 _MAX_CONTACT_SHEET_TIERS = 5
-_RENDER_SIZE = 768
+_RENDER_SIZE = 512
 _WIRE_SHADE: dict[str, object] = {
     "type": "SOLID",
     "light": "STUDIO",
@@ -83,10 +77,7 @@ _OVERLAY_KEYS: tuple[str, ...] = (
     "show_text",
     "show_stats",
 )
-_CAM_VIEWS: tuple[tuple[str, float, float], ...] = (
-    ("view_34", 38.0, 25.0),
-    ("view_side", 90.0, 8.0),
-)
+_CAM_VIEWS: tuple[tuple[str, float, float], ...] = (("view_34", 38.0, 25.0), ("view_side", 90.0, 8.0))
 
 
 def _save_attrs(obj: object, names: tuple[str, ...]) -> dict[str, object]:
@@ -130,7 +121,6 @@ def _run_gui_worker() -> None:
     from core import occlusion as occlusion_mod
     from core.gpu_occlusion import render_visible_face_counts
     from core.lod_presets import DEFAULT_LOD_PRESET_ID, LODPresetManager
-    from core.material_presets import create_or_update_material_preset
     from ui.properties.guards import StateRestorationGuard
     from ui.properties.lod_properties import sync_preset_tiers_from_preset
     from scripts.visual_qa_metrics import (
@@ -144,7 +134,8 @@ def _run_gui_worker() -> None:
         run_baseline_step,
         to_int,
     )
-    from tests.in_blender.mesh_health import inspect_collection_mesh_health, snapshot_lod0_state
+    from tests.in_blender.fixtures import build_qa_hardsurface_fixture
+    from tests.in_blender.mesh_health import inspect_collection_mesh_health, iter_collection_meshes, snapshot_lod0_state
 
     def _disable_splash() -> None:
         if bpy.context.preferences is not None:
@@ -214,10 +205,20 @@ def _run_gui_worker() -> None:
                 return win, area, area.spaces.active, win_reg, ui_reg
         return None, None, None, None, None
 
-    def _configure_viewport(*, target: tuple[float, float, float] = (0.0, 0.0, 0.25), dist: float = 5.5) -> None:
+    def _configure_viewport(*, target: tuple[float, float, float] | None = None, dist: float | None = None) -> None:
         _win, area, space, _win_reg, ui_reg = _find_view3d_context()
         if area is None or space is None:
             return
+        if target is None or dist is None:
+            scene = bpy.context.scene
+            asset_name = str(state["asset_name"])
+            center, radius, _dims = (
+                _compute_world_bounds(_resolve_lod0_coll(asset_name, scene))
+                if scene is not None and asset_name
+                else (mathutils.Vector((0.0, 0.0, 0.0)), 1.0, None)
+            )
+            target = (float(center.x), float(center.y), float(center.z)) if target is None else target
+            dist = max(radius * 2.6, 2.0) if dist is None else dist
         space.show_region_ui = True
         space.shading.type = "SOLID"
         space.shading.color_type = "MATERIAL"
@@ -233,29 +234,34 @@ def _run_gui_worker() -> None:
                 cast("_PanelCategoryRegionProto", ui_reg).active_panel_category = "OmniMesh"
         area.tag_redraw()
 
-    def _compute_world_bounds(
-        coll: bpy.types.Collection | None,
+    def _compute_objects_world_bounds(
+        objs: Iterable[bpy.types.Object],
     ) -> tuple[mathutils.Vector, float, tuple[float, float, float] | None]:
-        if coll is None:
-            return mathutils.Vector((0.0, 0.0, 0.0)), 1.0, None
+        seen: set[str] = set()
         mins = [float("inf"), float("inf"), float("inf")]
         maxs = [float("-inf"), float("-inf"), float("-inf")]
-        found = False
-        for obj in coll.objects:
-            if obj.type != "MESH":
+        for obj in objs:
+            if obj.type != "MESH" or obj.name in seen:
                 continue
-            found = True
+            seen.add(obj.name)
             for corner in obj.bound_box:
                 wp = obj.matrix_world @ mathutils.Vector(corner)
                 for idx in range(3):
-                    mins[idx] = min(mins[idx], float(wp[idx]))
-                    maxs[idx] = max(maxs[idx], float(wp[idx]))
-        if not found:
+                    mins[idx], maxs[idx] = min(mins[idx], float(wp[idx])), max(maxs[idx], float(wp[idx]))
+        if not seen:
             return mathutils.Vector((0.0, 0.0, 0.0)), 1.0, None
         center = mathutils.Vector(tuple((mins[i] + maxs[i]) * 0.5 for i in range(3)))
         dims = (round(maxs[0] - mins[0], 4), round(maxs[1] - mins[1], 4), round(maxs[2] - mins[2], 4))
-        diag = math.sqrt(sum(d * d for d in dims))
-        return center, max(diag * 0.5, 0.05), dims
+        return center, max(math.sqrt(sum(d * d for d in dims)) * 0.5, 0.05), dims
+
+    def _compute_world_bounds(
+        coll: bpy.types.Collection | None,
+    ) -> tuple[mathutils.Vector, float, tuple[float, float, float] | None]:
+        return (
+            _compute_objects_world_bounds(iter_collection_meshes(coll))
+            if coll is not None
+            else (mathutils.Vector((0.0, 0.0, 0.0)), 1.0, None)
+        )
 
     def _aim_qa_camera(
         cam_obj: bpy.types.Object,
@@ -277,86 +283,24 @@ def _run_gui_worker() -> None:
         cam_data.clip_start = max(dist * 0.005, 0.01)
         cam_data.clip_end = max(dist * 20.0, 100.0)
 
-    def _build_fixture() -> tuple[str, list[bpy.types.Object], int]:
-        asset_name = "QA_HardSurface"
-        scene = bpy.context.scene
-        assert scene is not None
-        for obj in list(bpy.data.objects):
-            bpy.data.objects.remove(obj, do_unlink=True)
-        coll = bpy.data.collections.new(f"{asset_name}_LOD0")
-        scene.collection.children.link(coll)
-        dom_mat = create_or_update_material_preset(
-            "QA_Dominant_Hull", "PBR_STANDARD", base_color=(0.35, 0.42, 0.50, 1.0)
-        )
-        accent_mats = [
-            create_or_update_material_preset(f"QA_Accent_{i + 1}", "PBR_STANDARD", base_color=col)
-            for i, col in enumerate(((0.90, 0.20, 0.15, 1.0), (0.95, 0.75, 0.10, 1.0), (0.15, 0.80, 0.35, 1.0)))
-        ]
-        mesh = bpy.data.meshes.new(f"{asset_name}_Mesh")
-        bm = bmesh.new()
-        try:
-            bmesh.ops.create_cube(bm, size=2.0)
-            bmesh.ops.subdivide_edges(bm, edges=list(bm.edges), cuts=4, use_grid_fill=True)
-            for face in bm.faces:
-                face.material_index = 0
-            inner = bmesh.ops.create_cube(bm, size=0.6)
-            for face in {f for v in inner["verts"] for f in v.link_faces}:
-                face.material_index = 0
-            ant = bmesh.ops.create_cone(
-                bm,
-                cap_ends=True,
-                cap_tris=False,
-                segments=8,
-                radius1=0.04,
-                radius2=0.025,
-                depth=1.1,
-                matrix=mathutils.Matrix.Translation((0.0, 0.0, 1.55)),
-            )
-            for face in {f for v in ant["verts"] for f in v.link_faces}:
-                face.material_index = 0
-            for idx in range(3):
-                ox = -0.10 + float(idx) * 0.08
-                verts = [
-                    bm.verts.new((ox, 1.005, 0.0)),
-                    bm.verts.new((ox + 0.02, 1.005, 0.0)),
-                    bm.verts.new((ox + 0.02, 1.005, 0.02)),
-                    bm.verts.new((ox, 1.005, 0.02)),
-                ]
-                bm.faces.new(verts).material_index = idx + 1
-            bm.to_mesh(mesh)
-        finally:
-            bm.free()
-        uv_layer = mesh.uv_layers.new(name="UVMap")
-        assert uv_layer is not None
-        for poly in mesh.polygons:
-            for li in poly.loop_indices:
-                co = mesh.vertices[mesh.loops[li].vertex_index].co
-                uv_layer.data[li].uv = (float(co.x), float(co.y))
-        mesh.update()
-        assert dom_mat is not None
-        mesh.materials.append(dom_mat)
-        for mat in accent_mats:
-            assert mat is not None
-            mesh.materials.append(mat)
-        obj = bpy.data.objects.new(f"{asset_name}_Body", mesh)
-        coll.objects.link(obj)
-        if bpy.context.view_layer is not None:
-            for existing in bpy.data.objects:
-                existing.select_set(False)
-            obj.select_set(True)
-            bpy.context.view_layer.objects.active = obj
-            bpy.context.view_layer.update()
-        return asset_name, [obj], 3
-
     def _count_collection_tris(coll: bpy.types.Collection | None) -> int:
         if coll is None:
             return 0
         total = 0
-        for obj in coll.objects:
-            if obj.type == "MESH" and isinstance(obj.data, bpy.types.Mesh):
+        for obj in iter_collection_meshes(coll):
+            if isinstance(obj.data, bpy.types.Mesh):
                 obj.data.calc_loop_triangles()
                 total += len(obj.data.loop_triangles)
         return total
+
+    def _detect_blend_asset_name(stem: str) -> str:
+        preferred = cast("bpy.types.Collection | None", bpy.data.collections.get(f"{stem}_LOD0"))
+        if preferred is not None and any(o.type == "MESH" for o in preferred.all_objects):
+            return stem
+        for coll in bpy.data.collections:
+            if coll.name.endswith("_LOD0") and any(o.type == "MESH" for o in coll.all_objects):
+                return coll.name[:-5]
+        return stem
 
     def _save_cropped_ui_screenshot(filename: str) -> str:
         tmp_path = output_dir / f"_full_{filename}"
@@ -495,18 +439,6 @@ def _run_gui_worker() -> None:
             written.append("lod_contact_sheet.png")
         return iou_by_tier, written
 
-    def _run_baseline_step(metrics: dict[str, object]) -> dict[str, object]:
-        return run_baseline_step(
-            output_dir=output_dir,
-            baselines_dir=args.baselines_dir,
-            baseline_files=_BASELINE_FILES,
-            metrics=metrics,
-            update_baselines=bool(args.update_baselines),
-            no_baseline_check=bool(args.no_baseline_check),
-            load_rgba=_load_png_rgba,
-            save_rgba=_save_png_rgba,
-        )
-
     state: dict[str, object] = {
         "asset_name": "",
         "lod0_tris_before": 0,
@@ -530,11 +462,11 @@ def _run_gui_worker() -> None:
             scene = bpy.context.scene
             assert scene is not None
             mesh_objs = [o for o in scene.objects if o.type == "MESH"]
-            asset_name, micro_count = args.blend_file.stem, 0
+            asset_name, micro_count = _detect_blend_asset_name(args.blend_file.stem), 0
             if mesh_objs and bpy.context.view_layer is not None:
                 bpy.context.view_layer.objects.active = mesh_objs[0]
         else:
-            asset_name, mesh_objs, micro_count = _build_fixture()
+            asset_name, mesh_objs, micro_count = build_qa_hardsurface_fixture()
 
         scene = bpy.context.scene
         assert scene is not None
@@ -596,6 +528,17 @@ def _run_gui_worker() -> None:
         finally:
             occlusion_mod.render_visible_face_counts = orig_render
 
+        if bpy.data.collections.get(f"{asset_name}_LOD1") is None:
+            for cand in (
+                str(getattr(props, "active_asset", "") or ""),
+                str(getattr(props, "export_base_name", "") or ""),
+            ):
+                if cand and cand not in {"AUTO", "ALL"} and bpy.data.collections.get(f"{cand}_LOD1") is not None:
+                    asset_name = cand
+                    break
+            else:
+                asset_name = _detect_blend_asset_name(asset_name)
+        state["asset_name"] = asset_name
         state["gpu_calls"] = gpu_calls
         state["gpu_succeeded"] = gpu_ok
         state["gpu_fallback"] = gpu_fb
@@ -625,7 +568,16 @@ def _run_gui_worker() -> None:
             ops_local = cast("_BpyOpsWithOmniMeshProto", bpy.ops).omnimesh
             if hasattr(ops_local, "toggle_side_by_side"):
                 ops_local.toggle_side_by_side()
-            _configure_viewport(target=(0.0, 0.0, 0.25), dist=10.5)
+            if bpy.context.view_layer is not None:
+                bpy.context.view_layer.update()
+            scene_now = bpy.context.scene
+            vis = [
+                o
+                for o in (scene_now.objects if scene_now is not None else ())
+                if o.type == "MESH" and not o.hide_viewport and o.visible_get()
+            ]
+            sbs_c, sbs_r, _d = _compute_objects_world_bounds(vis)
+            _configure_viewport(target=(float(sbs_c.x), float(sbs_c.y), float(sbs_c.z)), dist=max(sbs_r * 2.4, 2.5))
             _win, _area, space, _win_reg, _ui_reg = _find_view3d_context()
             if space is not None:
                 space.show_region_ui = False
@@ -712,7 +664,16 @@ def _run_gui_worker() -> None:
             "tiers": tier_records,
             "screenshots": screenshots,
         }
-        metrics["baseline_report"] = _run_baseline_step(metrics)
+        metrics["baseline_report"] = run_baseline_step(
+            output_dir=output_dir,
+            baselines_dir=args.baselines_dir,
+            baseline_files=_BASELINE_FILES,
+            metrics=metrics,
+            update_baselines=bool(args.update_baselines),
+            no_baseline_check=bool(args.no_baseline_check),
+            load_rgba=_load_png_rgba,
+            save_rgba=_save_png_rgba,
+        )
         alerts = evaluate_deterministic_alerts(metrics)
         metrics["deterministic_alerts"] = alerts
 
