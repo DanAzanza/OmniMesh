@@ -155,7 +155,7 @@ def test_run_visual_qa_cli_gui_args_and_exit_codes(tmp_path: Path, monkeypatch: 
     assert "-b" not in cmd
     assert "--background" not in cmd
     assert "--window-geometry" in cmd
-    assert "1600" in cmd and "900" in cmd
+    assert "1920" in cmd and "1080" in cmd
     assert "--preset" in cmd and "Game Balanced" in cmd
     assert captured["timeout"] == 90
     env = captured["env"]

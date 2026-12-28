@@ -74,7 +74,7 @@ def draw_preset_selector_row(
     """Draws a unified preset dropdown row with settings popover, duplicate, and delete/reset buttons."""
     row = parent_layout.row(align=True)
     row.use_property_split = False
-    row.prop(owner, prop_name, text="Preset")
+    row.prop(owner, prop_name, text="", icon="PRESET")
     row.popover(panel=popover_id, icon="PREFERENCES", text="")
     op_dup = row.operator(dup_op_id, text="", icon="DUPLICATE")
     if preset_type is not None and op_dup is not None:

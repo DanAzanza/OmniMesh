@@ -405,6 +405,8 @@ def _draw_tab_lods(layout: Any, context: Any, props: Any, *, base_meshes: list[A
     is_simple_mode = props.lod_ui_mode == "SIMPLE"
     if is_simple_mode and props.lods:
         col_ratios = box_lod.column(align=True)
+        col_ratios.use_property_split = True
+        col_ratios.use_property_decorate = False
         col_ratios.prop(props, "lod_simple_tris_ratio", text="Tris Ratio", slider=False)
         col_ratios.prop(props, "lod_simple_screen_ratio", text="Screen Ratio", slider=False)
 
@@ -494,6 +496,10 @@ def _has_valid_target(context: Any, props: Any, base_meshes: list[Any]) -> bool:
     return bool(_get_selected_raw_meshes(context))
 
 
+def _plural(count: int, singular: str, plural: str) -> str:
+    return f"{count} {singular if count == 1 else plural}"
+
+
 def _draw_scope_banner(layout: Any, context: Any, props: Any) -> list[Any]:
     layout.row(align=True).label(text="Target Scope", icon="FILTER")
     row_asset = layout.row(align=True)
@@ -509,26 +515,34 @@ def _draw_scope_banner(layout: Any, context: Any, props: Any) -> list[Any]:
             layout.label(text="↳ No Root Assets in Scene", icon="INFO")
             return []
         all_meshes = get_asset_base_meshes(context, "ALL")
-        layout.label(text=f"↳ All Assets ({len(avail)} Collections, {len(all_meshes)} LOD0 Meshes)", icon="INFO")
+        layout.label(
+            text=f"↳ {_plural(len(avail), 'Asset', 'Assets')}, {_plural(len(all_meshes), 'LOD0 Mesh', 'LOD0 Meshes')}",
+            icon="INFO",
+        )
         return all_meshes
     if active_val == "AUTO":
         eff_name = resolve_effective_asset_name(context, props)
         base_meshes = get_asset_base_meshes(context, eff_name) if eff_name else []
         if base_meshes:
             layout.label(
-                text=f"↳ Active in Outliner: '{eff_name}' ({len(base_meshes)} Meshes)",
+                text=f"↳ '{eff_name}' ({_plural(len(base_meshes), 'Mesh', 'Meshes')})",
                 icon="OUTLINER_COLLECTION",
             )
             return base_meshes
         raw_meshes = _get_selected_raw_meshes(context)
         if raw_meshes:
-            noun = "Mesh" if len(raw_meshes) == 1 else "Meshes"
-            layout.label(text=f"↳ Selected Raw Mesh: '{eff_name}' ({len(raw_meshes)} {noun})", icon="MESH_DATA")
+            layout.label(
+                text=f"↳ Raw: '{eff_name}' ({_plural(len(raw_meshes), 'Mesh', 'Meshes')})",
+                icon="MESH_DATA",
+            )
         else:
-            layout.label(text=f"↳ Active in Outliner: '{eff_name}' (0 Meshes)", icon="OUTLINER_COLLECTION")
+            layout.label(text=f"↳ '{eff_name}' (0 Meshes)", icon="OUTLINER_COLLECTION")
         return base_meshes
     base_meshes = get_asset_base_meshes(context, active_val)
-    layout.label(text=f"↳ Target: '{active_val}' ({len(base_meshes)} LOD0 Meshes)", icon="CHECKMARK")
+    layout.label(
+        text=f"↳ '{active_val}' ({_plural(len(base_meshes), 'LOD0 Mesh', 'LOD0 Meshes')})",
+        icon="CHECKMARK",
+    )
     return base_meshes
 
 

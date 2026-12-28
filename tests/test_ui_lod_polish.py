@@ -21,6 +21,7 @@ class _LayoutNode:
         self.enabled = True
         self.alignment = "EXPAND"
         self.use_property_split = False
+        self.use_property_decorate = True
         self.scale_y = 1.0
         self.calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
         self.children: list[_LayoutNode] = []
@@ -137,10 +138,10 @@ def test_flat_scope_header_and_auto_disabling_across_tabs(monkeypatch: Any) -> N
     panel.draw(ctx_auto)
     body_cols_auto = [c for c in root_auto.children if c.kind == "column"]
     assert len(body_cols_auto) == 1 and body_cols_auto[0].enabled is True
-    assert any(kw.get("text") == "↳ Selected Raw Mesh: 'RawCube' (1 Mesh)" for _, kw in root_auto.all_calls("label"))
+    assert any(kw.get("text") == "↳ Raw: 'RawCube' (1 Mesh)" for _, kw in root_auto.all_calls("label"))
     assert not any("(0 Meshes)" in str(kw.get("text", "")) for _, kw in root_auto.all_calls("label"))
 
-    # 3. Named asset with resolved base meshes enables body column
+    # 3. Named asset with resolved base meshes enables body column and uses singular/plural helper
     props.active_asset = "Fuselage"
     monkeypatch.setattr(panel_mod, "get_asset_base_meshes", lambda _ctx, _name: [raw_mesh])
     root_named = _LayoutNode()
@@ -148,6 +149,10 @@ def test_flat_scope_header_and_auto_disabling_across_tabs(monkeypatch: Any) -> N
     panel.draw(ctx_auto)
     body_cols_named = [c for c in root_named.children if c.kind == "column"]
     assert len(body_cols_named) == 1 and body_cols_named[0].enabled is True
+    assert any(kw.get("text") == "↳ 'Fuselage' (1 LOD0 Mesh)" for _, kw in root_named.all_calls("label"))
+    assert panel_mod._plural(0, "Asset", "Assets") == "0 Assets"
+    assert panel_mod._plural(1, "Asset", "Assets") == "1 Asset"
+    assert panel_mod._plural(2, "Asset", "Assets") == "2 Assets"
 
     # 4. IMPORT tab omits Target Scope header and never shows disabled hint
     props.ui_active_tab = "IMPORT"
@@ -156,6 +161,30 @@ def test_flat_scope_header_and_auto_disabling_across_tabs(monkeypatch: Any) -> N
     panel.draw(ctx)
     assert not any(kw.get("text") == "Target Scope" for _, kw in root_imp.all_calls("label"))
     assert not any(c.kind == "column" for c in root_imp.children)
+
+
+def test_simple_mode_ratio_column_uses_split_layout() -> None:
+    raw_mesh = SimpleNamespace(name="RawCube", type="MESH", data=None, material_slots=[])
+    props = SimpleNamespace(
+        lods=[_make_tier(name="LOD0", actual_tris=100)],
+        lod_preset="msfs_2024",
+        lod_ui_mode="SIMPLE",
+        tau_sse=1.0,
+        cull_screen_size_pct=1.0,
+        is_simulator_running=False,
+        is_side_by_side_active=False,
+    )
+    ctx = SimpleNamespace(active_object=raw_mesh, selected_objects=[raw_mesh], scene=SimpleNamespace(lod_tool=props))
+    root = _LayoutNode()
+    panel_mod._draw_tab_lods(root, ctx, props, base_meshes=[raw_mesh])
+    ratio_cols = [
+        c
+        for c in root.children[0].children
+        if c.kind == "column" and any(args and args[1] == "lod_simple_tris_ratio" for args, _ in c.all_calls("prop"))
+    ]
+    assert len(ratio_cols) == 1
+    assert ratio_cols[0].use_property_split is True
+    assert ratio_cols[0].use_property_decorate is False
 
 
 def test_draw_lod_card_four_rows_modes_impostor_and_solo_state(monkeypatch: Any) -> None:
