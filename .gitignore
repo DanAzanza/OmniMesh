@@ -15,6 +15,8 @@ htmlcov/
 .tox/
 benchmark_results.json
 qa_artifacts/
+qa_baselines/*
+!qa_baselines/default_fixture/
 
 # Blender backup & temp files
 *.blend1

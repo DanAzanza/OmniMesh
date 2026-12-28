@@ -71,6 +71,8 @@ python scripts/verify_ci.py --require-blender                           # Tier 2
      * **In-Blender Integration Tests (`tests/in_blender/`) — Default for Blender API & Exporters**: Default for any new feature or bugfix touching real Blender objects, `bmesh`, modifiers, `depsgraph` transforms/parenting (`Keep Transform`, constraints), collection visibility, operators, or real FBX/glTF/CFG export pipelines. Prefer a short real headless-Blender test over heavy `MagicMock` harnesses.
      * **Scoped `bpy`-Mock Tests (`tests/`) — Explicit Exceptions Only**: Use `fake-bpy-module`/mock doubles only where headless `blender -b` cannot execute the code path (N-Panel/popover UI layout draws, `GPUOffScreen` OpenGL/Vulkan rasterization paths) or for deterministic OS/fault injection (e.g., AV lock retries, missing external binaries, malformed runtime errors).
      * **No Legacy Test Churn**: Apply this policy strictly to new tests and touched bugfixes; do NOT rewrite the existing passing host test suite into in-Blender tests.
+  6. *Shared Native Blender Mesh-Health Inspector (`tests/in_blender/mesh_health.py`)*: Pipeline tests and Visual QA share `snapshot_lod0_state`, `inspect_collection_mesh_health`, `assert_collection_mesh_health`, and `iter_collection_meshes` (recursing sub-collections while excluding descendant `*_LOD1+` tiers) to verify `LOD0` immutability, non-mutating `mesh.validate()`, finite verts/normals/UVs, non-degenerate area, material index bounds, and zero leftover generation modifiers.
+  7. *Opt-In GUI Visual Regression QA (`scripts/run_visual_qa.py`)*: Deterministic GUI-Blender harness (no VLM/MCP) generating 512 px wireframe contact sheets, silhouette IoU, cropped N-Panel UI captures, and Golden-Reference diffs (`--update-baselines`, `--no-baseline-check`). Strictly opt-in/manual — never add GUI runs to `verify_ci.py` or GitHub Actions. Only canonical `qa_baselines/default_fixture/` is tracked in Git; custom `--blend-file` baselines under `qa_baselines/*` stay `.gitignore`d.
 * **Pinned Dev & CI Lockfile (`requirements-dev.lock`)**: Development and CI toolchains are pinned in `requirements-dev.lock`; keep it synchronized with `pyproject.toml` whenever dependencies change.
 * **Large 3D Binary Asset Limit**: Model files (`.blend`, `.fbx`, `.gltf`, `.bin`, `.dds`) and raw textures must not exceed **50 MB** in Git tracking. Temporary bake scratch files and `.coverage*` artifacts must remain `.gitignore`d.
 
@@ -81,6 +83,7 @@ Repository-specific component scopes required by `AGENTS.md` Section 6:
 * `[Exporters]`: Target engine exporters (MSFS 2024, Unreal Engine 5, Unity 6) (`exporters/`).
 * `[UI]`: 3D Viewport N-Panels, custom UILists, modal operators, popovers (`ui/`).
 * `[Tests]`: Test suite, test fixtures, headless Blender test runners (`tests/`, `scripts/test_engine_exports.py`).
+* `[QA]`: Opt-in GUI visual regression harness, metrics, and canonical golden baselines (`scripts/*visual_qa*`, `qa_baselines/default_fixture/`).
 * `[CI]`: Quality gate scripts, GitHub Actions workflows (`scripts/`, `.github/`).
 * `[Docs]`: Repository documentation and agent knowledge specifications (`README.md`, `CONTRIBUTING.md`, `.agents/`).
 
