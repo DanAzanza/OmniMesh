@@ -11,15 +11,29 @@ import unittest
 if TYPE_CHECKING:
     import bpy
     from tests.in_blender.fixtures import create_hierarchy_fixture, create_skinned_mesh, in_blender_sandbox
+    from tests.in_blender.mesh_health import assert_collection_mesh_health, snapshot_lod0_state
 else:
     try:
         import bpy
         from tests.in_blender.fixtures import create_hierarchy_fixture, create_skinned_mesh, in_blender_sandbox
+        from tests.in_blender.mesh_health import assert_collection_mesh_health, snapshot_lod0_state
     except ImportError:
         bpy = None
         create_hierarchy_fixture = None  # type: ignore
         create_skinned_mesh = None  # type: ignore
         in_blender_sandbox = None  # type: ignore
+        assert_collection_mesh_health = None  # type: ignore
+        snapshot_lod0_state = None  # type: ignore
+
+
+def _ensure_planar_uvs(mesh: bpy.types.Mesh) -> None:
+    """Attach a deterministic finite UVMap derived from vertex positions."""
+    uv_layer = mesh.uv_layers.get("UVMap") or mesh.uv_layers.new(name="UVMap")
+    assert uv_layer is not None
+    for poly in mesh.polygons:
+        for loop_idx in poly.loop_indices:
+            co = mesh.vertices[mesh.loops[loop_idx].vertex_index].co
+            uv_layer.data[loop_idx].uv = (float(co.x), float(co.y))
 
 
 class TestLODGenerationPipeline(unittest.TestCase):
@@ -60,9 +74,13 @@ class TestLODGenerationPipeline(unittest.TestCase):
                 return
             mesh_objs = create_hierarchy_fixture("SM_DagAsset")
             for obj in mesh_objs:
+                if isinstance(obj.data, bpy.types.Mesh):
+                    _ensure_planar_uvs(obj.data)
                 obj.select_set(True)
             bpy.context.view_layer.objects.active = mesh_objs[0]
+            bpy.context.view_layer.update()
 
+            lod0_before = snapshot_lod0_state(scene.collection)
             props: Any = getattr(scene, "lod_tool", None)
             if props is None:
                 return
@@ -85,10 +103,13 @@ class TestLODGenerationPipeline(unittest.TestCase):
             if root_coll is None or lod1_coll is None or lod2_coll is None or lod3_coll is None:
                 return
 
-            # 2. Verify objects were unlinked from scene master collection
+            # 2. Verify objects were unlinked from scene master collection and LOD0 stayed immutable
             for obj in mesh_objs:
                 self.assertNotIn(obj.name, scene.collection.objects)
                 self.assertIn(obj.name, root_coll.objects)
+            self.assertEqual(snapshot_lod0_state(root_coll), lod0_before)
+            for tier_coll in (lod1_coll, lod2_coll, lod3_coll):
+                assert_collection_mesh_health(self, tier_coll, expect_uvs=True, check_leftover_modifiers=True)
 
             # 3. Verify geometric reduction in sibling tiers
             lod0_tris = sum(len(cast(Any, o.data).polygons) for o in mesh_objs if o.type == "MESH")
@@ -347,8 +368,11 @@ class TestLODGenerationPipeline(unittest.TestCase):
             props.active_asset = "SM_StaleTier"
 
             ops: Any = cast(Any, bpy.ops).omnimesh
+            lod0_before = snapshot_lod0_state(root_coll)
             self.assertEqual(ops.analyze_and_configure(), {"FINISHED"})
             self.assertEqual(ops.generate_all(), {"FINISHED"})
+            self.assertEqual(snapshot_lod0_state(root_coll), lod0_before)
+            assert_collection_mesh_health(self, lod1_coll, check_leftover_modifiers=True)
 
             lod1_meshes = [o for o in list(cast(Any, lod1_coll.objects)) if o.type == "MESH"]
             self.assertEqual(len(lod1_meshes), 1, f"Expected stale x1_Hull purged, got {[o.name for o in lod1_meshes]}")
@@ -383,8 +407,14 @@ class TestLODGenerationPipeline(unittest.TestCase):
             props.lod_count = 3
 
             ops: Any = cast(Any, bpy.ops).omnimesh
+            bpy.context.view_layer.update()
+            lod0_before = snapshot_lod0_state(scene.collection)
             self.assertEqual(ops.analyze_and_configure(), {"FINISHED"})
             self.assertEqual(ops.generate_all(), {"FINISHED"})
+            root_coll = bpy.data.collections.get("SM_SubsurfCube")
+            self.assertIsNotNone(root_coll)
+            if root_coll is not None:
+                self.assertEqual(snapshot_lod0_state(root_coll), lod0_before)
 
             # Evaluated LOD0 subsurf level 2 cube = 96 quads = 192 triangles (raw mesh is only 12)
             self.assertGreater(props.lods[0].actual_tris, 100)
@@ -400,6 +430,8 @@ class TestLODGenerationPipeline(unittest.TestCase):
             self.assertIsNotNone(lod2_coll)
             if lod1_coll is None or lod2_coll is None:
                 return
+            assert_collection_mesh_health(self, lod1_coll, check_leftover_modifiers=True)
+            assert_collection_mesh_health(self, lod2_coll, check_leftover_modifiers=True)
 
             lod1_obj = next(o for o in list(cast(Any, lod1_coll.objects)) if o.type == "MESH")
             lod2_obj = next(o for o in list(cast(Any, lod2_coll.objects)) if o.type == "MESH")

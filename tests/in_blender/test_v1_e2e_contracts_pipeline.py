@@ -11,7 +11,6 @@ Validates real Blender C-runtime behavior across:
 from __future__ import annotations
 
 import json
-import math
 import os
 from pathlib import Path
 import tempfile
@@ -23,17 +22,21 @@ if TYPE_CHECKING:
     import bpy
     import mathutils
     from tests.in_blender.fixtures import in_blender_sandbox
+    from tests.in_blender.mesh_health import assert_collection_mesh_health, snapshot_lod0_state
 else:
     try:
         import bmesh
         import bpy
         import mathutils
         from tests.in_blender.fixtures import in_blender_sandbox
+        from tests.in_blender.mesh_health import assert_collection_mesh_health, snapshot_lod0_state
     except ImportError:
         bmesh = None
         bpy = None
         mathutils = None
         in_blender_sandbox = None  # type: ignore[assignment]
+        assert_collection_mesh_health = None  # type: ignore[assignment]
+        snapshot_lod0_state = None  # type: ignore[assignment]
 
 try:
     from core.material_presets import create_or_update_material_preset
@@ -181,12 +184,21 @@ def _reimport_fbx_and_inspect(fbx_path: str) -> dict[str, Any]:
         imported_objs = [o for o in temp_scene.objects if o.name not in before_names]
         meshes: dict[str, tuple[float, float, float]] = {}
         empties: list[str] = []
+        invalid_meshes: list[str] = []
         for obj in imported_objs:
             if obj.type == "MESH":
                 meshes[obj.name] = _measure_world_bbox_dims(obj)
+                if isinstance(obj.data, bpy.types.Mesh):
+                    temp_m = obj.data.copy()
+                    assert temp_m is not None
+                    try:
+                        if temp_m.validate(verbose=False):
+                            invalid_meshes.append(obj.name)
+                    finally:
+                        bpy.data.meshes.remove(temp_m, do_unlink=True)
             elif obj.type == "EMPTY":
                 empties.append(obj.name)
-        return {"meshes": meshes, "empties": empties}
+        return {"meshes": meshes, "empties": empties, "invalid_meshes": invalid_meshes}
     finally:
         for obj in list(temp_scene.objects):
             if obj.name not in before_names:
@@ -264,6 +276,8 @@ class TestV1E2EContractsPipeline(unittest.TestCase):
 
                 classic_snap = _reimport_fbx_and_inspect(os.path.join(dir_classic, f"{asset_name}.fbx"))
                 nanite_snap = _reimport_fbx_and_inspect(os.path.join(dir_nanite, f"{asset_name}.fbx"))
+                self.assertEqual(classic_snap["invalid_meshes"], [])
+                self.assertEqual(nanite_snap["invalid_meshes"], [])
 
                 # Classic assertions: LODGroup + LOD0 + LOD1 + UCX, physically ~2.0m
                 self.assertTrue(
@@ -588,6 +602,13 @@ class TestV1E2EContractsPipeline(unittest.TestCase):
             )
             assert child.data is not None and isinstance(child.data, bpy.types.Mesh)
             child.data.materials.append(dom_mat)
+            for md in (mesh_data, child.data):
+                uv_layer = md.uv_layers.new(name="UVMap")
+                assert uv_layer is not None
+                for poly in md.polygons:
+                    for li in poly.loop_indices:
+                        co = md.vertices[md.loops[li].vertex_index].co
+                        uv_layer.data[li].uv = (float(co.x), float(co.y))
             _parent_keep_transform(child, body)
 
             props = getattr(scene, "lod_tool", None)
@@ -611,10 +632,12 @@ class TestV1E2EContractsPipeline(unittest.TestCase):
             for i in range(1, len(distances)):
                 self.assertGreater(distances[i], distances[i - 1], f"Non-monotonic distances: {distances}")
 
+            lod0_before = snapshot_lod0_state(lod0_coll)
             self.assertEqual(ops.generate_all(), {"FINISHED"})
 
-            # LOD0 remains completely untouched (4 material slots on body)
+            # LOD0 remains completely untouched (4 material slots on body + exact state snapshot)
             self.assertEqual(len(body.material_slots), 4)
+            self.assertEqual(snapshot_lod0_state(lod0_coll), lod0_before)
 
             # Deep tiers consolidate material slots below LOD0 count
             deep_reduced = False
@@ -629,15 +652,7 @@ class TestV1E2EContractsPipeline(unittest.TestCase):
                 tier_meshes = [o for o in tier_coll.objects if o.type == "MESH"]
                 actual_tris = _count_evaluated_tris(tier_meshes)
                 self.assertEqual(props.lods[tier_idx].actual_tris, actual_tris)
-
-                for obj in tier_meshes:
-                    mdata = obj.data
-                    if isinstance(mdata, bpy.types.Mesh):
-                        for vert in mdata.vertices:
-                            self.assertTrue(
-                                all(math.isfinite(float(c)) for c in vert.normal),
-                                f"Non-finite vertex normal on {obj.name}",
-                            )
+                assert_collection_mesh_health(self, tier_coll, expect_uvs=True, check_leftover_modifiers=(tier_idx > 0))
                 if tier_idx >= 2:
                     body_like = [o for o in tier_meshes if "Body" in o.name]
                     if body_like and len(body_like[0].material_slots) < 4:

@@ -18,16 +18,20 @@ if TYPE_CHECKING:
     import addon_utils
     import bpy
     from tests.in_blender.fixtures import create_hierarchy_fixture, in_blender_sandbox
+    from tests.in_blender.mesh_health import assert_collection_mesh_health, snapshot_lod0_state
 else:
     try:
         import addon_utils
         import bpy
         from tests.in_blender.fixtures import create_hierarchy_fixture, in_blender_sandbox
+        from tests.in_blender.mesh_health import assert_collection_mesh_health, snapshot_lod0_state
     except ImportError:
         bpy = None
         addon_utils = None
         create_hierarchy_fixture = None  # type: ignore
         in_blender_sandbox = None  # type: ignore
+        assert_collection_mesh_health = None  # type: ignore
+        snapshot_lod0_state = None  # type: ignore
 
 
 class TestExportPipeline(unittest.TestCase):
@@ -68,6 +72,13 @@ class TestExportPipeline(unittest.TestCase):
             ops.analyze_and_configure()
             ops.generate_all()
 
+            lod0_coll = bpy.data.collections.get("SM_ExpAsset")
+            self.assertIsNotNone(lod0_coll)
+            assert lod0_coll is not None
+            lod0_before = snapshot_lod0_state(lod0_coll)
+            objects_before = set(bpy.data.objects.keys())
+            scenes_before = set(bpy.data.scenes.keys())
+
             with tempfile.TemporaryDirectory() as tmpdir:
                 props.export_directory = tmpdir
 
@@ -101,6 +112,11 @@ class TestExportPipeline(unittest.TestCase):
                 unity_fbx = os.path.join(tmpdir, "SM_ExpAsset.fbx")
                 self.assertTrue(os.path.exists(unity_fbx), "Unity FBX file must exist.")
                 self.assertGreater(os.path.getsize(unity_fbx), 0)
+
+            self.assertEqual(snapshot_lod0_state(lod0_coll), lod0_before)
+            self.assertEqual(set(bpy.data.objects.keys()), objects_before)
+            self.assertEqual(set(bpy.data.scenes.keys()), scenes_before)
+            assert_collection_mesh_health(self, lod0_coll, check_leftover_modifiers=False)
 
     def test_msfs_project_package_exterior_interior_variant_and_attachments(self) -> None:
         """Verify full MSFS 2024 package layout with Exterior, Interior, Variant, model.cfg, and ATTACH_POINT."""

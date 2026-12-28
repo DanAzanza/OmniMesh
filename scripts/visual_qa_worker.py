@@ -1,16 +1,14 @@
-"""GUI-Blender Visual QA Worker & Pure-Python Metrics/Brief Evaluator.
+"""GUI-Blender Visual QA Capture Worker (deterministic, no VLM/MCP dependencies).
 
-Pure-Python helpers (`evaluate_deterministic_alerts`, `render_review_brief_md`)
-are safely importable on host Python without Blender (`bpy`). When executed
-inside a real GUI Blender window via `scripts/run_visual_qa.py`, the timer-driven
-state machine captures deterministic UI and viewport screenshots, saves
-`state.blend`, writes `qa_metrics.json` and `qa_review_brief.md`, and quits cleanly.
+Executed inside a real GUI Blender window via `scripts/run_visual_qa.py`.
+Pure-Python evaluation helpers live in `scripts/visual_qa_metrics.py`.
 """
 
 from __future__ import annotations
 
 import argparse
 from collections.abc import Callable, Sequence
+import contextlib
 import json
 import logging
 import math
@@ -20,9 +18,15 @@ import sys
 import traceback
 from typing import Protocol, cast
 
+import numpy as np
+
 
 class _PanelCategoryRegionProto(Protocol):
     active_panel_category: str
+
+
+class _ColorspaceNameProto(Protocol):
+    name: str
 
 
 class _OmniMeshOpsProto(Protocol):
@@ -38,211 +42,63 @@ class _BpyOpsWithOmniMeshProto(Protocol):
 
 logger = logging.getLogger(__name__)
 
-
-def _to_int(value: object, default: int = 0) -> int:
-    if isinstance(value, bool):
-        return default
-    if isinstance(value, int):
-        return value
-    if isinstance(value, float) and math.isfinite(value):
-        return int(value)
-    if isinstance(value, str):
-        try:
-            return int(value.strip())
-        except ValueError:
-            return default
-    return default
-
-
-def _to_float(value: object, default: float = 0.0) -> float:
-    if isinstance(value, bool):
-        return default
-    if isinstance(value, (int, float)):
-        fval = float(value)
-        return fval if math.isfinite(fval) else default
-    if isinstance(value, str):
-        try:
-            fval = float(value.strip())
-            return fval if math.isfinite(fval) else default
-        except ValueError:
-            return default
-    return default
-
-
-def _to_bbox_triple(value: object) -> tuple[float, float, float] | None:
-    if not isinstance(value, Sequence) or isinstance(value, (str, bytes)) or len(value) != 3:
-        return None
-    coords = (_to_float(value[0], float("nan")), _to_float(value[1], float("nan")), _to_float(value[2], float("nan")))
-    if not all(math.isfinite(c) for c in coords):
-        return None
-    return coords
-
-
-def compute_bbox_drift_pct(
-    base_dims: Sequence[float] | None,
-    other_dims: Sequence[float] | None,
-) -> float:
-    """Compute maximum relative bounding-box extent drift (%) between two axis triples."""
-    if base_dims is None or other_dims is None or len(base_dims) != 3 or len(other_dims) != 3:
-        return 0.0
-    max_drift = 0.0
-    for base_val, other_val in zip(base_dims, other_dims, strict=True):
-        denom = max(abs(float(base_val)), 1e-6)
-        drift = abs(float(other_val) - float(base_val)) / denom * 100.0
-        if drift > max_drift:
-            max_drift = drift
-    return round(max_drift, 3)
+_UI_CAPTURES: tuple[tuple[str, str, str | None], ...] = (
+    ("01_ui_lods_simple.png", "LODS", "SIMPLE"),
+    ("02_ui_lods_advanced.png", "LODS", "ADVANCED"),
+    ("03_ui_modify.png", "MODIFY", None),
+    ("04_ui_export.png", "EXPORT", None),
+)
+_BASELINE_FILES: tuple[str, ...] = (
+    "lod_contact_sheet.png",
+    "01_ui_lods_simple.png",
+    "02_ui_lods_advanced.png",
+    "03_ui_modify.png",
+    "04_ui_export.png",
+)
+_MAX_CONTACT_SHEET_TIERS = 5
+_RENDER_SIZE = 768
+_WIRE_SHADE: dict[str, object] = {
+    "type": "SOLID",
+    "light": "STUDIO",
+    "color_type": "MATERIAL",
+    "background_type": "THEME",
+}
+_SIL_SHADE: dict[str, object] = {
+    "type": "SOLID",
+    "light": "FLAT",
+    "color_type": "SINGLE",
+    "single_color": (1.0, 1.0, 1.0),
+    "background_type": "VIEWPORT",
+    "background_color": (0.0, 0.0, 0.0),
+}
+_OVERLAY_KEYS: tuple[str, ...] = (
+    "show_overlays",
+    "show_wireframes",
+    "show_floor",
+    "show_axis_x",
+    "show_axis_y",
+    "show_cursor",
+    "show_outline_selected",
+    "show_relationship_lines",
+    "show_text",
+    "show_stats",
+)
+_CAM_VIEWS: tuple[tuple[str, float, float], ...] = (
+    ("view_34", 38.0, 25.0),
+    ("view_side", 90.0, 8.0),
+)
 
 
-def _extract_tiers(metrics: dict[str, object]) -> list[dict[str, object]]:
-    raw_tiers = metrics.get("tiers")
-    if not isinstance(raw_tiers, list):
-        return []
-    return [entry for entry in raw_tiers if isinstance(entry, dict)]
+def _save_attrs(obj: object, names: tuple[str, ...]) -> dict[str, object]:
+    return {
+        name: tuple(v) if name.endswith("_color") and (v := getattr(obj, name)) is not None else getattr(obj, name)
+        for name in names
+    }
 
 
-def evaluate_deterministic_alerts(metrics: dict[str, object]) -> list[str]:
-    """Evaluate hard Visual-QA invariants and return human-readable alert messages."""
-    alerts: list[str] = []
-
-    lod0_before = _to_int(metrics.get("lod0_tris_before"), 0)
-    lod0_after = _to_int(metrics.get("lod0_tris_after"), lod0_before)
-    if lod0_after != lod0_before:
-        alerts.append(f"LOD0 triangle count mutated during generation: before={lod0_before}, after={lod0_after}.")
-
-    tiers = _extract_tiers(metrics)
-    for tier in tiers:
-        tier_idx = _to_int(tier.get("tier_index"), 0)
-        if tier_idx < 1:
-            continue
-        actual_tris = _to_int(tier.get("actual_tris"), 0)
-        is_impostor = bool(tier.get("is_impostor", False))
-        tier_name = str(tier.get("name") or f"LOD{tier_idx}")
-        if actual_tris <= 0:
-            alerts.append(f"{tier_name} generated with non-positive triangle count ({actual_tris}).")
-        elif not is_impostor and lod0_after > 0 and actual_tris >= lod0_after:
-            alerts.append(f"{tier_name} failed to reduce triangles relative to LOD0 ({actual_tris} >= {lod0_after}).")
-
-    micro_mat_count = _to_int(metrics.get("input_micro_material_count"), 0)
-    mat_reduction_enabled = bool(metrics.get("material_reduction_enabled", False))
-    non_impostor_tiers = [t for t in tiers if not bool(t.get("is_impostor", False))]
-    if micro_mat_count >= 3 and mat_reduction_enabled and len(non_impostor_tiers) >= 2:
-        lod0_tier = next((t for t in non_impostor_tiers if _to_int(t.get("tier_index"), 0) == 0), non_impostor_tiers[0])
-        deepest_tier = max(non_impostor_tiers, key=lambda t: _to_int(t.get("tier_index"), 0))
-        lod0_mats = _to_int(lod0_tier.get("mat_slots_count"), 0)
-        deepest_mats = _to_int(deepest_tier.get("mat_slots_count"), 0)
-        if lod0_mats > 0 and deepest_mats >= lod0_mats:
-            deepest_name = str(deepest_tier.get("name") or f"LOD{_to_int(deepest_tier.get('tier_index'), 0)}")
-            alerts.append(
-                f"{deepest_name} failed to reduce material slots ({deepest_mats} >= LOD0 {lod0_mats}) "
-                f"despite {micro_mat_count} micro-materials."
-            )
-
-    bbox_drift_pct = metrics.get("lod1_bbox_drift_pct")
-    if bbox_drift_pct is not None:
-        drift_val = _to_float(bbox_drift_pct, 0.0)
-    else:
-        lod0_bbox = _to_bbox_triple(metrics.get("lod0_bbox_dims"))
-        lod1_bbox = _to_bbox_triple(metrics.get("lod1_bbox_dims"))
-        drift_val = compute_bbox_drift_pct(lod0_bbox, lod1_bbox)
-    if drift_val > 5.0:
-        alerts.append(f"LOD1 bounding-box extent drift exceeds 5.0% threshold ({drift_val:.2f}%).")
-
-    non_finite_count = _to_int(metrics.get("non_finite_count"), 0)
-    if non_finite_count > 0 or bool(metrics.get("has_non_finite_geometry", False)):
-        alerts.append(f"Non-finite vertex or normal values detected (count={non_finite_count}).")
-
-    if bool(metrics.get("use_occlusion_culling", False)):
-        fell_back = bool(metrics.get("gpu_occlusion_fallback_to_cpu", False))
-        gpu_succeeded = bool(metrics.get("gpu_occlusion_succeeded", False))
-        if fell_back or not gpu_succeeded:
-            alerts.append(
-                "GPU occlusion culling was requested but fell back to CPU (or GPU rasterization did not execute)."
-            )
-
-    return alerts
-
-
-def render_review_brief_md(
-    metrics: dict[str, object],
-    screenshots: list[str],
-    alerts: list[str],
-) -> str:
-    """Render structured Markdown Visual-QA review brief with strict defect-only Vision rubric."""
-    asset_name = str(metrics.get("asset_name", "Unknown"))
-    preset = str(metrics.get("preset", "default"))
-    unit_scale = _to_float(metrics.get("unit_scale"), 1.0)
-    lod0_before = _to_int(metrics.get("lod0_tris_before"), 0)
-    lod0_after = _to_int(metrics.get("lod0_tris_after"), 0)
-    drift_pct = _to_float(metrics.get("lod1_bbox_drift_pct"), 0.0)
-    non_finite = _to_int(metrics.get("non_finite_count"), 0)
-    gpu_calls = _to_int(metrics.get("gpu_occlusion_calls"), 0)
-    gpu_ok = bool(metrics.get("gpu_occlusion_succeeded", False))
-    gpu_fallback = bool(metrics.get("gpu_occlusion_fallback_to_cpu", False))
-    use_occ = bool(metrics.get("use_occlusion_culling", False))
-
-    lines: list[str] = [
-        f"# OmniMesh Visual QA Review Brief — `{asset_name}`",
-        "",
-        "## Run Summary",
-        f"- **Asset**: `{asset_name}`",
-        f"- **LOD Preset**: `{preset}`",
-        f"- **Scene Unit Scale**: `{unit_scale}`",
-        f"- **LOD0 Tris (Before -> After)**: `{lod0_before}` -> `{lod0_after}`",
-        f"- **LOD1 BBox Drift (%)**: `{drift_pct:.3f}%`",
-        f"- **Non-Finite Vertex/Normal Count**: `{non_finite}`",
-        f"- **Occlusion Requested**: `{use_occ}` | **GPU Calls**: `{gpu_calls}` | "
-        f"**GPU Succeeded**: `{gpu_ok}` | **CPU Fallback**: `{gpu_fallback}`",
-        "",
-        "## LOD Tiers",
-        "| Tier | Actual Tris | Mat Slots | Distance (m) | BBox (m) |",
-        "| :--- | ---: | ---: | ---: | :--- |",
-    ]
-
-    tiers = _extract_tiers(metrics)
-    if tiers:
-        for tier in tiers:
-            name = str(tier.get("name") or f"LOD{_to_int(tier.get('tier_index'), 0)}")
-            tris = _to_int(tier.get("actual_tris"), 0)
-            mats = _to_int(tier.get("mat_slots_count"), 0)
-            dist = _to_float(tier.get("distance_m"), 0.0)
-            bbox = _to_bbox_triple(tier.get("bbox_dims"))
-            bbox_str = f"({bbox[0]:.3f}, {bbox[1]:.3f}, {bbox[2]:.3f})" if bbox is not None else "n/a"
-            lines.append(f"| `{name}` | {tris} | {mats} | {dist:.2f} | {bbox_str} |")
-    else:
-        lines.append("| *(no tiers recorded)* | 0 | 0 | 0.00 | n/a |")
-
-    lines.extend(["", "## Deterministic Alerts"])
-    if alerts:
-        for alert in alerts:
-            lines.append(f"- **ALERT**: {alert}")
-    else:
-        lines.append("- None")
-
-    lines.extend(["", "## Captured Screenshots"])
-    if screenshots:
-        for shot in screenshots:
-            lines.append(f"- `{shot}`")
-    else:
-        lines.append("- None")
-
-    lines.extend(
-        [
-            "",
-            "## Vision-QA Defect Rubric (Strict Defect-Only)",
-            "Report **only** objective, reproducible visual or numeric defects (skip subjective praise):",
-            "1. **N-Panel UI Layout**: Clipped, truncated, or overlapping labels, icons, or buttons across "
-            "`01_ui_lods_simple.png`, `02_ui_lods_advanced.png`, `03_ui_modify.png`, and `04_ui_export.png`.",
-            "2. **Silhouette & Thin Parts**: Missing primary silhouette forms or vanished thin structural "
-            "details (e.g., antenna/brackets) across `LOD1+` viewport captures.",
-            "3. **Shading & Normals**: Inverted faces, black/NaN shading patches, harsh normal seams, or broken "
-            "material consolidation across per-tier and Side-by-Side captures.",
-            "4. **Metric Parity**: Any discrepancy between displayed LOD card metrics (triangle count, material "
-            "slot count, distance) in UI screenshots and `qa_metrics.json`.",
-            "",
-        ]
-    )
-    return "\n".join(lines)
+def _restore_attrs(obj: object, saved: dict[str, object]) -> None:
+    for name, val in saved.items():
+        setattr(obj, name, val)
 
 
 def _parse_worker_args() -> argparse.Namespace:
@@ -251,6 +107,9 @@ def _parse_worker_args() -> argparse.Namespace:
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--blend-file", type=Path, default=None)
     parser.add_argument("--preset", type=str, default="")
+    parser.add_argument("--baselines-dir", type=Path, default=None)
+    parser.add_argument("--update-baselines", action="store_true")
+    parser.add_argument("--no-baseline-check", action="store_true")
     return parser.parse_args(argv)
 
 
@@ -260,17 +119,9 @@ def _run_gui_worker() -> None:
     import bpy
     import mathutils
 
-    def _disable_splash_screen() -> None:
-        prefs = bpy.context.preferences
-        if prefs is not None:
-            prefs.view.show_splash = False
-
-    _disable_splash_screen()
-
     args = _parse_worker_args()
     output_dir = args.output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
-
     repo_root = os.environ.get("OMNIMESH_QA_REPO_ROOT") or str(Path(__file__).resolve().parent.parent)
     if repo_root not in sys.path:
         sys.path.insert(0, repo_root)
@@ -279,65 +130,149 @@ def _run_gui_worker() -> None:
     from core import occlusion as occlusion_mod
     from core.gpu_occlusion import render_visible_face_counts
     from core.material_presets import create_or_update_material_preset
+    from scripts.visual_qa_metrics import (
+        build_contact_sheet_rgba,
+        compute_bbox_drift_pct,
+        compute_silhouette_iou,
+        crop_rgba_region,
+        evaluate_deterministic_alerts,
+        extract_silhouette_mask,
+        render_qa_summary_md,
+        run_baseline_step,
+        to_int,
+    )
+    from tests.in_blender.mesh_health import inspect_collection_mesh_health, snapshot_lod0_state
 
-    try:
+    def _disable_splash() -> None:
+        if bpy.context.preferences is not None:
+            bpy.context.preferences.view.show_splash = False
+
+    _disable_splash()
+    with contextlib.suppress(RuntimeError, AttributeError, ValueError):
         omnimesh.unregister()
-    except (RuntimeError, AttributeError, ValueError) as exc:
-        logger.debug("Pre-register cleanup skipped: %s", exc)
     omnimesh.register()
 
     def _fail_and_quit(exc: BaseException) -> None:
         tb = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
-        err_path = output_dir / "qa_error.txt"
-        err_path.write_text(tb, encoding="utf-8")
+        (output_dir / "qa_error.txt").write_text(tb, encoding="utf-8")
         print(f"[ERROR] Visual QA worker failed:\n{tb}", file=sys.stderr)
         bpy.ops.wm.quit_blender()
 
-    def _find_view3d_area_and_space() -> tuple[bpy.types.Area | None, bpy.types.SpaceView3D | None]:
-        wm = bpy.context.window_manager
-        if wm is None:
-            return None, None
-        for win in wm.windows:
-            if win.screen is None:
-                continue
-            for area in win.screen.areas:
-                if area.type == "VIEW_3D" and area.spaces:
-                    space = area.spaces.active
-                    if isinstance(space, bpy.types.SpaceView3D):
-                        return area, space
-        return None, None
+    def _free_image(img: bpy.types.Image) -> None:
+        with contextlib.suppress(AttributeError, RuntimeError):
+            img.buffers_free()
+        bpy.data.images.remove(img, do_unlink=True)
 
-    def _tag_all_redraw() -> None:
+    def _load_png_rgba(path: Path) -> np.ndarray:
+        img = bpy.data.images.load(str(path), check_existing=False)
+        try:
+            if img.colorspace_settings is not None:
+                cast("_ColorspaceNameProto", img.colorspace_settings).name = "Non-Color"
+            size = cast("Sequence[int]", img.size)
+            width, height = int(size[0]), int(size[1])
+            buf = np.empty(width * height * 4, dtype=np.float32)
+            img.pixels.foreach_get(buf)
+            return buf.reshape((height, width, 4))
+        finally:
+            _free_image(img)
+
+    def _save_png_rgba(path: Path, rgba: np.ndarray) -> None:
+        arr = np.ascontiguousarray(rgba, dtype=np.float32)
+        height, width = int(arr.shape[0]), int(arr.shape[1])
+        img = bpy.data.images.new(name=f"_qa_{path.stem}", width=width, height=height, alpha=True)
+        try:
+            if img.colorspace_settings is not None:
+                cast("_ColorspaceNameProto", img.colorspace_settings).name = "Non-Color"
+            img.pixels.foreach_set(cast("Sequence[float]", arr.ravel()))
+            img.filepath_raw = str(path)
+            img.file_format = "PNG"
+            img.save()
+        finally:
+            _free_image(img)
+
+    def _find_view3d_context() -> tuple[
+        bpy.types.Window | None,
+        bpy.types.Area | None,
+        bpy.types.SpaceView3D | None,
+        bpy.types.Region | None,
+        bpy.types.Region | None,
+    ]:
         wm = bpy.context.window_manager
         if wm is None:
-            return
+            return None, None, None, None, None
         for win in wm.windows:
             if win.screen is None:
                 continue
             for area in win.screen.areas:
-                area.tag_redraw()
+                if area.type != "VIEW_3D" or not isinstance(area.spaces.active, bpy.types.SpaceView3D):
+                    continue
+                win_reg = next((r for r in area.regions if r.type == "WINDOW"), None)
+                ui_reg = next((r for r in area.regions if r.type == "UI"), None)
+                return win, area, area.spaces.active, win_reg, ui_reg
+        return None, None, None, None, None
 
     def _configure_viewport(*, target: tuple[float, float, float] = (0.0, 0.0, 0.25), dist: float = 5.5) -> None:
-        area, space = _find_view3d_area_and_space()
+        _win, area, space, _win_reg, ui_reg = _find_view3d_context()
         if area is None or space is None:
             return
         space.show_region_ui = True
         space.shading.type = "SOLID"
         space.shading.color_type = "MATERIAL"
-        r3d = space.region_3d
-        if r3d is not None:
-            r3d.view_perspective = "PERSP"
-            r3d.view_location = mathutils.Vector(target)
-            r3d.view_distance = dist
-            r3d.view_rotation = mathutils.Euler((math.radians(65.0), 0.0, math.radians(38.0)), "XYZ").to_quaternion()
-        for region in area.regions:
-            if region.type == "UI":
-                try:
-                    # Select OmniMesh tab via active_panel_category when exposed
-                    cast("_PanelCategoryRegionProto", region).active_panel_category = "OmniMesh"
-                except (AttributeError, TypeError, ValueError) as exc:
-                    logger.debug("Could not switch N-Panel category to OmniMesh: %s", exc)
-        _tag_all_redraw()
+        if space.region_3d is not None:
+            space.region_3d.view_perspective = "PERSP"
+            space.region_3d.view_location = mathutils.Vector(target)
+            space.region_3d.view_distance = dist
+            space.region_3d.view_rotation = mathutils.Euler(
+                (math.radians(65.0), 0.0, math.radians(38.0)), "XYZ"
+            ).to_quaternion()
+        if ui_reg is not None:
+            with contextlib.suppress(AttributeError, TypeError, ValueError):
+                cast("_PanelCategoryRegionProto", ui_reg).active_panel_category = "OmniMesh"
+        area.tag_redraw()
+
+    def _compute_world_bounds(
+        coll: bpy.types.Collection | None,
+    ) -> tuple[mathutils.Vector, float, tuple[float, float, float] | None]:
+        if coll is None:
+            return mathutils.Vector((0.0, 0.0, 0.0)), 1.0, None
+        mins = [float("inf"), float("inf"), float("inf")]
+        maxs = [float("-inf"), float("-inf"), float("-inf")]
+        found = False
+        for obj in coll.objects:
+            if obj.type != "MESH":
+                continue
+            found = True
+            for corner in obj.bound_box:
+                wp = obj.matrix_world @ mathutils.Vector(corner)
+                for idx in range(3):
+                    mins[idx] = min(mins[idx], float(wp[idx]))
+                    maxs[idx] = max(maxs[idx], float(wp[idx]))
+        if not found:
+            return mathutils.Vector((0.0, 0.0, 0.0)), 1.0, None
+        center = mathutils.Vector(tuple((mins[i] + maxs[i]) * 0.5 for i in range(3)))
+        dims = (round(maxs[0] - mins[0], 4), round(maxs[1] - mins[1], 4), round(maxs[2] - mins[2], 4))
+        diag = math.sqrt(sum(d * d for d in dims))
+        return center, max(diag * 0.5, 0.05), dims
+
+    def _aim_qa_camera(
+        cam_obj: bpy.types.Object,
+        center: mathutils.Vector,
+        radius: float,
+        azimuth_deg: float,
+        elevation_deg: float,
+    ) -> None:
+        cam_data = cam_obj.data
+        assert isinstance(cam_data, bpy.types.Camera)
+        fov_half = math.atan(float(cam_data.sensor_width) / (2.0 * float(cam_data.lens)))
+        dist = radius / max(math.sin(fov_half), 1e-4) * 1.25
+        az = math.radians(azimuth_deg)
+        el = math.radians(elevation_deg)
+        offset = mathutils.Vector((math.cos(el) * math.sin(az), -math.cos(el) * math.cos(az), math.sin(el)))
+        cam_obj.location = center + offset * dist
+        direction = center - cam_obj.location
+        cam_obj.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
+        cam_data.clip_start = max(dist * 0.005, 0.01)
+        cam_data.clip_end = max(dist * 20.0, 100.0)
 
     def _build_fixture() -> tuple[str, list[bpy.types.Object], int]:
         asset_name = "QA_HardSurface"
@@ -347,34 +282,23 @@ def _run_gui_worker() -> None:
             bpy.data.objects.remove(obj, do_unlink=True)
         coll = bpy.data.collections.new(f"{asset_name}_LOD0")
         scene.collection.children.link(coll)
-
         dom_mat = create_or_update_material_preset(
             "QA_Dominant_Hull", "PBR_STANDARD", base_color=(0.35, 0.42, 0.50, 1.0)
         )
-        accent_colors = (
-            (0.90, 0.20, 0.15, 1.0),
-            (0.95, 0.75, 0.10, 1.0),
-            (0.15, 0.80, 0.35, 1.0),
-        )
         accent_mats = [
             create_or_update_material_preset(f"QA_Accent_{i + 1}", "PBR_STANDARD", base_color=col)
-            for i, col in enumerate(accent_colors)
+            for i, col in enumerate(((0.90, 0.20, 0.15, 1.0), (0.95, 0.75, 0.10, 1.0), (0.15, 0.80, 0.35, 1.0)))
         ]
-
         mesh = bpy.data.meshes.new(f"{asset_name}_Mesh")
         bm = bmesh.new()
         try:
-            # Outer 2.0m subdivided hull
             bmesh.ops.create_cube(bm, size=2.0)
             bmesh.ops.subdivide_edges(bm, edges=list(bm.edges), cuts=4, use_grid_fill=True)
             for face in bm.faces:
                 face.material_index = 0
-            # Completely occluded interior box island (exercises GPU occlusion culling)
             inner = bmesh.ops.create_cube(bm, size=0.6)
-            inner_faces = {f for v in inner["verts"] for f in v.link_faces}
-            for face in inner_faces:
+            for face in {f for v in inner["verts"] for f in v.link_faces}:
                 face.material_index = 0
-            # Thin top antenna detail
             ant = bmesh.ops.create_cone(
                 bm,
                 cap_ends=True,
@@ -385,29 +309,32 @@ def _run_gui_worker() -> None:
                 depth=1.1,
                 matrix=mathutils.Matrix.Translation((0.0, 0.0, 1.55)),
             )
-            ant_faces = {f for v in ant["verts"] for f in v.link_faces}
-            for face in ant_faces:
+            for face in {f for v in ant["verts"] for f in v.link_faces}:
                 face.material_index = 0
-            # 3 tiny 2cm x 2cm exterior accent quads on +Y hull face
             for idx in range(3):
                 ox = -0.10 + float(idx) * 0.08
-                v0 = bm.verts.new((ox, 1.005, 0.0))
-                v1 = bm.verts.new((ox + 0.02, 1.005, 0.0))
-                v2 = bm.verts.new((ox + 0.02, 1.005, 0.02))
-                v3 = bm.verts.new((ox, 1.005, 0.02))
-                af = bm.faces.new((v0, v1, v2, v3))
-                af.material_index = idx + 1
+                verts = [
+                    bm.verts.new((ox, 1.005, 0.0)),
+                    bm.verts.new((ox + 0.02, 1.005, 0.0)),
+                    bm.verts.new((ox + 0.02, 1.005, 0.02)),
+                    bm.verts.new((ox, 1.005, 0.02)),
+                ]
+                bm.faces.new(verts).material_index = idx + 1
             bm.to_mesh(mesh)
         finally:
             bm.free()
+        uv_layer = mesh.uv_layers.new(name="UVMap")
+        assert uv_layer is not None
+        for poly in mesh.polygons:
+            for li in poly.loop_indices:
+                co = mesh.vertices[mesh.loops[li].vertex_index].co
+                uv_layer.data[li].uv = (float(co.x), float(co.y))
         mesh.update()
-
         assert dom_mat is not None
         mesh.materials.append(dom_mat)
         for mat in accent_mats:
             assert mat is not None
             mesh.materials.append(mat)
-
         obj = bpy.data.objects.new(f"{asset_name}_Body", mesh)
         coll.objects.link(obj)
         if bpy.context.view_layer is not None:
@@ -428,67 +355,173 @@ def _run_gui_worker() -> None:
                 total += len(obj.data.loop_triangles)
         return total
 
-    def _measure_collection_bbox(coll: bpy.types.Collection | None) -> tuple[float, float, float] | None:
-        if coll is None:
-            return None
-        mins = [float("inf"), float("inf"), float("inf")]
-        maxs = [float("-inf"), float("-inf"), float("-inf")]
-        found = False
-        for obj in coll.objects:
-            if obj.type != "MESH":
-                continue
-            found = True
-            for corner in obj.bound_box:
-                wp = obj.matrix_world @ mathutils.Vector(corner)
-                for i in range(3):
-                    mins[i] = min(mins[i], float(wp[i]))
-                    maxs[i] = max(maxs[i], float(wp[i]))
-        if not found:
-            return None
-        return (round(maxs[0] - mins[0], 4), round(maxs[1] - mins[1], 4), round(maxs[2] - mins[2], 4))
-
-    def _count_non_finite(coll: bpy.types.Collection | None) -> int:
-        if coll is None:
-            return 0
-        bad = 0
-        for obj in coll.objects:
-            if obj.type != "MESH" or not isinstance(obj.data, bpy.types.Mesh):
-                continue
-            for vert in obj.data.vertices:
-                if not all(math.isfinite(float(c)) for c in vert.co) or not all(
-                    math.isfinite(float(c)) for c in vert.normal
-                ):
-                    bad += 1
-        return bad
-
-    def _save_screenshot(filename: str) -> str:
-        target = output_dir / filename
-        bpy.ops.screen.screenshot(filepath=str(target))
+    def _save_cropped_ui_screenshot(filename: str) -> str:
+        tmp_path = output_dir / f"_full_{filename}"
+        final_path = output_dir / filename
+        bpy.ops.screen.screenshot(filepath=str(tmp_path))
+        _win, _area, _space, _win_reg, ui_reg = _find_view3d_context()
+        if ui_reg is not None and ui_reg.width > 0 and ui_reg.height > 0:
+            full_rgba = _load_png_rgba(tmp_path)
+            cropped = crop_rgba_region(full_rgba, ui_reg.x, ui_reg.y, ui_reg.width, ui_reg.height)
+            _save_png_rgba(final_path, cropped)
+            tmp_path.unlink(missing_ok=True)
+        else:
+            tmp_path.replace(final_path)
         return filename
+
+    def _solo_tier(tier_idx: int) -> None:
+        ops_local = cast("_BpyOpsWithOmniMeshProto", bpy.ops).omnimesh
+        props = getattr(bpy.context.scene, "lod_tool", None)
+        if props is not None and 0 <= tier_idx < len(props.lods) and not bool(props.lods[tier_idx].is_soloed):
+            ops_local.solo_lod_tier(tier_index=tier_idx)
+
+    def _clear_solo() -> None:
+        ops_local = cast("_BpyOpsWithOmniMeshProto", bpy.ops).omnimesh
+        props = getattr(bpy.context.scene, "lod_tool", None)
+        if props is None:
+            return
+        for idx, tier in enumerate(props.lods):
+            if tier.is_soloed:
+                ops_local.solo_lod_tier(tier_index=idx)
+
+    def _render_opengl_to_rgba(
+        win: bpy.types.Window,
+        area: bpy.types.Area,
+        win_reg: bpy.types.Region,
+        path: Path,
+    ) -> np.ndarray:
+        scene = bpy.context.scene
+        assert scene is not None
+        scene.render.filepath = str(path)
+        with bpy.context.temp_override(window=win, area=area, region=win_reg):
+            bpy.ops.render.opengl(write_still=True)
+        rgba = _load_png_rgba(path)
+        path.unlink(missing_ok=True)
+        return rgba
+
+    def _resolve_lod0_coll(asset_name: str, scene: bpy.types.Scene) -> bpy.types.Collection:
+        return (
+            bpy.data.collections.get(f"{asset_name}_LOD0") or bpy.data.collections.get(asset_name) or scene.collection
+        )
+
+    def _capture_contact_sheet_and_silhouettes() -> tuple[dict[int, dict[str, float]], list[str]]:
+        scene = bpy.context.scene
+        assert scene is not None
+        props = getattr(scene, "lod_tool", None)
+        assert props is not None
+        asset_name = str(state["asset_name"])
+        lod0_coll = _resolve_lod0_coll(asset_name, scene)
+        center, radius, _dims = _compute_world_bounds(lod0_coll)
+        win, area, space, win_reg, _ui_reg = _find_view3d_context()
+        if win is None or area is None or space is None or win_reg is None or space.region_3d is None:
+            raise RuntimeError("VIEW_3D window context unavailable for OpenGL capture.")
+
+        saved_render = _save_attrs(
+            scene.render, ("resolution_x", "resolution_y", "resolution_percentage", "filepath", "film_transparent")
+        )
+        saved_fmt = scene.render.image_settings.file_format
+        saved_cam = scene.camera
+        saved_view = _save_attrs(scene.view_settings, ("view_transform", "look"))
+        saved_shade = _save_attrs(space.shading, tuple(_SIL_SHADE.keys()))
+        saved_persp = space.region_3d.view_perspective
+        saved_overlay = _save_attrs(space.overlay, _OVERLAY_KEYS)
+
+        cam_data = bpy.data.cameras.new("_QA_Camera_Data")
+        cam_data.lens, cam_data.sensor_width = 50.0, 36.0
+        cam_obj = bpy.data.objects.new("_QA_Camera", cam_data)
+        scene.collection.objects.link(cam_obj)
+        row_34: list[np.ndarray] = []
+        row_side: list[np.ndarray] = []
+        lod0_masks: dict[str, np.ndarray] = {}
+        iou_by_tier: dict[int, dict[str, float]] = {}
+        try:
+            scene.render.resolution_x = scene.render.resolution_y = _RENDER_SIZE
+            scene.render.resolution_percentage = 100
+            scene.render.image_settings.file_format = "PNG"
+            scene.render.film_transparent = False
+            scene.camera = cam_obj
+            space.region_3d.view_perspective = "CAMERA"
+
+            for idx, tier in enumerate(props.lods):
+                _solo_tier(idx)
+                is_impostor = bool(tier.is_impostor)
+                if idx < _MAX_CONTACT_SHEET_TIERS:
+                    _restore_attrs(space.shading, _WIRE_SHADE)
+                    _restore_attrs(space.overlay, {k: k in {"show_overlays", "show_wireframes"} for k in _OVERLAY_KEYS})
+                    _restore_attrs(scene.view_settings, saved_view)
+                    for v_name, az, el in _CAM_VIEWS:
+                        _aim_qa_camera(cam_obj, center, radius, az, el)
+                        tile = _render_opengl_to_rgba(win, area, win_reg, output_dir / f"_tmp_{idx}_{v_name}.png")
+                        (row_34 if v_name == "view_34" else row_side).append(tile)
+
+                if idx == 0 or not is_impostor:
+                    _restore_attrs(space.shading, _SIL_SHADE)
+                    space.overlay.show_overlays = False
+                    _restore_attrs(scene.view_settings, {"view_transform": "Standard", "look": "None"})
+                    tier_ious: dict[str, float] = {}
+                    for v_name, az, el in _CAM_VIEWS:
+                        _aim_qa_camera(cam_obj, center, radius, az, el)
+                        sil_rgba = _render_opengl_to_rgba(win, area, win_reg, output_dir / f"_sil_{idx}_{v_name}.png")
+                        mask = extract_silhouette_mask(sil_rgba)
+                        if idx == 0:
+                            lod0_masks[v_name] = mask
+                            tier_ious[v_name] = 1.0
+                        elif v_name in lod0_masks:
+                            tier_ious[v_name], _missing = compute_silhouette_iou(lod0_masks[v_name], mask)
+                    iou_by_tier[idx] = tier_ious
+        finally:
+            _restore_attrs(scene.render, saved_render)
+            scene.render.image_settings.file_format = saved_fmt
+            scene.camera = saved_cam
+            _restore_attrs(scene.view_settings, saved_view)
+            _restore_attrs(space.shading, saved_shade)
+            space.region_3d.view_perspective = saved_persp
+            _restore_attrs(space.overlay, saved_overlay)
+            bpy.data.objects.remove(cam_obj, do_unlink=True)
+            bpy.data.cameras.remove(cam_data, do_unlink=True)
+
+        written: list[str] = []
+        if row_34 and row_side:
+            _save_png_rgba(output_dir / "lod_contact_sheet.png", build_contact_sheet_rgba([row_34, row_side], pad_px=8))
+            written.append("lod_contact_sheet.png")
+        return iou_by_tier, written
+
+    def _run_baseline_step(metrics: dict[str, object]) -> dict[str, object]:
+        return run_baseline_step(
+            output_dir=output_dir,
+            baselines_dir=args.baselines_dir,
+            baseline_files=_BASELINE_FILES,
+            metrics=metrics,
+            update_baselines=bool(args.update_baselines),
+            no_baseline_check=bool(args.no_baseline_check),
+            load_rgba=_load_png_rgba,
+            save_rgba=_save_png_rgba,
+        )
 
     state: dict[str, object] = {
         "asset_name": "",
         "lod0_tris_before": 0,
+        "lod0_snapshot_before": {},
+        "lod0_has_uvs": False,
         "micro_mat_count": 0,
         "screenshots": [],
+        "iou_by_tier": {},
         "gpu_calls": 0,
         "gpu_succeeded": False,
         "gpu_fallback": False,
         "use_occlusion": True,
         "preset_name": args.preset or "default",
-        "tier_count": 0,
     }
     actions: list[Callable[[], None]] = []
 
     def _step_setup_and_generate() -> None:
         if args.blend_file is not None:
             bpy.ops.wm.open_mainfile(filepath=str(args.blend_file.resolve()))
-            _disable_splash_screen()
+            _disable_splash()
             scene = bpy.context.scene
             assert scene is not None
             mesh_objs = [o for o in scene.objects if o.type == "MESH"]
-            asset_name = args.blend_file.stem
-            micro_count = 0
+            asset_name, micro_count = args.blend_file.stem, 0
             if mesh_objs and bpy.context.view_layer is not None:
                 bpy.context.view_layer.objects.active = mesh_objs[0]
         else:
@@ -499,34 +532,26 @@ def _run_gui_worker() -> None:
         props = getattr(scene, "lod_tool", None)
         if props is None:
             raise RuntimeError("scene.lod_tool property group not registered.")
-
         if args.preset:
-            try:
+            with contextlib.suppress(TypeError, ValueError):
                 props.lod_preset = args.preset
-            except (TypeError, ValueError) as exc:
-                logger.warning("Preset '%s' could not be applied: %s", args.preset, exc)
-
         props.export_base_name = asset_name
         props.enable_occlusion_culling = True
         props.preserve_slot_indexing = False
+
+        if bpy.context.view_layer is not None:
+            bpy.context.view_layer.update()
+        lod0_coll = _resolve_lod0_coll(asset_name, scene)
         state["asset_name"] = asset_name
         state["micro_mat_count"] = micro_count
         state["use_occlusion"] = bool(props.enable_occlusion_culling)
         state["preset_name"] = str(getattr(props, "lod_preset", "") or args.preset or "default")
-
-        lod0_coll = bpy.data.collections.get(f"{asset_name}_LOD0")
-        state["lod0_tris_before"] = (
-            _count_collection_tris(lod0_coll)
-            if lod0_coll
-            else sum(
-                _count_collection_tris(c) for c in bpy.data.collections if mesh_objs and mesh_objs[0] in set(c.objects)
-            )
-        )
+        state["lod0_tris_before"] = _count_collection_tris(lod0_coll)
+        state["lod0_snapshot_before"] = snapshot_lod0_state(lod0_coll)
+        state["lod0_has_uvs"] = any(isinstance(o.data, bpy.types.Mesh) and len(o.data.uv_layers) > 0 for o in mesh_objs)
 
         orig_render = occlusion_mod.render_visible_face_counts
-        gpu_calls = 0
-        gpu_ok = False
-        gpu_fb = False
+        gpu_calls, gpu_ok, gpu_fb = 0, False, False
 
         def _wrapped_render(
             bm: bmesh.types.BMesh,
@@ -541,13 +566,7 @@ def _run_gui_worker() -> None:
             nonlocal gpu_calls, gpu_ok, gpu_fb
             gpu_calls += 1
             res = render_visible_face_counts(
-                bm,
-                center,
-                radius,
-                trans_slots,
-                num_views=num_views,
-                delta_world=delta_world,
-                resolution=resolution,
+                bm, center, radius, trans_slots, num_views=num_views, delta_world=delta_world, resolution=resolution
             )
             if res is None:
                 gpu_fb = True
@@ -566,12 +585,9 @@ def _run_gui_worker() -> None:
         state["gpu_calls"] = gpu_calls
         state["gpu_succeeded"] = gpu_ok
         state["gpu_fallback"] = gpu_fb
-        state["tier_count"] = len(props.lods)
         _configure_viewport()
 
-        # Enqueue remaining UI, state save, per-tier solo, side-by-side, and final report steps
-        shots_list = state["screenshots"]
-        assert isinstance(shots_list, list)
+        shots_list = cast("list[str]", state["screenshots"])
 
         def _set_ui(tab: str, mode: str | None = None) -> None:
             p = getattr(bpy.context.scene, "lod_tool", None)
@@ -581,56 +597,34 @@ def _run_gui_worker() -> None:
                     p.lod_ui_mode = mode
             _configure_viewport()
 
-        for filename, tab, mode in (
-            ("01_ui_lods_simple.png", "LODS", "SIMPLE"),
-            ("02_ui_lods_advanced.png", "LODS", "ADVANCED"),
-            ("03_ui_modify.png", "MODIFY", None),
-            ("04_ui_export.png", "EXPORT", None),
-        ):
+        for filename, tab, mode in _UI_CAPTURES:
             actions.append(lambda t=tab, m=mode: _set_ui(t, m))
-            actions.append(lambda f=filename: shots_list.append(_save_screenshot(f)))
+            actions.append(lambda f=filename: shots_list.append(_save_cropped_ui_screenshot(f)))
 
-        def _save_state() -> None:
-            _set_ui("LODS", "SIMPLE")
-            bpy.ops.wm.save_as_mainfile(filepath=str(output_dir / "state.blend"))
+        def _capture_viewport_pack() -> None:
+            ious, sheet_files = _capture_contact_sheet_and_silhouettes()
+            state["iou_by_tier"] = ious
+            shots_list.extend(sheet_files)
 
-        actions.append(_save_state)
-
-        tier_count = int(state["tier_count"]) if isinstance(state["tier_count"], int) else 0
-        for idx in range(tier_count):
-            shot_name = f"{5 + idx:02d}_viewport_lod{idx}.png"
-
-            def _solo(k: int = idx) -> None:
-                p = getattr(bpy.context.scene, "lod_tool", None)
-                already_soloed = bool(p is not None and 0 <= k < len(p.lods) and p.lods[k].is_soloed is True)
-                if not already_soloed:
-                    cast("_BpyOpsWithOmniMeshProto", bpy.ops).omnimesh.solo_lod_tier(tier_index=k)
-                _configure_viewport()
-
-            actions.append(_solo)
-            actions.append(lambda f=shot_name: shots_list.append(_save_screenshot(f)))
-
-        def _enter_side_by_side() -> None:
+        def _enter_sbs() -> None:
+            _clear_solo()
             ops_local = cast("_BpyOpsWithOmniMeshProto", bpy.ops).omnimesh
-            p = getattr(bpy.context.scene, "lod_tool", None)
-            if p is not None:
-                for idx, tier in enumerate(p.lods):
-                    if tier.is_soloed:
-                        ops_local.solo_lod_tier(tier_index=idx)
             if hasattr(ops_local, "toggle_side_by_side"):
                 ops_local.toggle_side_by_side()
             _configure_viewport(target=(0.0, 0.0, 0.25), dist=8.5)
 
-        def _exit_side_by_side() -> None:
+        def _save_sbs() -> None:
+            bpy.ops.screen.screenshot(filepath=str(output_dir / "viewport_side_by_side.png"))
+            shots_list.append("viewport_side_by_side.png")
+
+        def _exit_sbs_and_save_state() -> None:
             ops_local = cast("_BpyOpsWithOmniMeshProto", bpy.ops).omnimesh
             if hasattr(ops_local, "toggle_side_by_side"):
                 ops_local.toggle_side_by_side()
-            _configure_viewport()
+            _set_ui("LODS", "SIMPLE")
+            bpy.ops.wm.save_as_mainfile(filepath=str(output_dir / "state.blend"))
 
-        actions.append(_enter_side_by_side)
-        actions.append(lambda: shots_list.append(_save_screenshot("09_viewport_side_by_side.png")))
-        actions.append(_exit_side_by_side)
-        actions.append(_finalize_and_quit)
+        actions.extend([_capture_viewport_pack, _enter_sbs, _save_sbs, _exit_sbs_and_save_state, _finalize_and_quit])
 
     def _finalize_and_quit() -> None:
         scene = bpy.context.scene
@@ -638,18 +632,33 @@ def _run_gui_worker() -> None:
         props = getattr(scene, "lod_tool", None)
         assert props is not None
         asset_name = str(state["asset_name"])
-        lod0_coll = bpy.data.collections.get(f"{asset_name}_LOD0")
+        lod0_coll = _resolve_lod0_coll(asset_name, scene)
         lod1_coll = bpy.data.collections.get(f"{asset_name}_LOD1")
-        lod0_bbox = _measure_collection_bbox(lod0_coll)
-        lod1_bbox = _measure_collection_bbox(lod1_coll)
+        _c0, _r0, lod0_bbox = _compute_world_bounds(lod0_coll)
+        _c1, _r1, lod1_bbox = _compute_world_bounds(lod1_coll)
         drift_pct = compute_bbox_drift_pct(lod0_bbox, lod1_bbox)
+        snap_before = cast("dict[str, tuple[int, int, int, tuple[float, ...]]]", state["lod0_snapshot_before"])
+        lod0_immut_ok = snapshot_lod0_state(lod0_coll) == snap_before
+        expect_uvs = bool(state["lod0_has_uvs"])
+        iou_by_tier = cast("dict[int, dict[str, float]]", state["iou_by_tier"])
 
         tier_records: list[dict[str, object]] = []
         non_finite_total = 0
         for idx, tier in enumerate(props.lods):
-            t_coll = bpy.data.collections.get(f"{asset_name}_LOD{idx}")
-            non_finite_total += _count_non_finite(t_coll)
-            t_bbox = _measure_collection_bbox(t_coll)
+            t_coll = (
+                _resolve_lod0_coll(asset_name, scene)
+                if idx == 0
+                else bpy.data.collections.get(f"{asset_name}_LOD{idx}")
+            )
+            health_issues: list[str] = []
+            if t_coll is not None:
+                report = inspect_collection_mesh_health(
+                    t_coll, expect_uvs=expect_uvs, check_leftover_modifiers=(idx > 0)
+                )
+                health_issues = cast("list[str]", report["issues"])
+                non_finite_total += sum(1 for msg in health_issues if "non-finite" in msg.lower())
+            _ct, _rt, t_bbox = _compute_world_bounds(t_coll)
+            tier_ious = iou_by_tier.get(idx, {})
             tier_records.append(
                 {
                     "tier_index": idx,
@@ -659,35 +668,39 @@ def _run_gui_worker() -> None:
                     "distance_m": round(float(tier.distance_m), 4),
                     "is_impostor": bool(tier.is_impostor),
                     "bbox_dims": list(t_bbox) if t_bbox is not None else None,
+                    "silhouette_iou_34": tier_ious.get("view_34"),
+                    "silhouette_iou_side": tier_ious.get("view_side"),
+                    "mesh_health_issues": health_issues,
                 }
             )
 
-        screenshots = [str(s) for s in state["screenshots"]] if isinstance(state["screenshots"], list) else []
+        screenshots = list(cast("list[str]", state["screenshots"]))
         metrics: dict[str, object] = {
             "asset_name": asset_name,
             "preset": str(state["preset_name"]),
             "unit_scale": float(scene.unit_settings.scale_length),
-            "lod0_tris_before": _to_int(state["lod0_tris_before"]),
+            "lod0_tris_before": to_int(state["lod0_tris_before"]),
             "lod0_tris_after": _count_collection_tris(lod0_coll),
+            "lod0_immutability_ok": lod0_immut_ok,
             "lod0_bbox_dims": list(lod0_bbox) if lod0_bbox is not None else None,
             "lod1_bbox_dims": list(lod1_bbox) if lod1_bbox is not None else None,
             "lod1_bbox_drift_pct": drift_pct,
-            "input_micro_material_count": _to_int(state["micro_mat_count"]),
+            "input_micro_material_count": to_int(state["micro_mat_count"]),
             "material_reduction_enabled": not bool(props.preserve_slot_indexing),
             "non_finite_count": non_finite_total,
             "use_occlusion_culling": bool(state["use_occlusion"]),
-            "gpu_occlusion_calls": _to_int(state["gpu_calls"]),
+            "gpu_occlusion_calls": to_int(state["gpu_calls"]),
             "gpu_occlusion_succeeded": bool(state["gpu_succeeded"]),
             "gpu_occlusion_fallback_to_cpu": bool(state["gpu_fallback"]),
             "tiers": tier_records,
             "screenshots": screenshots,
         }
+        metrics["baseline_report"] = _run_baseline_step(metrics)
         alerts = evaluate_deterministic_alerts(metrics)
         metrics["deterministic_alerts"] = alerts
 
         (output_dir / "qa_metrics.json").write_text(json.dumps(metrics, indent=2), encoding="utf-8")
-        brief_md = render_review_brief_md(metrics, screenshots, alerts)
-        (output_dir / "qa_review_brief.md").write_text(brief_md, encoding="utf-8")
+        (output_dir / "qa_summary.md").write_text(render_qa_summary_md(metrics, alerts), encoding="utf-8")
         bpy.ops.wm.quit_blender()
 
     actions.append(_step_setup_and_generate)
