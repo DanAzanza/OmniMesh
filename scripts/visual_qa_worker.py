@@ -129,7 +129,10 @@ def _run_gui_worker() -> None:
     import __init__ as omnimesh
     from core import occlusion as occlusion_mod
     from core.gpu_occlusion import render_visible_face_counts
+    from core.lod_presets import DEFAULT_LOD_PRESET_ID, LODPresetManager
     from core.material_presets import create_or_update_material_preset
+    from ui.properties.guards import StateRestorationGuard
+    from ui.properties.lod_properties import sync_preset_tiers_from_preset
     from scripts.visual_qa_metrics import (
         build_contact_sheet_rgba,
         compute_bbox_drift_pct,
@@ -425,6 +428,7 @@ def _run_gui_worker() -> None:
         saved_shade = _save_attrs(space.shading, tuple(_SIL_SHADE.keys()))
         saved_persp = space.region_3d.view_perspective
         saved_overlay = _save_attrs(space.overlay, _OVERLAY_KEYS)
+        saved_sel = [o for o in bpy.data.objects if o.select_get()]
 
         cam_data = bpy.data.cameras.new("_QA_Camera_Data")
         cam_data.lens, cam_data.sensor_width = 50.0, 36.0
@@ -435,6 +439,8 @@ def _run_gui_worker() -> None:
         lod0_masks: dict[str, np.ndarray] = {}
         iou_by_tier: dict[int, dict[str, float]] = {}
         try:
+            for obj in saved_sel:
+                obj.select_set(False)
             scene.render.resolution_x = scene.render.resolution_y = _RENDER_SIZE
             scene.render.resolution_percentage = 100
             scene.render.image_settings.file_format = "PNG"
@@ -479,6 +485,9 @@ def _run_gui_worker() -> None:
             _restore_attrs(space.overlay, saved_overlay)
             bpy.data.objects.remove(cam_obj, do_unlink=True)
             bpy.data.cameras.remove(cam_data, do_unlink=True)
+            for obj in saved_sel:
+                with contextlib.suppress(ReferenceError):
+                    obj.select_set(True)
 
         written: list[str] = []
         if row_34 and row_side:
@@ -532,9 +541,14 @@ def _run_gui_worker() -> None:
         props = getattr(scene, "lod_tool", None)
         if props is None:
             raise RuntimeError("scene.lod_tool property group not registered.")
-        if args.preset:
+        target_lod_preset = args.preset or DEFAULT_LOD_PRESET_ID
+        with StateRestorationGuard():
             with contextlib.suppress(TypeError, ValueError):
-                props.lod_preset = args.preset
+                props.lod_preset = target_lod_preset
+            sync_preset_tiers_from_preset(props, LODPresetManager.get_preset(target_lod_preset))
+            with contextlib.suppress(TypeError, ValueError):
+                props.pbr_export_preset = "unreal_engine_5"
+            props.export_directory = "//Export/"
         props.export_base_name = asset_name
         props.enable_occlusion_culling = True
         props.preserve_slot_indexing = False
@@ -611,7 +625,10 @@ def _run_gui_worker() -> None:
             ops_local = cast("_BpyOpsWithOmniMeshProto", bpy.ops).omnimesh
             if hasattr(ops_local, "toggle_side_by_side"):
                 ops_local.toggle_side_by_side()
-            _configure_viewport(target=(0.0, 0.0, 0.25), dist=8.5)
+            _configure_viewport(target=(0.0, 0.0, 0.25), dist=10.5)
+            _win, _area, space, _win_reg, _ui_reg = _find_view3d_context()
+            if space is not None:
+                space.show_region_ui = False
 
         def _save_sbs() -> None:
             bpy.ops.screen.screenshot(filepath=str(output_dir / "viewport_side_by_side.png"))
